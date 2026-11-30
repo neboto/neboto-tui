@@ -147,7 +147,14 @@ async fn r_loads_the_missing_sources_into_the_cache_and_re_audits() {
     // EC2 was warm, so only the others load — and nothing is cleared.
     assert_eq!(
         app.audit_loading,
-        vec![ServiceType::RDS, ServiceType::S3, ServiceType::Eks, ServiceType::IAM, ServiceType::Kms]
+        vec![
+            ServiceType::RDS,
+            ServiceType::S3,
+            ServiceType::Eks,
+            ServiceType::IAM,
+            ServiceType::Kms,
+            ServiceType::ApiPortal
+        ]
     );
     assert!(app.cache.get(&ServiceType::EC2, &app.current_region, None).is_some());
     assert!(!app.loading, "the audit view itself never loads");
@@ -171,7 +178,7 @@ async fn r_loads_the_missing_sources_into_the_cache_and_re_audits() {
 
     // The last list in starts the account facts (#206): those checks say
     // "loading…" until they land.
-    for svc in [ServiceType::S3, ServiceType::Eks, ServiceType::IAM, ServiceType::Kms] {
+    for svc in [ServiceType::S3, ServiceType::Eks, ServiceType::IAM, ServiceType::Kms, ServiceType::ApiPortal] {
         let result = if svc == ServiceType::S3 { Err("AccessDenied".to_string()) } else { Ok((vec![], vec![])) };
         app.handle_event(Event::AuditSourceLoaded { generation, service: svc, result }, &tx)
             .await
@@ -210,10 +217,24 @@ async fn a_switch_drops_audit_loads_still_in_flight() {
 }
 
 #[tokio::test]
+async fn a_switch_aborts_audit_loads_still_in_flight() {
+    // The generation drops a stale load's result, but the task itself kept
+    // calling AWS with the old account's credentials until it finished.
+    let (mut app, tx, _rx) = audit_over_warm_ec2().await;
+    app.handle_key(key(KeyCode::Char('r')), &tx).await.unwrap();
+    let tasks = app.audit_tasks.clone();
+    assert!(!tasks.is_empty(), "r spawned the source loads");
+    app.reset_account_scoped_state();
+    assert!(app.audit_tasks.is_empty());
+    tokio::task::yield_now().await;
+    assert!(tasks.iter().all(|t| t.is_finished()), "every audit task was aborted");
+}
+
+#[tokio::test]
 async fn r_with_every_source_cached_fetches_only_the_facts() {
     let (mut app, tx, _rx) = audit_over_warm_ec2().await;
     let region = app.current_region;
-    for svc in [ServiceType::RDS, ServiceType::S3, ServiceType::Eks, ServiceType::IAM, ServiceType::Kms] {
+    for svc in [ServiceType::RDS, ServiceType::S3, ServiceType::Eks, ServiceType::IAM, ServiceType::Kms, ServiceType::ApiPortal] {
         app.cache.insert(svc, region, None, vec![]);
     }
     app.handle_key(key(KeyCode::Char('r')), &tx).await.unwrap();
@@ -339,4 +360,36 @@ async fn a_mixed_selection_exports_under_the_view_name() {
     // …and a mixed one (VPC's grouped Routing tab) takes the service's.
     app.current_service = Some(ServiceType::VPC);
     assert_eq!(app.export_label(["Route Table", "Prefix List"].into_iter()), "vpc");
+}
+
+#[tokio::test]
+async fn enter_on_an_apiportal_finding_lands_on_the_inventory_item() {
+    // An inventory item's id is `<signature> <resource ARN>`, with spaces,
+    // and the service has sub-tabs: the jump must still reach the row.
+    let (mut app, tx, _rx) = test_app().await;
+    let region = app.current_region;
+    let mut item = crate::aws::services::apiportal::ApiInventoryItem {
+        method: "POST".into(),
+        host: "mcp.example.com".into(),
+        port: 443,
+        path: "/mcp".into(),
+        resource_arn: "arn:aws:apigateway:us-east-1::/restapis/abc123/stages/prod".into(),
+        visibility: Some("PUBLIC".into()),
+        waf_status: Some("DISABLED".into()),
+        classification: Some("SHADOW".into()),
+        workloads: vec!["MCP".into()],
+        ..Default::default()
+    };
+    item.id = format!("{} {}", item.signature(), item.resource_arn);
+    let id = item.id.clone();
+    app.cache.insert(ServiceType::ApiPortal, region, None, vec![Box::new(item)]);
+    app.switch_service(ServiceType::Audit);
+    app.update_search();
+    assert_eq!(finding_ids(&app), vec![format!("apiportal-public-shadow:{id}")]);
+
+    app.selected_index = Some(0);
+    app.handle_key(key(KeyCode::Enter), &tx).await.unwrap();
+    assert_eq!(app.current_service, Some(ServiceType::ApiPortal));
+    assert_eq!(app.get_selected_resource_id().as_deref(), Some(id.as_str()));
+    assert!(app.details_focused);
 }
