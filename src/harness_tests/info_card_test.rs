@@ -95,7 +95,7 @@ async fn o_opens_the_link_under_the_cursor() {
 }
 
 #[tokio::test]
-async fn cost_has_a_card_without_sub_tabs_and_other_tabs_say_they_have_none() {
+async fn cost_has_a_card_without_sub_tabs_and_all_search_has_none() {
     let (mut app, tx, _rx) = test_app().await;
     let (svc, row) = mock("CostLineItem");
     select_mock(&mut app, svc, row);
@@ -103,19 +103,50 @@ async fn cost_has_a_card_without_sub_tabs_and_other_tabs_say_they_have_none() {
     assert_eq!(app.info_card.as_ref().map(|c| c.card().label), Some("Cost"));
     app.handle_key(key(KeyCode::Esc), &tx).await.unwrap();
 
-    let (svc, sg) = mock("SecurityGroup");
-    select_mock(&mut app, svc, sg);
-    app.ec2_view = Ec2View::Instances;
+    // `@all` spans every service, so no one card is about it.
+    app.all_search_mode = true;
     assert!(!app.supports_info_card());
     app.handle_key(key(KeyCode::Char('i')), &tx).await.unwrap();
     assert!(app.info_card.is_none());
     assert_eq!(toast(&app), "No info card for this tab yet");
+}
 
-    // On a type whose browser `i` used to open, the message says where it went.
-    let (svc, table) = mock("DdbTable");
-    select_mock(&mut app, svc, table);
-    app.handle_key(key(KeyCode::Char('i')), &tx).await.unwrap();
-    assert_eq!(toast(&app), "No info card for this tab yet · the browser moved to o");
+#[tokio::test]
+async fn every_service_and_tab_has_one_card() {
+    // A new service, or a new sub-tab on one, needs a card (or a line in an
+    // existing card's `at`): this fails until it has one.
+    let (mut app, _tx, _rx) = test_app().await;
+    let mut missing = Vec::new();
+    for svc in ServiceType::all() {
+        app.current_service = Some(svc);
+        app.all_search_mode = false;
+        let tabs = app.sub_tab_filters().len().max(1);
+        for i in 0..tabs {
+            app.set_sub_tab(i);
+            let view = app.current_jump_view();
+            let n = crate::cards::CARDS.iter().filter(|c| (c.at)(svc, &view)).count();
+            if n != 1 {
+                missing.push(format!("{svc:?} {view:?}: {n} cards"));
+            }
+        }
+    }
+    assert!(missing.is_empty(), "{missing:#?}");
+}
+
+#[tokio::test]
+async fn the_tab_card_wins_over_its_services_card() {
+    let (mut app, _tx, _rx) = test_app().await;
+    for (svc, view, label) in [
+        (ServiceType::EC2, crate::app::JumpView::Ec2(Ec2View::SecurityGroups), "Security Groups"),
+        (ServiceType::EC2, crate::app::JumpView::Ec2(Ec2View::Instances), "EC2"),
+        (ServiceType::VPC, crate::app::JumpView::Vpc(crate::app::VpcView::SecurityGroups), "Security Groups"),
+        (ServiceType::IAM, crate::app::JumpView::Iam(crate::app::IamView::Users), "IAM"),
+        (ServiceType::Audit, crate::app::JumpView::None, "Audit"),
+    ] {
+        app.current_service = Some(svc);
+        let i = crate::cards::for_place(svc, &view).unwrap_or_else(|| panic!("{svc:?} {view:?}"));
+        assert_eq!(crate::cards::CARDS[i].label, label);
+    }
 }
 
 #[tokio::test]

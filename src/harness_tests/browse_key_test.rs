@@ -1,6 +1,6 @@
 //! `o` browses what's inside the selection — S3 objects, DynamoDB items,
 //! an AgentCore memory store's sessions — so `i` can be the info card, as
-//! in nebaz. `i` on those types says where the browser went.
+//! in nebaz. `i` on those types opens their card, which names `o`.
 
 use super::*;
 
@@ -21,7 +21,11 @@ async fn o_opens_the_dynamodb_item_browser_and_i_points_there() {
         assert!(app.supports_contents_browser());
         app.handle_key(key(KeyCode::Char('i')), &tx).await.unwrap();
         assert!(!app.ddb_browser.visible, "i no longer opens it (details={details})");
-        assert!(app.success_message.as_deref().is_some_and(|m| m.contains("moved to o")), "{:?}", app.success_message);
+        // It opens the DynamoDB card, which names o for the browser.
+        let card = app.info_card.as_ref().map(|c| c.card()).expect("the DynamoDB card");
+        assert_eq!(card.label, "DynamoDB");
+        assert!(card.source.contains("**o** opens the item browser"));
+        app.handle_key(key(KeyCode::Esc), &tx).await.unwrap();
         app.handle_key(key(KeyCode::Char('o')), &tx).await.unwrap();
         assert!(app.ddb_browser.visible, "o opens it (details={details})");
     }

@@ -24819,11 +24819,11 @@ impl App {
     }
 
     fn current_info_card(&self) -> Option<usize> {
-        let service = self.current_service.filter(|s| !s.is_virtual())?;
+        // `@all` is a view over every service, so no one card is about it.
         if self.all_search_mode {
             return None;
         }
-        crate::cards::for_place(service, &self.current_jump_view())
+        crate::cards::for_place(self.current_service?, &self.current_jump_view())
     }
 
     fn open_info_card(&mut self) {
@@ -24835,8 +24835,6 @@ impl App {
                 self.info_card = Some(crate::cards::InfoCardState::new(card));
                 return;
             }
-            // `i` opened these browsers until v0.15: say where they went.
-            None if self.supports_contents_browser() => "No info card for this tab yet · the browser moved to o",
             None => "No info card for this tab yet",
         };
         self.success_message = Some(msg.to_string());
