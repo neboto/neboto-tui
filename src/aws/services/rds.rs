@@ -521,29 +521,11 @@ impl AwsService for RdsService {
         // RDS Proxy — best-effort like the groups above; accounts without
         // proxies just list none.
         if rds_only {
+            let mut proxies: Vec<RdsProxy> = Vec::new();
             let mut proxy_paginator = self.client.describe_db_proxies().into_paginator().send();
             while let Some(result) = proxy_paginator.next().await {
                 match result {
-                    Ok(page) => {
-                        let batch: Vec<Box<dyn Resource>> = page
-                            .db_proxies()
-                            .iter()
-                            .map(|p| Box::new(RdsProxy::from_sdk(p)) as Box<dyn Resource>)
-                            .collect();
-                        if batch.is_empty() {
-                            continue;
-                        }
-                        total += batch.len();
-                        let _ = event_tx.send(Event::ResourcesPartiallyLoaded {
-                            service: service_type,
-                            resources: batch,
-                            progress: LoadProgress {
-                                loaded_count: total,
-                                total_count: None,
-                                status_message: Some("Loading proxies…".to_string()),
-                            },
-                        });
-                    }
+                    Ok(page) => proxies.extend(page.db_proxies().iter().map(RdsProxy::from_sdk)),
                     Err(e) => {
                         let _ = event_tx.send(Event::ResourceLoadWarning {
                             service: service_type,
@@ -552,6 +534,33 @@ impl AwsService for RdsService {
                         break;
                     }
                 }
+            }
+            // One region-wide DescribeDBProxyEndpoints (no proxy name) covers
+            // every proxy, so `security_group_ids()` can include the endpoints'
+            // groups for `N` — a lazy per-proxy fetch couldn't feed that.
+            if !proxies.is_empty() {
+                match fetch_rds_proxy_endpoints(&self.client).await {
+                    Ok(endpoints) => attach_proxy_endpoints(&mut proxies, endpoints),
+                    Err(e) => {
+                        let _ = event_tx.send(Event::ResourceLoadWarning {
+                            service: service_type,
+                            warning: format!("DB proxy endpoints: {e}"),
+                        });
+                        for p in &mut proxies {
+                            p.endpoints_error = Some(e.clone());
+                        }
+                    }
+                }
+                total += proxies.len();
+                let _ = event_tx.send(Event::ResourcesPartiallyLoaded {
+                    service: service_type,
+                    resources: proxies.into_iter().map(|p| Box::new(p) as Box<dyn Resource>).collect(),
+                    progress: LoadProgress {
+                        loaded_count: total,
+                        total_count: None,
+                        status_message: Some("Loading proxies…".to_string()),
+                    },
+                });
             }
         }
 
@@ -1831,6 +1840,7 @@ crate::sections! {
     pub static RDS_PARAM_GROUP_SECTIONS = [
         Overview "Overview",
         Parameters "Parameters" => crate::app::App::trigger_rds_parameters_load,
+        Tags "Tags",
     ]
 }
 
@@ -1879,6 +1889,10 @@ impl Resource for RdsParamGroup {
 
     fn tags(&self) -> &HashMap<String, String> {
         &self.tags
+    }
+
+    fn list_tags_slot(&mut self) -> Option<(String, &mut HashMap<String, String>)> {
+        Some((self.arn.clone(), &mut self.tags))
     }
 
     fn search_text(&self) -> String {
@@ -2080,6 +2094,10 @@ impl Resource for RdsOptionGroup {
         &self.tags
     }
 
+    fn list_tags_slot(&mut self) -> Option<(String, &mut HashMap<String, String>)> {
+        Some((self.arn.clone(), &mut self.tags))
+    }
+
     fn search_text(&self) -> String {
         let opts: Vec<&str> = self.options.iter().map(|o| o.name.as_str()).collect();
         format!(
@@ -2129,6 +2147,7 @@ impl Resource for RdsOptionGroup {
                 rows.push((format!("    {}", k), v.clone()));
             }
         }
+        flat_tag_rows(&self.tags, &mut rows);
         rows
     }
 
@@ -2239,6 +2258,10 @@ impl Resource for RdsSubnetGroup {
         &self.tags
     }
 
+    fn list_tags_slot(&mut self) -> Option<(String, &mut HashMap<String, String>)> {
+        Some((self.arn.clone(), &mut self.tags))
+    }
+
     fn search_text(&self) -> String {
         let subnets: Vec<&str> = self.subnets.iter().map(|(id, _, _)| id.as_str()).collect();
         format!(
@@ -2277,6 +2300,7 @@ impl Resource for RdsSubnetGroup {
             };
             rows.push((format!("  {}", label), id.clone()));
         }
+        flat_tag_rows(&self.tags, &mut rows);
         rows
     }
 
@@ -2330,7 +2354,86 @@ pub struct RdsProxy {
     pub target_network_type: Option<String>,
     pub created: Option<String>,
     pub updated: Option<String>,
+    /// The proxy's additional endpoints (the default one is the proxy's own
+    /// `endpoint`), from the load's region-wide `DescribeDBProxyEndpoints`.
+    pub endpoints: Vec<RdsProxyEndpoint>,
+    /// Why `endpoints` couldn't be listed — the section says so rather than
+    /// "none".
+    pub endpoints_error: Option<String>,
     pub tags: HashMap<String, String>,
+}
+
+/// An additional proxy endpoint: often `READ_ONLY`, often in another VPC,
+/// with its own subnets and security groups.
+#[derive(Debug, Clone, Default)]
+pub struct RdsProxyEndpoint {
+    pub name: String,
+    pub arn: String,
+    pub proxy_name: String,
+    pub status: String,
+    pub endpoint: Option<String>,
+    /// `READ_WRITE` / `READ_ONLY`.
+    pub target_role: Option<String>,
+    pub vpc_id: Option<String>,
+    pub subnet_ids: Vec<String>,
+    pub security_group_ids: Vec<String>,
+    pub network_type: Option<String>,
+    pub is_default: bool,
+}
+
+impl RdsProxyEndpoint {
+    pub fn from_sdk(e: &aws_sdk_rds::types::DbProxyEndpoint) -> Self {
+        Self {
+            name: e.db_proxy_endpoint_name().unwrap_or_default().to_string(),
+            arn: e.db_proxy_endpoint_arn().unwrap_or_default().to_string(),
+            proxy_name: e.db_proxy_name().unwrap_or_default().to_string(),
+            status: e.status().map(|s| s.as_str().to_string()).unwrap_or_default(),
+            endpoint: non_empty(e.endpoint()),
+            target_role: e.target_role().map(|r| r.as_str().to_string()),
+            vpc_id: non_empty(e.vpc_id()),
+            subnet_ids: e.vpc_subnet_ids().to_vec(),
+            security_group_ids: e.vpc_security_group_ids().to_vec(),
+            network_type: e.endpoint_network_type().map(|t| t.as_str().to_string()),
+            is_default: e.is_default().unwrap_or(false),
+        }
+    }
+}
+
+/// Every proxy endpoint in the region (`DescribeDBProxyEndpoints` with no
+/// proxy name).
+async fn fetch_rds_proxy_endpoints(client: &RdsClient) -> std::result::Result<Vec<RdsProxyEndpoint>, String> {
+    let mut out = Vec::new();
+    let mut pages = client.describe_db_proxy_endpoints().into_paginator().send();
+    while let Some(page) = pages.next().await {
+        let page = page.map_err(|e| crate::error::sdk_error_message(&e))?;
+        out.extend(page.db_proxy_endpoints().iter().map(RdsProxyEndpoint::from_sdk));
+    }
+    Ok(out)
+}
+
+/// Give each proxy its additional endpoints, by name. The default endpoint
+/// is skipped: it's the proxy's own `endpoint`, in the proxy's own network.
+pub fn attach_proxy_endpoints(proxies: &mut [RdsProxy], endpoints: Vec<RdsProxyEndpoint>) {
+    for e in endpoints.into_iter().filter(|e| !e.is_default) {
+        if let Some(p) = proxies.iter_mut().find(|p| p.name == e.proxy_name) {
+            p.endpoints.push(e);
+        }
+    }
+    for p in proxies {
+        p.endpoints.sort_by(|a, b| a.name.cmp(&b.name));
+    }
+}
+
+/// The tag block a flat `details()` pane ends with (list-time tags, #228).
+fn flat_tag_rows(tags: &HashMap<String, String>, rows: &mut Vec<(String, String)>) {
+    if tags.is_empty() {
+        return;
+    }
+    rows.push((String::new(), String::new()));
+    rows.push((format!("Tags ({})", tags.len()), String::new()));
+    let mut sorted: Vec<_> = tags.iter().collect();
+    sorted.sort();
+    rows.extend(sorted.into_iter().map(|(k, v)| (format!("  {k}"), v.clone())));
 }
 
 fn non_empty(s: Option<&str>) -> Option<String> {
@@ -2373,6 +2476,8 @@ impl RdsProxy {
                 .map(|x| x.as_str().to_string()),
             created: p.created_date().map(fmt_dt),
             updated: p.updated_date().map(fmt_dt),
+            endpoints: Vec::new(),
+            endpoints_error: None,
             tags: HashMap::new(),
         }
     }
@@ -2383,6 +2488,8 @@ crate::sections! {
     pub static RDS_PROXY_SECTIONS = [
         Overview "Overview",
         Targets "Targets" => crate::app::App::trigger_rds_proxy_targets_load,
+        Endpoints "Endpoints",
+        Tags "Tags",
     ]
 }
 
@@ -2400,11 +2507,27 @@ impl Resource for RdsProxy {
         for a in &self.auth {
             if let Some(x) = &a.secret_arn { r("Secret", x); }
         }
+        for e in &self.endpoints {
+            for x in &e.subnet_ids { r("Subnet", x); }
+            if let Some(x) = &e.vpc_id { r("VPC", x); }
+        }
         v
     }
 
+    fn list_tags_slot(&mut self) -> Option<(String, &mut HashMap<String, String>)> {
+        Some((self.arn.clone(), &mut self.tags))
+    }
+
+    /// The proxy's own groups, then any its additional endpoints add, so `N`
+    /// covers a cross-VPC read-only endpoint too.
     fn security_group_ids(&self) -> Vec<String> {
-        self.security_group_ids.clone()
+        let mut ids = self.security_group_ids.clone();
+        for sg in self.endpoints.iter().flat_map(|e| &e.security_group_ids) {
+            if !ids.contains(sg) {
+                ids.push(sg.clone());
+            }
+        }
+        ids
     }
 
     fn cli_command(&self) -> Option<String> {
@@ -2447,15 +2570,27 @@ impl Resource for RdsProxy {
         &self.tags
     }
 
+    /// Carries the ARN as a word: a `db-proxy:prx-…` ARN jump resolves
+    /// through it (the ARN names the proxy's resource id, not its name).
     fn search_text(&self) -> String {
-        format!(
-            "{} {} {} {} {}",
+        let mut s = format!(
+            "{} {} {} {} {} {}",
             self.name,
+            self.arn,
             self.engine_family,
             self.status,
             self.endpoint.as_deref().unwrap_or(""),
             self.vpc_id.as_deref().unwrap_or(""),
-        )
+        );
+        for e in &self.endpoints {
+            s.push(' ');
+            s.push_str(&e.name);
+            if let Some(h) = &e.endpoint {
+                s.push(' ');
+                s.push_str(h);
+            }
+        }
+        s
     }
 
     fn details(&self) -> Vec<(String, String)> {

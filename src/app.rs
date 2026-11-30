@@ -10598,12 +10598,22 @@ impl App {
             ServiceType::Lambda,
             Arc::new(lambda::LambdaService::new(aws_clients)),
         );
-        services.insert(ServiceType::RDS, Arc::new(rds::RdsService::new(aws_clients)));
+        // Instances, clusters and snapshots carry their tags in the list;
+        // proxies and the three group kinds don't (#228).
+        const RDS_TAG_TYPES: &[&str] = &["rds:db-proxy", "rds:pg", "rds:cluster-pg", "rds:og", "rds:subgrp"];
+        services.insert(
+            ServiceType::RDS,
+            ListTimeTags::wrap(Arc::new(rds::RdsService::new(aws_clients)), aws_clients, RDS_TAG_TYPES),
+        );
         // DocumentDB and Neptune are the RDS API under one engine each.
         for family in [rds::RdsFamily::DocDb, rds::RdsFamily::Neptune] {
             services.insert(
                 family.service_type(),
-                Arc::new(rds::RdsService::for_family(aws_clients, family)),
+                ListTimeTags::wrap(
+                    Arc::new(rds::RdsService::for_family(aws_clients, family)),
+                    aws_clients,
+                    RDS_TAG_TYPES,
+                ),
             );
         }
         services.insert(ServiceType::Acm, Arc::new(acm::AcmService::new(aws_clients)));
@@ -21006,6 +21016,18 @@ impl App {
                     self.filtered_resources
                         .iter()
                         .position(|&ri| self.resources.get(ri).is_some_and(|r| r.name() == id))
+                })
+                // Last, an ARN that names neither: a row whose search text
+                // carries it as a word (an RDS proxy's ARN holds its
+                // resource id, `db-proxy:prx-…`, while `id()` is its name).
+                .or_else(|| {
+                    id.starts_with("arn:").then(|| {
+                        self.filtered_resources.iter().position(|&ri| {
+                            self.resources
+                                .get(ri)
+                                .is_some_and(|r| r.search_text().split_whitespace().any(|w| w == id))
+                        })
+                    })?
                 });
             match found {
                 Some(idx) => {
@@ -23406,7 +23428,7 @@ impl App {
         // The same rows under `@docdb` / `@neptune` stay in that service
         // (their lists hold the same ids, under their own sub-tabs).
         let (rds, tab) = match key.trim_start() {
-            "Cluster" | "Source Cluster" | "Replication Source" => (RdsView::Clusters, 0),
+            "Cluster" | "Source Cluster" | "Replication Source" | "Tracked Cluster" => (RdsView::Clusters, 0),
             "Writer" | "Reader" | "Source DB" | "Replica Source" | "Read Replica" | "Target DB" => {
                 (RdsView::Instances, 1)
             }

@@ -3891,11 +3891,15 @@ fn arn_jump_target(arn: &str) -> Option<crate::app::JumpTarget> {
             }
         }
         "rds" => {
-            // db:NAME or cluster:NAME
+            // db:NAME, cluster:NAME or db-proxy:prx-ID
             if let Some(n) = resource.strip_prefix("db:") {
                 mk(ServiceType::RDS, JumpView::Rds(RdsView::Instances), n)
             } else if let Some(n) = resource.strip_prefix("cluster:") {
                 mk(ServiceType::RDS, JumpView::Rds(RdsView::Clusters), n)
+            } else if resource.starts_with("db-proxy:") {
+                // The ARN holds the proxy's resource id, not its name; the
+                // pending jump resolves the whole ARN against search text.
+                mk(ServiceType::RDS, JumpView::Rds(RdsView::Proxies), arn)
             } else {
                 None
             }

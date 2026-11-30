@@ -964,7 +964,23 @@ the service you're touching.
   of its own; its instances do, so it reads `—`). `Debug Logging` on is a ⚠:
   AWS logs SQL statement text, sensitive values included. Targets are lazy,
   so `U` on an instance can't name the proxy in front of it — that would
-  need the targets fetched per proxy at list time. Metrics (`m`,
+  need the targets fetched per proxy at list time.
+  **Endpoints** (#228): one region-wide `DescribeDBProxyEndpoints` (no proxy
+  name) runs after the proxies, which are held back and sent as one batch so
+  each carries its additional endpoints (the default endpoint is skipped: it's
+  the proxy's own). That's list time rather than a lazy section on purpose:
+  `security_group_ids()` merges the endpoints' groups, so `N` covers a
+  cross-VPC read-only endpoint, and a lazy fetch can't feed a trait method.
+  A failure warns, and the Endpoints section shows the error instead of "none".
+  **Tags**: proxies and the three group kinds have no tags in their lists, so
+  `@rds`, `@docdb` and `@neptune` are wrapped in `ListTimeTags` with
+  `rds:db-proxy`, `rds:pg`, `rds:cluster-pg`, `rds:og`, `rds:subgrp`.
+  Instances, clusters and snapshots keep their own list-time `TagList`.
+  **ARN jump**: a proxy ARN is `db-proxy:prx-…`, the resource id, while
+  `id()` is the name. `arn_jump_target` sends the whole ARN, and
+  `resolve_pending_jump`'s last fallback matches an `arn:` target against
+  a row's `search_text()` words, which carry the proxy's ARN. Any type whose
+  search text carries its ARN gets the same jump. Metrics (`m`,
   `RDS_PROXY`): every EC2 instance serving the proxy publishes its own
   per-minute gauge, and AWS says to aggregate with Sum — so a 5-minute
   Sum is five minutes of readings. The connection rows are math

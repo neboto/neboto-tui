@@ -224,6 +224,7 @@ pub fn rds_param_group_section_lines(
                 }
             }
         },
+        RdsParamGroupDetailSection::Tags => rows.extend(tag_rows(&pg.tags)),
     }
     rows.push((String::new(), String::new()));
     rows
@@ -265,6 +266,8 @@ pub fn rds_proxy_section_lines(
             Some(crate::lazy::Lazy::Error(e)) => rows.extend(error_rows(e)),
             Some(crate::lazy::Lazy::Loaded(t)) => rows.extend(rds_proxy_target_rows(t)),
         },
+        RdsProxyDetailSection::Endpoints => rows.extend(rds_proxy_endpoint_rows(proxy)),
+        RdsProxyDetailSection::Tags => rows.extend(tag_rows(&proxy.tags)),
     }
     rows.push((String::new(), String::new()));
     rows
@@ -364,6 +367,83 @@ fn rds_proxy_overview_rows(p: &crate::aws::services::rds::RdsProxy) -> Vec<(Stri
         if let Some(s) = &a.secret_arn {
             rows.push(("    Secret".to_string(), s.clone()));
         }
+    }
+
+    // Preview of the Endpoints tab (section 3), capped like every Overview
+    // preview, through the tab's own line formatter.
+    if !p.endpoints.is_empty() {
+        const PREVIEW: usize = 8;
+        rows.push((String::new(), String::new()));
+        rows.push((format!("Endpoints ({})", p.endpoints.len()), String::new()));
+        rows.push((String::new(), String::new()));
+        rows.extend(p.endpoints.iter().take(PREVIEW).map(rds_proxy_endpoint_line));
+        if p.endpoints.len() > PREVIEW {
+            rows.push((
+                format!("  · {} more — 3 <Tab>", p.endpoints.len() - PREVIEW),
+                String::new(),
+            ));
+        }
+    }
+    rows
+}
+
+/// One endpoint's summary row, shared by the Overview preview and the tab.
+fn rds_proxy_endpoint_line(e: &crate::aws::services::rds::RdsProxyEndpoint) -> (String, String) {
+    let role = match e.target_role.as_deref() {
+        Some("READ_ONLY") => "read-only",
+        Some("READ_WRITE") => "read/write",
+        Some(other) => other,
+        None => "—",
+    };
+    let status = if e.status == "available" || e.status.is_empty() {
+        String::new()
+    } else {
+        format!(" · ⚠ {}", e.status)
+    };
+    (format!("  {}", e.name), format!("{role}{status}"))
+}
+
+fn rds_proxy_endpoint_rows(p: &crate::aws::services::rds::RdsProxy) -> Vec<(String, String)> {
+    let kv = |k: &str, v: String| (format!("    {k}"), v);
+    let mut rows = Vec::new();
+    if let Some(e) = &p.endpoints_error {
+        rows.extend(error_rows(e));
+        return rows;
+    }
+    rows.push(("Default".to_string(), String::new()));
+    rows.push((String::new(), String::new()));
+    rows.push(("  Endpoint".to_string(), p.endpoint.clone().unwrap_or_else(|| "—".to_string())));
+    rows.push(("  Role".to_string(), "read/write".to_string()));
+    rows.push((String::new(), String::new()));
+    rows.push((format!("Additional ({})", p.endpoints.len()), String::new()));
+    rows.push((String::new(), String::new()));
+    if p.endpoints.is_empty() {
+        rows.push((String::new(), "No additional endpoints — clients use the default".to_string()));
+    }
+    for e in &p.endpoints {
+        rows.push(rds_proxy_endpoint_line(e));
+        if let Some(h) = &e.endpoint {
+            rows.push(kv("Endpoint", h.clone()));
+        }
+        if let Some(v) = &e.vpc_id {
+            rows.push(kv("VPC", v.clone()));
+            if p.vpc_id.as_ref().is_some_and(|pv| pv != v) {
+                rows.push(("    · another VPC than the proxy's".to_string(), String::new()));
+            }
+        }
+        for s in &e.subnet_ids {
+            rows.push(kv("Subnet", s.clone()));
+        }
+        for sg in &e.security_group_ids {
+            rows.push(kv("Security Group", sg.clone()));
+        }
+        if let Some(t) = &e.network_type {
+            rows.push(kv("Network", t.clone()));
+        }
+        if !e.arn.is_empty() {
+            rows.push(kv("ARN", e.arn.clone()));
+        }
+        rows.push((String::new(), String::new()));
     }
     rows
 }

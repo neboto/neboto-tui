@@ -44,6 +44,7 @@ mod nfw_test;
 mod mq_test;
 mod apiportal_test;
 mod docdb_neptune_test;
+mod rds_proxy_test;
 mod privatelink_test;
 mod dms_test;
 mod org_assume_hint_test;
