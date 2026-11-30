@@ -79,6 +79,7 @@ mod mouse_first_run_test;
 mod mouse_modals_test;
 mod mouse_misc_test;
 mod mouse_pane_views_test;
+mod charts_nav_test;
 mod tgw_route_table_overview_test;
 mod tgw_attachment_test;
 mod shared_in_test;

@@ -281,7 +281,13 @@ card edit.
   swallowed. Their renderers record the view rect + visible rows into the
   same `popup_hits`; a new in-pane view needs `open_pane_view` /
   `select_pane_view_row` arms. The hand-built metrics kinds take only the right-click; the spec view's
-  metric rows and breakdown tables (a web ACL's rules) take clicks and the wheel. The README's Mouse
+  metric rows and breakdown tables (a web ACL's rules) take clicks and the wheel.
+  The charts are the one view a left click **outside** reaches past: it
+  closes them (`PopupHits.charts`, the rect they drew in) and then acts as
+  it would with them shut — a list row, a tab. Their keys likewise let
+  `⌫`/`Ctrl-O`/`Ctrl-F`/`` ` `` through to history (`jump_to_location`
+  closes them; a place left with them open reopens them through its lens)
+  and take `h`/`←` as close-and-go-to-the-list. The README's Mouse
   table and the `?` help's Mouse section list the gestures; keep them in
   step. `mouse_smash_never_panics` clicks every recorded region over every
   mock.
