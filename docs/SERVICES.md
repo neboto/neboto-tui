@@ -1604,9 +1604,9 @@ the service you're touching.
   `Create*`, `Update*`, `Delete*`, `Associate*` and tagging call are never
   made. **`C`**: the matching `get-*` command. **Not done**: tags for
   portals and products (`ListTagsForResource` per row), console links
-  (unknown URL shape — `console_url` is `None`), demo fixtures, and the
-  `@audit` checks from #361 (public + shadow + no WAF, worst for MCP/LLM;
-  managed zombies) — #369. Checked against a live account.
+  (unknown URL shape — `console_url` is `None`) and demo fixtures. The
+  `@audit` checks shipped in #373 (see the Audit entry). Checked against a
+  live account.
 - **DocumentDB** (`@docdb` / `@documentdb`) and **Neptune** (`@neptune`) —
   not service files: both are `rds::RdsService::for_family`, the RDS client
   and the RDS resource types listed under one engine (#96). DocumentDB and
@@ -3769,13 +3769,13 @@ the service you're touching.
 - **S3 Files** (`@s3files`, `s3files.rs`) — the 2026 S3 shared-file-system
   feature (EFS-based NFS file systems linked to a bucket or prefix, two-way
   sync). Single-list (file systems, `ListFileSystems`, cap 200, single-phase
-  → a list failure is a plain `ResourceLoadError`); split pane **Details /
+  → a list failure is a plain `ResourceLoadError`); split pane **Overview /
   Mount Targets / Access Points / Sync / Policy / Tags**, all lazy.
   - **The list output is thin**: no prefix, no KMS key, no tags — those come
     from a lazy `GetFileSystem` (`lazy.s3files_details`) shared by the
-    Details and Tags sections. Consequence: the app-wide `tag:` search
+    Overview and Tags sections. Consequence: the app-wide `tag:` search
     filter can't see S3 Files tags (the list rows carry an empty tag map).
-  - **Details** renders the linked bucket as its `arn:aws:s3:::name` ARN row
+  - **Overview** renders the linked bucket as its `arn:aws:s3:::name` ARN row
     — jumpable via the **`"s3"` arm added to `arn_jump_target`** (with this
     service; guarded to the bare-bucket ARN form — access-point ARNs carry
     region+account and are left alone). Mount-target rows surface
@@ -3816,8 +3816,8 @@ the service you're touching.
     refs-lens jumps. A table's pane renders its Bucket ARN row as the jump
     back to its table bucket; the bucket's `search_text()` includes its ARN
     because the jump searches by it.
-  - **Bucket pane** (Details / Namespaces / Maintenance / Policy / Tags):
-    Details folds in a lazy `GetTableBucketEncryption` — a **404 means the
+  - **Bucket pane** (Overview / Namespaces / Maintenance / Policy / Tags):
+    Overview folds in a lazy `GetTableBucketEncryption` — a **404 means the
     SSE-S3 default**, not an error (`is_not_found_exception()` → "SSE-S3
     (default)"); tags ride the same fetch via `ListTagsForResource`
     (`lazy.s3tables_bucket_extras`, the s3files extras shape — and like
@@ -3825,7 +3825,7 @@ the service you're touching.
     can't see them). Maintenance = `GetTableBucketMaintenanceConfiguration`
     (unreferenced-file removal settings). Policy 404 → `Ok(None)` → "No
     table bucket policy attached".
-  - **Table pane** (Details / Maintenance / Policy / Tags): Details folds in
+  - **Table pane** (Overview / Maintenance / Policy / Tags): Overview folds in
     a lazy `GetTable` (format, metadata/warehouse locations, version token,
     created/modified-by) — `GetTable` accepts `table_arn` directly, no
     namespace plumbing. Maintenance = config
