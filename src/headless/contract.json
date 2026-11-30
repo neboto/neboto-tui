@@ -745,7 +745,8 @@
     ],
     "DocumentDB Parameter Group": [
       "Overview",
-      "Parameters"
+      "Parameters",
+      "Tags"
     ],
     "DocumentDB Snapshot": [
       "Overview",
@@ -1165,7 +1166,8 @@
     ],
     "Neptune Parameter Group": [
       "Overview",
-      "Parameters"
+      "Parameters",
+      "Tags"
     ],
     "Neptune Snapshot": [
       "Overview",
@@ -1302,11 +1304,14 @@
     ],
     "RDS Parameter Group": [
       "Overview",
-      "Parameters"
+      "Parameters",
+      "Tags"
     ],
     "RDS Proxy": [
       "Overview",
-      "Targets"
+      "Targets",
+      "Endpoints",
+      "Tags"
     ],
     "RDS Snapshot": [
       "Overview",
