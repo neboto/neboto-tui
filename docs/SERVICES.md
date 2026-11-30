@@ -72,9 +72,17 @@ the service you're touching.
   list's second column is `list_note` via `resource_list::id_cell`. `⏎` jumps
   through `jump_to_cached_resource` (list row, or the pane's `Resource ID`
   row); `l` reads the finding. `neboto audit` loads `audit::SOURCES` (EC2,
-  RDS, S3, EKS, IAM, KMS; `@vpc` is skipped as a duplicate), then the facts, and exits 3 on a finding
+  RDS, S3, EKS, IAM, KMS, API Portal; `@vpc` is skipped as a duplicate), then the facts, and exits 3 on a finding
   at or above `--fail-on`. A failed load prints a stderr warning and turns into
-  "not checked" rows.
+  "not checked" rows. **API Portal** (#369) reads the warm inventory only:
+  `MANAGED_ORPHANED` items are skipped (a last-known snapshot of an API the
+  caller isn't authorized for), and an empty inventory is not a finding
+  (discovery is off; the Discovery tab says so). Inventory ids contain spaces
+  (`<signature> <ARN>`), which `⏎`'s jump handles.
+  **Aborts**: `r`'s source loads and facts fetch keep their `AbortHandle`s in
+  `App.audit_tasks`, and `drop_audit_loads` aborts them on a switch. The
+  generation alone only drops their results, while the tasks kept calling AWS
+  with the old account's credentials (#226).
 
 - **SSM** (`@ssm`, `ssm.rs`) — sub-tabs Parameters/Documents/Fleet/Patch/
   **Associations** (5)/**Run Command** (6)/**Automation** (7)/**Maint
