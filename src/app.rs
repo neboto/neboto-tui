@@ -2392,6 +2392,10 @@ pub struct App {
     /// Bumped on every profile/region/role switch: an `@audit` source load
     /// (`r` in `@audit`) from before the switch is dropped on arrival.
     pub audit_generation: u64,
+    /// The `@audit` source loads and facts fetch in flight, aborted on a
+    /// profile/region/role switch so they stop calling AWS with the old
+    /// account's credentials (the generation only drops their results).
+    pub(crate) audit_tasks: Vec<tokio::task::AbortHandle>,
     /// Config `regions` (#92), in order: the `R` picker lists them first and
     /// counts the current service in each.
     pub configured_regions: Vec<Region>,
@@ -3476,6 +3480,7 @@ impl App {
             loading_started: false,
             load_generation: Arc::new(AtomicU64::new(0)),
             audit_generation: 0,
+            audit_tasks: Vec::new(),
             configured_regions: config.configured_regions().0.unwrap_or_default(),
             region_fanout: HashMap::new(),
             region_fanout_generation: 0,
@@ -9320,15 +9325,17 @@ impl App {
         }
         self.audit_loading = missing.clone();
         let generation = self.audit_generation;
+        self.audit_tasks.retain(|t| !t.is_finished());
         for svc in missing {
             let service = Arc::clone(&self.services[&svc]);
             let tx = event_tx.clone();
-            tokio::spawn(async move {
+            let task = tokio::spawn(async move {
                 let result = crate::headless::list_all(service, svc)
                     .await
                     .map_err(|f| f.message().to_string());
                 let _ = tx.send(Event::AuditSourceLoaded { generation, service: svc, result });
             });
+            self.audit_tasks.push(task.abort_handle());
         }
         self.rerun_audit(); // the pending checks now read "loading…"
         self.audit_progress_message();
@@ -9341,10 +9348,12 @@ impl App {
         let targets = crate::audit::FactTargets::from_input(&self.audit_input());
         let fetch = crate::audit::fetch_facts(&self.aws_clients, targets);
         let (generation, tx) = (self.audit_generation, event_tx.clone());
-        tokio::spawn(async move {
+        let task = tokio::spawn(async move {
             let facts = Box::new(fetch.await);
             let _ = tx.send(Event::AuditFactsLoaded { generation, facts });
         });
+        self.audit_tasks.retain(|t| !t.is_finished());
+        self.audit_tasks.push(task.abort_handle());
         self.audit_facts_loading = true;
         self.rerun_audit(); // fact checks now read "loading…"
         self.audit_progress_message();
@@ -9535,6 +9544,9 @@ impl App {
     /// old account or region.
     fn drop_audit_loads(&mut self) {
         self.audit_generation += 1;
+        for task in self.audit_tasks.drain(..) {
+            task.abort();
+        }
         self.audit_loading.clear();
         self.audit_load_failures.clear();
         self.audit_facts = None;

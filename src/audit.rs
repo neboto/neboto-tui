@@ -12,6 +12,7 @@ use std::collections::HashMap;
 
 use crate::aws::resource::{Resource, ResourceState};
 use crate::aws::service::ServiceType;
+use crate::aws::services::apiportal::ApiInventoryItem;
 use crate::aws::services::ec2::{Ami, EbsSnapshot, EbsVolume, Ec2Instance, SecurityGroup, SgRule};
 use crate::aws::services::eks::EksCluster;
 use crate::aws::services::iam::{AccessAnalyzerFinding, IamAccountSettings, IamUser};
@@ -69,7 +70,7 @@ pub struct Check {
 
 /// The checks, in display order. The `facts: true` ones (#206) also read
 /// `AuditFacts`, which `r` fetches after the source lists land.
-static CHECKS: [Check; 24] = [
+static CHECKS: [Check; 26] = [
     Check {
         id: "sg-open-world",
         title: "Security group open to the world",
@@ -188,6 +189,26 @@ static CHECKS: [Check; 24] = [
         section: Some("Password Policy"),
         facts: false,
         run: check_password_policy,
+    },
+    // API Portal's discovered inventory (#369). An empty inventory is not a
+    // finding: discovery is off, and the Discovery tab already says so.
+    Check {
+        id: "apiportal-public-shadow",
+        title: "Public shadow API without WAF",
+        why: "API Portal discovery found an internet-facing API that no team has registered as managed, with no WAF web ACL in front of it. Nobody is watching its traffic or its auth, and one that carries LLM or MCP traffic is an AI front door anyone can call.",
+        sources: &[ServiceType::ApiPortal],
+        section: Some("Overview"),
+        facts: false,
+        run: check_apiportal_public_shadow,
+    },
+    Check {
+        id: "apiportal-zombie",
+        title: "Managed API with no traffic (zombie)",
+        why: "A registered API that has had no traffic for API Portal's no-traffic window is still reachable. An endpoint nobody uses is one nobody patches; retire it or confirm it's meant to stay.",
+        sources: &[ServiceType::ApiPortal],
+        section: Some("Overview"),
+        facts: false,
+        run: check_apiportal_zombie,
     },
     // ── Account facts (#206): one read each, no list needed. ──
     Check {
@@ -313,6 +334,7 @@ pub const SOURCES: &[ServiceType] = &[
     ServiceType::Eks,
     ServiceType::IAM,
     ServiceType::Kms,
+    ServiceType::ApiPortal,
 ];
 
 /// Every check, the Access Analyzer relay included.
@@ -976,6 +998,36 @@ fn check_s3_public_access_block(check: &'static Check, input: &AuditInput, out: 
             }
         }
         out.push(AuditFinding::new(check, severity, ServiceType::S3, b, reason));
+    }
+}
+
+fn check_apiportal_public_shadow(check: &'static Check, input: &AuditInput, out: &mut Vec<AuditFinding>) {
+    for i in input.of::<ApiInventoryItem>(ServiceType::ApiPortal) {
+        if !(i.is_public() && i.is_shadow() && i.waf_off()) {
+            continue;
+        }
+        let (severity, reason) = if i.is_ai() {
+            (Severity::High, format!("public, unmanaged, no WAF — carries {} traffic", i.workloads.join("/")))
+        } else {
+            (Severity::Medium, "public, unmanaged, no WAF".to_string())
+        };
+        let mut f = AuditFinding::new(check, severity, ServiceType::ApiPortal, i, reason);
+        f.evidence = vec![format!("behind {}", i.resource_arn)];
+        out.push(f);
+    }
+}
+
+fn check_apiportal_zombie(check: &'static Check, input: &AuditInput, out: &mut Vec<AuditFinding>) {
+    // MANAGED_ORPHANED is skipped: it's a last-known snapshot of an API the
+    // caller isn't authorized for, so its findings would be noise.
+    for i in input.of::<ApiInventoryItem>(ServiceType::ApiPortal) {
+        if i.classification.as_deref() == Some("MANAGED_ZOMBIE") {
+            let reason = match &i.last_seen {
+                Some(t) => format!("no traffic since {t}, still reachable"),
+                None => "no traffic in the no-traffic window, still reachable".to_string(),
+            };
+            out.push(AuditFinding::new(check, Severity::Low, ServiceType::ApiPortal, i, reason));
+        }
     }
 }
 
@@ -1894,6 +1946,66 @@ mod tests {
         let n: Vec<_> = rows.iter().filter(|r| r.check_id == "kms-rotation-off" && r.kind == RowKind::NotChecked).collect();
         assert_eq!(n.len(), 1);
         assert!(n[0].reason.contains("stop at 100 keys"), "{}", n[0].reason);
+    }
+
+    fn api(path: &str, visibility: &str, waf: &str, class: &str, workloads: &[&str]) -> Box<dyn Resource> {
+        let mut i = ApiInventoryItem {
+            method: "GET".into(),
+            host: "api.example.com".into(),
+            port: 443,
+            path: path.into(),
+            resource_arn: format!("arn:aws:elasticloadbalancing:us-east-1:123456789012:loadbalancer/app/lb{path}"),
+            visibility: Some(visibility.into()),
+            waf_status: Some(waf.into()),
+            classification: Some(class.into()),
+            workloads: workloads.iter().map(|w| w.to_string()).collect(),
+            ..Default::default()
+        };
+        i.id = format!("{} {}", i.signature(), i.resource_arn);
+        Box::new(i)
+    }
+
+    #[test]
+    fn apiportal_public_shadow_without_waf_is_graded_by_workload() {
+        let items = vec![
+            api("/mcp", "PUBLIC", "DISABLED", "SHADOW", &["MCP"]),
+            api("/v1", "PUBLIC", "DISABLED", "SHADOW", &[]),
+            api("/a2a", "PUBLIC", "DISABLED", "SHADOW", &["A2A"]), // not LLM/MCP
+            api("/waf", "PUBLIC", "ENABLED", "SHADOW", &["LLM"]),
+            api("/private", "PRIVATE", "DISABLED", "SHADOW", &["LLM"]),
+            api("/managed", "PUBLIC", "DISABLED", "MANAGED", &["LLM"]),
+            api("/zombie", "PUBLIC", "ENABLED", "MANAGED_ZOMBIE", &[]),
+            api("/orphan", "PUBLIC", "DISABLED", "MANAGED_ORPHANED", &[]),
+        ];
+        let rows = rows_with(&[(ServiceType::ApiPortal, &items)], None);
+        let got: Vec<_> = rows
+            .iter()
+            .filter(|f| f.is_finding())
+            .map(|f| (f.check_id, f.severity, f.resource_name.clone()))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                ("apiportal-public-shadow", Severity::High, "GET api.example.com:443 /mcp".into()),
+                ("apiportal-public-shadow", Severity::Medium, "GET api.example.com:443 /a2a".into()),
+                ("apiportal-public-shadow", Severity::Medium, "GET api.example.com:443 /v1".into()),
+                ("apiportal-zombie", Severity::Low, "GET api.example.com:443 /zombie".into()),
+            ]
+        );
+        let mcp = rows.iter().find(|f| f.resource_name.ends_with("/mcp")).unwrap();
+        assert_eq!(mcp.service, Some(ServiceType::ApiPortal));
+        assert!(mcp.reason.contains("MCP"), "{}", mcp.reason);
+    }
+
+    #[test]
+    fn apiportal_checks_wait_for_the_inventory() {
+        let rows = rows_with(&[], None);
+        let n = note(&rows, "apiportal-public-shadow");
+        assert!(n.iter().any(|s| s.contains("@apiportal not loaded")), "{n:?}");
+        // An empty inventory (discovery off) ran clean: no finding, no note.
+        let empty: Vec<Box<dyn Resource>> = Vec::new();
+        let rows = rows_with(&[(ServiceType::ApiPortal, &empty)], None);
+        assert!(rows.iter().all(|f| !f.check_id.starts_with("apiportal-")));
     }
 
     #[test]
