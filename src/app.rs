@@ -219,6 +219,9 @@ pub struct PopupHits {
     /// its rect, and each drawn line with its index.
     pub body: Option<Rect>,
     pub body_rows: Vec<(usize, Rect)>,
+    /// The whole rect the `m` charts drew in: a left click outside it
+    /// closes them and then acts as it would with them shut.
+    pub charts: Option<Rect>,
 }
 
 impl PopupHits {
@@ -4436,6 +4439,13 @@ impl App {
     }
 
     /// Back from the detail pane to the list (`h` / `←` / `Esc`).
+    /// Shut the `m` charts (what `Esc` does from them).
+    fn close_metrics_in_pane(&mut self) {
+        self.metrics_in_pane = None;
+        self.spec_metrics = None;
+        self.chart_timeline = None;
+    }
+
     fn leave_detail_pane(&mut self) {
         self.clear_detail_visual();
         self.detail_search_active = false;
@@ -5021,6 +5031,34 @@ impl App {
         // Universal: Esc/m/q close, Z toggles full-width. Each kind keeps its
         // own controls (time range, refresh, lambda scroll).
         if let Some(kind) = self.metrics_in_pane {
+            // History works over the charts, as from the detail pane: the
+            // place being left is recorded with them open (`park_here` keeps
+            // the lens) and `jump_to_location` shuts them, so ⌫ then Ctrl-F
+            // comes back to the charts. `h` / `←` close them and move to the
+            // list. Not while the metric picker is open — it owns the keys.
+            let picker_open = self.spec_metrics.as_ref().is_some_and(|m| m.picker.is_some());
+            if !picker_open {
+                match (key.code, key.modifiers) {
+                    (KeyCode::Char('o'), KeyModifiers::CONTROL) | (KeyCode::Backspace, KeyModifiers::NONE) => {
+                        self.nav_back(event_tx);
+                        return Ok(());
+                    }
+                    (KeyCode::Char('f'), KeyModifiers::CONTROL) => {
+                        self.nav_forward(event_tx);
+                        return Ok(());
+                    }
+                    (KeyCode::Char('`'), KeyModifiers::NONE) => {
+                        self.toggle_jump_list();
+                        return Ok(());
+                    }
+                    (KeyCode::Char('h') | KeyCode::Left, KeyModifiers::NONE) => {
+                        self.close_metrics_in_pane();
+                        self.leave_detail_pane();
+                        return Ok(());
+                    }
+                    _ => {}
+                }
+            }
             match key.code {
                 // Esc unwinds the dashboard's own depth first — zoom, then the
                 // widget cursor — so it never closes the pane out from under
@@ -5056,9 +5094,7 @@ impl App {
                     return Ok(());
                 }
                 KeyCode::Esc | KeyCode::Char('m') | KeyCode::Char('q') => {
-                    self.metrics_in_pane = None;
-                    self.spec_metrics = None;
-                    self.chart_timeline = None;
+                    self.close_metrics_in_pane();
                     return Ok(());
                 }
                 // The markers' legend offers `W`: the timeline behind them
@@ -22050,6 +22086,9 @@ impl App {
         }
         self.suppress_nav_record = true;
         self.jump_list_visible = false;
+        // Charts belong to the place being left; a place saved with them
+        // open reopens them through its lens once its row resolves.
+        self.close_metrics_in_pane();
         self.details_focused = false;
         self.details_selected_index = None;
         self.search_active = false;
@@ -35110,6 +35149,15 @@ impl App {
         }
         let press = |code| KeyEvent::new(code, KeyModifiers::NONE);
         let (col, row) = (mouse.column, mouse.row);
+        // A click outside the charts (a list row, a tab) closes them and
+        // then does what it would with them shut: the caller carries on.
+        if view == PaneView::Metrics
+            && mouse.kind == MouseEventKind::Down(MouseButton::Left)
+            && self.popup_hits.borrow().charts.is_some_and(|a| !point_in(a, col, row))
+        {
+            self.close_metrics_in_pane();
+            return Ok(false);
+        }
         let (inside, hit) = {
             let hits = self.popup_hits.borrow();
             (

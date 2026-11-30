@@ -11,6 +11,8 @@ checked before them; a view with a text input must report it in
 
 - **Metrics** (`m`): one `App.metrics_in_pane: Option<MetricsKind>` +
   `open_metrics_in_pane` + `render_metrics_in_pane` (`metrics_overlay.rs`).
+  Unlike the other views they don't hold you in: history keys, `h`/`←` and
+  a click outside them all work (see NAVIGATION.md, Mouse).
   **Change markers** (#245, `c` toggles, on by default): the `W` timeline's
   events drawn as vertical lines on every time-series chart. The legend
   (one entry per event name, `×N`) goes on the chart's own bottom border
