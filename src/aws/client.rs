@@ -760,6 +760,10 @@ impl AwsClients {
         aws_sdk_datasync::Client::new(&self.config)
     }
 
+    pub fn synthetics_client(&self) -> aws_sdk_synthetics::Client {
+        aws_sdk_synthetics::Client::new(&self.config)
+    }
+
     pub fn mq_client(&self) -> aws_sdk_mq::Client {
         aws_sdk_mq::Client::new(&self.config)
     }

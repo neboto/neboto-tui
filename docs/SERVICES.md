@@ -1556,6 +1556,42 @@ the service you're touching.
   it drops every client connection.
   **Console links** (`#/brokers/details?id=`, `#/configurations/details?id=`)
   are unverified. **Demo**: no fixtures — `@mq` lists empty under `--demo`.
+- **CloudWatch Synthetics** (`@synthetics` / `@syn` / `@canary`,
+  `synthetics.rs`, **aws-sdk-synthetics**) — browse-only, one list of
+  canaries (#96). Regional.
+  **Load**: `DescribeCanariesLastRun` first (paginated, the whole region in
+  one call), then `DescribeCanaries` streamed a page at a time (20 is the
+  API's page ceiling) with each canary's last run attached, so the list can
+  show a failing canary without a per-canary call. A last-run failure is a
+  warning; the canaries still list without their last result.
+  **Ids**: rows are keyed by the canary **name** — every Synthetics API
+  takes the name, and the canary's own id appears in no other API. There
+  is no ARN on the `Canary` shape.
+  **State**: a `RUNNING` canary whose last run `FAILED` is **failing**
+  (`Unavailable`, red) — that's what people open the list for. A stopped
+  canary's old failure is not failing. `READY` (created, never started)
+  reads as stopped.
+  **Runs** (lazy, `GetCanaryRuns`, one page of the newest 100, keyed by
+  name) also feeds the Overview's recent-runs preview and pass rate, so the
+  Overview shares the hook.
+  **`m`**: `CloudWatchSynthetics`, dim `CanaryName`. `Failed` is the canary
+  *failing to execute*, not a failed check (that's `SuccessPercent`), and
+  is labelled so. Not `sparse`: a canary publishes once per run, and a
+  missing period is "didn't run", not zero. Names and units checked
+  against the CloudWatch docs, not a live account.
+  **`t`**: the Lambda function each run invokes logs to
+  `/aws/lambda/<function>`; the function comes from `EngineArn`, else the
+  first `EngineConfigs` entry (multi-browser runtimes).
+  **Never read**: the script (only its layer ARN and handler come back;
+  fetching the zip would be an S3 read), environment variables (the API
+  never returns them — they can hold secrets) and run artifacts in S3.
+  The Source Layer row doesn't jump: layer ARNs resolve only from a Lambda
+  function's own Layer rows (`lambda_row_jump_target`).
+  **`C`**: `get-canary`, `get-canary-runs`, and `stop-canary` /
+  `start-canary` by state (both reversible; start is noted as billed per
+  run). Delete is never offered. **Console link**
+  (`#synthetics:canary/detail/<name>`) is unverified. **Demo**: no
+  fixtures — `@synthetics` lists empty under `--demo`.
 - **API Portal** (`@apiportal` / `@apiinventory` / `@shadowapis` /
   `@devportal`, `apiportal.rs`, **aws-sdk-apiportal**) — browse-only, five
   sub-tabs: **Inventory** (the APIs discovery found behind API Gateway,

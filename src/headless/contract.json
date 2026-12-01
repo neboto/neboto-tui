@@ -242,6 +242,7 @@
     "@sh",
     "@sqs",
     "@ssm",
+    "@synthetics",
     "@ta",
     "@tgw",
     "@transfer",
@@ -1568,6 +1569,12 @@
       "Overview",
       "Network",
       "Routes",
+      "Tags"
+    ],
+    "Synthetics Canary": [
+      "Overview",
+      "Runs",
+      "Configuration",
       "Tags"
     ],
     "TA Recommendation": [

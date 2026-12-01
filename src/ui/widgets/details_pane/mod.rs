@@ -234,6 +234,7 @@ mod lambda;
 mod messaging;
 mod msk;
 mod mq;
+mod synthetics;
 mod apiportal;
 mod network_firewall;
 mod oam;
@@ -307,6 +308,7 @@ pub use lambda::*;
 pub use messaging::*;
 pub use msk::*;
 pub use mq::*;
+pub use synthetics::*;
 pub use apiportal::*;
 pub use network_firewall::*;
 pub use oam::*;
@@ -945,6 +947,12 @@ fn render_details_pane_inner(app: &App, area: Rect, frame: &mut Frame) {
         }
         if let Some(d) = a.downcast_ref::<ap::ApiDiscovery>() {
             render_apiportal_discovery_split(app, d, area, frame);
+            return;
+        }
+    }
+    if let Some(r) = resource {
+        if let Some(c) = r.as_any().downcast_ref::<crate::aws::services::synthetics::SynCanary>() {
+            render_syn_canary_split(app, c, area, frame);
             return;
         }
     }
