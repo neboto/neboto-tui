@@ -654,6 +654,7 @@ fn render_app(app: &App, frame: &mut ratatui::Frame) {
     if app.ssm_session_modal.visible {
         ssm_session_modal::render_ssm_session_modal(&app.ssm_session_modal, &app.popup_hits, frame);
     }
+    crate::ui::widgets::lambda_download_menu::render_lambda_download_menu(app, frame);
     // The S3 object browser now renders inside the detail pane
     // (see render_details_pane).
 

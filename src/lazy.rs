@@ -177,6 +177,9 @@ pub struct LazyStore {
     // ── Lambda / RDS ─────────────────────────────────────────────────────
     /// A function's GetFunction code metadata, keyed by function ARN.
     pub lambda_code: LazyMap<Box<crate::aws::services::lambda::LambdaCodeInfo>>,
+    /// A function's aliases + published versions for the `d` download menu,
+    /// keyed by function ARN.
+    pub lambda_qualifiers: LazyMap<Vec<crate::aws::services::lambda::LambdaQualifier>>,
     /// A function's event source mappings, keyed by function ARN.
     pub lambda_esms: LazyMap<Vec<crate::aws::services::lambda::LambdaEsmInfo>>,
     /// EventBridge rules that target a function (the push-trigger side of

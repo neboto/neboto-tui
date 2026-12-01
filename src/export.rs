@@ -1422,7 +1422,7 @@ mod tests {
     fn key_hints_are_stripped_from_exports() {
         let cases = [
             ("press t to tail", ""),
-            ("  Press d to download & extract the source package", ""),
+            ("  Press d to download: extract, open in $EDITOR, or keep the .zip", ""),
             ("  (press e for the raw policy JSON)", ""),
             ("Period: 7d │ press m for full chart overlay", "Period: 7d"),
             ("2026-01-01 → now    (press m for full chart)", "2026-01-01 → now"),

@@ -910,13 +910,16 @@ impl LambdaCodeInfo {
 }
 
 /// `GetFunction` → code-package metadata (incl. the presigned download URL).
+/// `qualifier` picks a version or alias; `None` is `$LATEST`.
 pub async fn fetch_lambda_code(
     client: LambdaClient,
     function_name: String,
+    qualifier: Option<String>,
 ) -> Result<LambdaCodeInfo> {
     let resp = client
         .get_function()
         .function_name(&function_name)
+        .set_qualifier(qualifier)
         .send()
         .await?;
 
@@ -950,16 +953,158 @@ pub async fn fetch_lambda_code(
     })
 }
 
-/// Download the function's deployment package (presigned URL from a *fresh*
-/// `GetFunction` so the URL isn't expired) and unzip it into `dest_dir` (which
-/// the caller makes unique per download, so history is kept). Returns
-/// `(dest_dir, files_written)`.
-pub async fn download_and_extract_lambda_code(
+/// A version or alias the `d` download menu offers besides `$LATEST`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LambdaQualifier {
+    /// What `GetFunction`'s `Qualifier` takes: an alias name or a version.
+    pub qualifier: String,
+    /// What the menu shows: `live → v42`, `v42 · 2026-11-30 · hotfix`.
+    pub label: String,
+}
+
+/// Aliases (by name) then published versions (newest first) — the choices
+/// the download menu cycles through after `$LATEST`. A failure on one list
+/// keeps the other; only both failing is an error.
+pub async fn fetch_lambda_qualifiers(
     client: LambdaClient,
     function_name: String,
-    dest_dir: std::path::PathBuf,
-) -> Result<(std::path::PathBuf, usize)> {
-    let info = fetch_lambda_code(client, function_name).await?;
+) -> Result<Vec<LambdaQualifier>> {
+    let mut aliases = Vec::new();
+    let mut pages = client.list_aliases().function_name(&function_name).into_paginator().send();
+    let alias_err = loop {
+        match pages.try_next().await {
+            Ok(Some(page)) => {
+                for a in page.aliases() {
+                    let Some(name) = a.name() else { continue };
+                    let target = a.function_version().unwrap_or("?");
+                    aliases.push(LambdaQualifier {
+                        qualifier: name.to_string(),
+                        label: format!("{name} → v{target}"),
+                    });
+                }
+            }
+            Ok(None) => break None,
+            Err(e) => break Some(e),
+        }
+    };
+    aliases.sort_by(|a, b| a.qualifier.cmp(&b.qualifier));
+
+    let mut versions: Vec<(u64, LambdaQualifier)> = Vec::new();
+    let mut pages = client
+        .list_versions_by_function()
+        .function_name(&function_name)
+        .into_paginator()
+        .send();
+    let version_err = loop {
+        match pages.try_next().await {
+            Ok(Some(page)) => {
+                for v in page.versions() {
+                    let Some(n) = v.version().and_then(|n| n.parse::<u64>().ok()) else {
+                        continue; // `$LATEST` — the menu always offers it
+                    };
+                    versions.push((n, LambdaQualifier { qualifier: n.to_string(), label: version_label(n, v) }));
+                }
+            }
+            Ok(None) => break None,
+            Err(e) => break Some(e),
+        }
+    };
+    versions.sort_by_key(|v| std::cmp::Reverse(v.0));
+
+    if let (Some(e), Some(_)) = (alias_err, &version_err) {
+        return Err(e.into());
+    }
+    aliases.extend(versions.into_iter().map(|(_, q)| q));
+    Ok(aliases)
+}
+
+/// `v42 · 2026-11-30 · hotfix for #12`: number, publish date, description.
+fn version_label(n: u64, v: &aws_sdk_lambda::types::FunctionConfiguration) -> String {
+    let mut label = format!("v{n}");
+    if let Some(date) = v.last_modified().and_then(|d| d.get(..10)) {
+        label.push_str(&format!(" · {date}"));
+    }
+    if let Some(d) = v.description().filter(|d| !d.is_empty()) {
+        label.push_str(&format!(" · {d}"));
+    }
+    label
+}
+
+/// What `d` does with the package once it's downloaded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LambdaDownloadKind {
+    /// Unzip it and copy the folder's path.
+    Extract,
+    /// Unzip it and open the handler file (else the folder) in `$EDITOR`.
+    ExtractAndOpen,
+    /// Keep the `.zip` as downloaded, nothing unzipped.
+    ZipOnly,
+}
+
+/// A finished download. `path` is what the user asked for: the extracted
+/// folder, or the `.zip` for [`LambdaDownloadKind::ZipOnly`].
+#[derive(Debug, Clone)]
+pub struct LambdaDownloaded {
+    pub path: std::path::PathBuf,
+    /// Files unzipped (0 for a zip-only download).
+    pub files: usize,
+    /// The package's size in bytes.
+    pub bytes: usize,
+    /// What `$EDITOR` should open (`ExtractAndOpen` only): the handler's
+    /// source file when it's in the package, else the folder.
+    pub open: Option<std::path::PathBuf>,
+}
+
+/// The file a handler string names, when the package has it: `index.handler`
+/// → `index.js`/`.mjs`/…, `src/app.handler` → `src/app.*`, Python's dotted
+/// `pkg.mod.handler` → `pkg/mod.py`. Java, .NET and custom runtimes
+/// (`com.x.Handler::handle`, `bootstrap`) name no source file: `None`.
+pub fn handler_file(dir: &std::path::Path, handler: &str) -> Option<std::path::PathBuf> {
+    const EXTS: [&str; 7] = ["js", "mjs", "cjs", "ts", "py", "rb", "ps1"];
+    let mut stems: Vec<String> = Vec::new();
+    if !handler.contains("::") {
+        if let Some((module, _)) = handler.rsplit_once('.') {
+            stems.push(module.to_string());
+            stems.push(module.replace('.', "/"));
+        }
+    }
+    // Ruby: `function.Module::Class.method` names its file before the first dot.
+    if let Some((first, _)) = handler.split_once('.') {
+        stems.push(first.to_string());
+    }
+    stems.dedup();
+    stems
+        .iter()
+        .filter(|s| !s.is_empty() && !s.split('/').any(|part| part == ".." || part.is_empty()))
+        .flat_map(|s| EXTS.iter().map(move |e| dir.join(format!("{s}.{e}"))))
+        .find(|p| p.is_file())
+}
+
+/// The name one download gets inside the function's folder:
+/// `20261202-101500-LATEST`, `…-live`, `…-42`. Timestamp first so a listing
+/// sorts oldest to newest whatever the qualifier.
+pub fn download_name(stamp: &str, qualifier: Option<&str>) -> String {
+    let q: String = qualifier
+        .unwrap_or("LATEST")
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .collect();
+    format!("{stamp}-{q}")
+}
+
+/// Download the function's deployment package (presigned URL from a *fresh*
+/// `GetFunction`, so it can't have expired) into `fn_dir` as
+/// `<name>.zip`, and — unless `kind` is zip-only — unzip it into `<name>/`
+/// beside it and point `fn_dir/latest` at that folder.
+pub async fn download_lambda_code(
+    client: LambdaClient,
+    function_name: String,
+    qualifier: Option<String>,
+    fn_dir: std::path::PathBuf,
+    name: String,
+    kind: LambdaDownloadKind,
+) -> Result<LambdaDownloaded> {
+    let info = fetch_lambda_code(client, function_name, qualifier).await?;
     if !info.is_zip() {
         return Err(crate::error::Error::AwsSdk(
             "Container-image function — no zip package to download".to_string(),
@@ -968,32 +1113,37 @@ pub async fn download_and_extract_lambda_code(
     let url = info.code_location.ok_or_else(|| {
         crate::error::Error::AwsSdk("GetFunction returned no code location".to_string())
     })?;
+    let handler = info.handler;
 
     // Network download + unzip are blocking — keep them off the async runtime.
-    let dest_for_return = dest_dir.clone();
-    let count = tokio::task::spawn_blocking(move || -> std::io::Result<usize> {
+    let done = tokio::task::spawn_blocking(move || -> std::io::Result<LambdaDownloaded> {
         use std::io::Read;
-        let io_err =
-            |e: String| std::io::Error::other(e);
+        let io_err = |e: String| std::io::Error::other(e);
 
-        // Pull the whole package into memory (Lambda packages are ≤ ~250 MB
-        // unzipped, usually far smaller).
+        // Pull the whole package into memory (Lambda caps a package at 250 MB
+        // unzipped, so the zip is smaller still — usually far smaller).
         let resp = ureq::get(&url).call().map_err(|e| io_err(e.to_string()))?;
         let mut bytes: Vec<u8> = Vec::new();
         resp.into_body().into_reader().read_to_end(&mut bytes)?;
 
-        // Extraction dir (caller picks a unique, timestamped path so prior
-        // downloads are kept as history rather than overwritten).
-        std::fs::create_dir_all(&dest_dir)?;
+        std::fs::create_dir_all(&fn_dir)?;
+        let zip_path = fn_dir.join(format!("{name}.zip"));
+        std::fs::write(&zip_path, &bytes)?;
+        if kind == LambdaDownloadKind::ZipOnly {
+            return Ok(LambdaDownloaded { path: zip_path, files: 0, bytes: bytes.len(), open: None });
+        }
 
+        let dest = fn_dir.join(&name);
+        std::fs::create_dir_all(&dest)?;
+        let size = bytes.len();
         let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes))
             .map_err(|e| io_err(e.to_string()))?;
-        let mut count = 0usize;
+        let mut files = 0usize;
         for i in 0..archive.len() {
             let mut entry = archive.by_index(i).map_err(|e| io_err(e.to_string()))?;
             // `enclosed_name` rejects absolute / `..` paths (zip-slip safe).
             let outpath = match entry.enclosed_name() {
-                Some(p) => dest_dir.join(p),
+                Some(p) => dest.join(p),
                 None => continue,
             };
             if entry.is_dir() {
@@ -1004,15 +1154,82 @@ pub async fn download_and_extract_lambda_code(
                 }
                 let mut outfile = std::fs::File::create(&outpath)?;
                 std::io::copy(&mut entry, &mut outfile)?;
-                count += 1;
+                files += 1;
             }
         }
-        Ok(count)
+        point_latest_at(&fn_dir, &name);
+        let open = (kind == LambdaDownloadKind::ExtractAndOpen)
+            .then(|| handler_file(&dest, &handler).unwrap_or_else(|| dest.clone()));
+        Ok(LambdaDownloaded { path: dest, files, bytes: size, open })
     })
     .await
     .map_err(|e| crate::error::Error::AwsSdk(format!("download task failed: {e}")))??;
 
-    Ok((dest_for_return, count))
+    Ok(done)
+}
+
+/// `fn_dir/latest` → the newest extracted download (a relative symlink, so
+/// the folder can move). Best-effort: a failure leaves the download itself
+/// fine, and platforms without symlinks just don't get the link.
+fn point_latest_at(fn_dir: &std::path::Path, name: &str) {
+    let link = fn_dir.join("latest");
+    // Only ever replace our own link — never a real file or folder someone
+    // put there.
+    if std::fs::symlink_metadata(&link).is_ok_and(|m| !m.file_type().is_symlink()) {
+        return;
+    }
+    let _ = std::fs::remove_file(&link);
+    #[cfg(unix)]
+    let _ = std::os::unix::fs::symlink(name, &link);
+    #[cfg(not(unix))]
+    let _ = name;
+}
+
+#[cfg(test)]
+mod download_tests {
+    use super::*;
+
+    #[test]
+    fn handler_file_finds_each_runtime_shape() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        for f in ["index.mjs", "src/app.js", "pkg/mod.py", "lambda_function.rb"] {
+            let p = d.join(f);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, "").unwrap();
+        }
+        let found = |h: &str| handler_file(d, h).map(|p| p.strip_prefix(d).unwrap().to_string_lossy().into_owned());
+        assert_eq!(found("index.handler").as_deref(), Some("index.mjs"));
+        assert_eq!(found("src/app.handler").as_deref(), Some("src/app.js"));
+        assert_eq!(found("pkg.mod.handler").as_deref(), Some("pkg/mod.py"));
+        assert_eq!(found("lambda_function.LambdaFunctions::Handler.process").as_deref(), Some("lambda_function.rb"));
+        // Java, custom runtimes and anything reaching outside: no file.
+        assert_eq!(found("com.example.Handler::handleRequest"), None);
+        assert_eq!(found("bootstrap"), None);
+        assert_eq!(found("../../etc/passwd.handler"), None);
+    }
+
+    #[test]
+    fn download_names_sort_by_time_and_stay_path_safe() {
+        assert_eq!(download_name("20261202-101500", None), "20261202-101500-LATEST");
+        assert_eq!(download_name("20261202-101500", Some("live")), "20261202-101500-live");
+        assert_eq!(download_name("20261202-101500", Some("../x")), "20261202-101500-___x");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn latest_moves_to_the_newest_download_but_never_replaces_a_real_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        point_latest_at(d, "a");
+        point_latest_at(d, "b");
+        assert_eq!(std::fs::read_link(d.join("latest")).unwrap(), std::path::Path::new("b"));
+
+        let other = tempfile::tempdir().unwrap();
+        std::fs::create_dir(other.path().join("latest")).unwrap();
+        point_latest_at(other.path(), "a");
+        assert!(other.path().join("latest").is_dir(), "a real folder is left alone");
+    }
 }
 
 #[cfg(test)]

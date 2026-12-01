@@ -180,10 +180,8 @@ the service you're touching.
   `session-manager-plugin` gets the session `TokenValue` as an argv entry, so
   it is in `ps` while the session runs.
 - **Lambda** — Config/Code/**Triggers**/Environment/Tags(+Optimizer). Two lazy
-  sections: **Code** (`GetFunction`; `d` (only there) downloads + unzips the
-  deployment package (zip-slip-safe) to `~/.cache/neboto/lambda/<fn>/<timestamp>`
-  and copies the path; container-image functions report "no zip to download")
-  and **Triggers**, which covers both trigger shapes. Poll-based sources
+  sections: **Code** (`GetFunction`; container-image functions report "no
+  zip to download") and **Triggers**, which covers both trigger shapes. Poll-based sources
   (SQS/Kinesis/DynamoDB/Kafka/MQ) come from `ListEventSourceMappings`
   (`lazy.lambda_esms` keyed by function ARN) — per mapping: jumpable source
   ARN, ✓/✗/⚠ status + non-routine transition reason, last processing result
@@ -254,6 +252,23 @@ the service you're touching.
   ARNs so they can't fall through to a "function named layer" jump. Not
   fetched: `GetLayerVersionPolicy` (who a version is shared with) — one call
   per version; a follow-up if wanted.
+  - **`d` download menu** (`lambda_download_menu.rs`, either pane, any
+    section): a version line (`$LATEST`, then aliases by name, then
+    published versions newest first — `ListAliases` +
+    `ListVersionsByFunction`, `lazy.lambda_qualifiers`; either list failing
+    alone keeps the other, and `$LATEST` works before or without them) over
+    Extract / Extract and open / Save .zip. Each download re-runs
+    `GetFunction` with the `Qualifier` so the presigned URL is fresh, writes
+    `<timestamp>-<qualifier>.zip` under
+    `<download_dir>/lambda/<account>/<region>/<fn>/` and (unless zip-only)
+    unzips it beside it (zip-slip-safe) and repoints a relative `latest`
+    symlink — only ever our own symlink, never a real file someone put
+    there. Account + region are in the path because the same function name
+    in dev and prod used to share one history. "Extract and open" resolves
+    the handler string to its source file (`handler_file`: `index.handler`,
+    `src/app.handler`, Python's dotted `pkg.mod.handler`, Ruby's
+    `file.Module::Class.method`); Java / .NET / custom runtimes name no file
+    and open the folder. The URL is never shown.
 - **Bedrock AgentCore** (`@agentcore`) — the agent *hosting* platform, a
   wholly separate service from `@bedrock` (different clients, different IAM
   prefix `bedrock-agentcore:`, different resources). Bedrock's "Agents" and
@@ -3511,8 +3526,9 @@ the service you're touching.
   (most accounts auto-pay on the card on file), so an "overdue" state derived
   from `due_date` alone would be a fabrication. **`d`** (detail pane)
   downloads the invoice PDF via a fresh presigned `GetInvoicePdf` URL to
-  `~/.cache/neboto/invoices/<id>.pdf` (path copied to clipboard) — the same
-  download-a-presigned-URL-with-`ureq` pattern Lambda's Code section uses for
+  `<download_dir>/invoices/<id>.pdf` (default `~/.cache/neboto`; path copied
+  to clipboard) — the same
+  download-a-presigned-URL-with-`ureq` pattern Lambda's `d` uses for
   its deployment package, right down to the `Event::InvoicePdfDownloaded` /
   `invoice_pdf_downloading` in-flight-gate shape. No CloudWatch namespace →
   no `m`.

@@ -4989,7 +4989,7 @@ fn wrap_plain(text: &str, width: usize) -> Vec<String> {
     out
 }
 
-fn fmt_bytes(b: i64) -> String {
+pub(crate) fn fmt_bytes(b: i64) -> String {
     let b = b as f64;
     if b >= 1_073_741_824.0 {
         format!("{:.2} GB", b / 1_073_741_824.0)
