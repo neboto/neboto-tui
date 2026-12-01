@@ -269,6 +269,19 @@ the service you're touching.
     `src/app.handler`, Python's dotted `pkg.mod.handler`, Ruby's
     `file.Module::Class.method`); Java / .NET / custom runtimes name no file
     and open the folder. The URL is never shown.
+    **Layers** (`GetLayerVersionByArn`, IAM `lambda:GetLayerVersion`): `d`
+    on a layer offers its versions (the Versions section's own
+    `lazy.lambda_layer_versions` fetch, so the two share one call; the row's
+    latest version works before it lands) and saves under
+    `<download_dir>/lambda-layers/<account>/<region>/<layer>/` — a separate
+    tree so a layer can't share a folder with a same-named function. A
+    function with layers also gets **Extract with layers**: the layer ARNs
+    come from that qualifier's `GetFunction`, not the list row (versions
+    pin their own layers), and each unzips into
+    `<entry>.layers/<layer>-v<n>/` beside the function — not inside it,
+    where it would muddy a diff against the repo. Per-layer failures (a
+    third-party layer whose policy doesn't grant `GetLayerVersion`) are
+    named in the status line; the rest still extract.
 - **Bedrock AgentCore** (`@agentcore`) — the agent *hosting* platform, a
   wholly separate service from `@bedrock` (different clients, different IAM
   prefix `bedrock-agentcore:`, different resources). Bedrock's "Agents" and

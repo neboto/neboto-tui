@@ -895,6 +895,9 @@ pub struct LambdaCodeInfo {
     pub runtime: String,
     pub handler: String,
     pub code_size: i64,
+    /// The layer version ARNs this version of the function uses — read from
+    /// `GetFunction`, not the list row, so a qualifier's own layers are used.
+    pub layers: Vec<String>,
     /// `GetFunction` is the only place Lambda hands back tags —
     /// `ListFunctions` has none — so the Tags section and the ownership
     /// ribbon both read them from here.
@@ -949,6 +952,9 @@ pub async fn fetch_lambda_code(
             .unwrap_or_else(|| "—".to_string()),
         handler: config.and_then(|c| c.handler()).unwrap_or("").to_string(),
         code_size: config.map(|c| c.code_size()).unwrap_or(0),
+        layers: config
+            .map(|c| c.layers().iter().filter_map(|l| l.arn().map(str::to_string)).collect())
+            .unwrap_or_default(),
         tags: resp.tags().cloned().unwrap_or_default(),
     })
 }
@@ -1035,6 +1041,9 @@ fn version_label(n: u64, v: &aws_sdk_lambda::types::FunctionConfiguration) -> St
 pub enum LambdaDownloadKind {
     /// Unzip it and copy the folder's path.
     Extract,
+    /// Unzip it, and each layer the function uses into
+    /// `<name>.layers/<layer>-v<n>/` beside it (functions only).
+    ExtractWithLayers,
     /// Unzip it and open the handler file (else the folder) in `$EDITOR`.
     ExtractAndOpen,
     /// Keep the `.zip` as downloaded, nothing unzipped.
@@ -1053,6 +1062,10 @@ pub struct LambdaDownloaded {
     /// What `$EDITOR` should open (`ExtractAndOpen` only): the handler's
     /// source file when it's in the package, else the folder.
     pub open: Option<std::path::PathBuf>,
+    /// `ExtractWithLayers`: layers unzipped, and the ones that couldn't be
+    /// (`name vN: reason` — another account's layer can deny it).
+    pub layers: usize,
+    pub layer_errors: Vec<String>,
 }
 
 /// The file a handler string names, when the package has it: `index.handler`
@@ -1104,7 +1117,7 @@ pub async fn download_lambda_code(
     name: String,
     kind: LambdaDownloadKind,
 ) -> Result<LambdaDownloaded> {
-    let info = fetch_lambda_code(client, function_name, qualifier).await?;
+    let info = fetch_lambda_code(client.clone(), function_name, qualifier).await?;
     if !info.is_zip() {
         return Err(crate::error::Error::AwsSdk(
             "Container-image function — no zip package to download".to_string(),
@@ -1114,9 +1127,85 @@ pub async fn download_lambda_code(
         crate::error::Error::AwsSdk("GetFunction returned no code location".to_string())
     })?;
     let handler = info.handler;
+    let mut done = unpack_blocking(url, fn_dir.clone(), name.clone(), kind, Some(handler)).await?;
 
+    if kind == LambdaDownloadKind::ExtractWithLayers {
+        let layers_dir = fn_dir.join(format!("{name}.layers"));
+        for arn in &info.layers {
+            let label = layer_label(arn);
+            match fetch_layer_content_url(client.clone(), arn.clone()).await {
+                Ok(url) => {
+                    match unpack_blocking(url, layers_dir.clone(), label.clone(), LambdaDownloadKind::Extract, None)
+                        .await
+                    {
+                        Ok(_) => done.layers += 1,
+                        Err(e) => done.layer_errors.push(format!("{label}: {}", e.message())),
+                    }
+                }
+                Err(e) => done.layer_errors.push(format!("{label}: {}", e.message())),
+            }
+        }
+        // The layer folders have zips beside them (unpack keeps one) and a
+        // `latest` link of their own: neither means anything there.
+        if let Ok(entries) = std::fs::read_dir(&layers_dir) {
+            for e in entries.flatten() {
+                let p = e.path();
+                if p.extension().is_some_and(|x| x == "zip") || p.file_name().is_some_and(|n| n == "latest") {
+                    let _ = std::fs::remove_file(p);
+                }
+            }
+        }
+    }
+    Ok(done)
+}
+
+/// `utils-v7` for `arn:…:layer:utils:7` — a layer version's folder name.
+pub fn layer_label(version_arn: &str) -> String {
+    match split_layer_version_arn(version_arn) {
+        Some((layer_arn, _, v)) => {
+            let name = layer_arn.rsplit(':').next().unwrap_or("layer");
+            format!("{name}-v{v}")
+        }
+        None => version_arn.rsplit(':').next().unwrap_or("layer").to_string(),
+    }
+}
+
+/// A layer version's presigned content URL (`GetLayerVersionByArn`, IAM
+/// `lambda:GetLayerVersion`), fetched fresh so it can't have expired.
+pub async fn fetch_layer_content_url(client: LambdaClient, version_arn: String) -> Result<String> {
+    let resp = client.get_layer_version_by_arn().arn(&version_arn).send().await?;
+    resp.content()
+        .and_then(|c| c.location())
+        .map(str::to_string)
+        .ok_or_else(|| crate::error::Error::AwsSdk("GetLayerVersion returned no content location".to_string()))
+}
+
+/// Download one layer version into `dir` as `<name>.zip`, unzipped into
+/// `<name>/` unless zip-only — the function download's shape, minus the
+/// handler.
+pub async fn download_lambda_layer(
+    client: LambdaClient,
+    version_arn: String,
+    dir: std::path::PathBuf,
+    name: String,
+    kind: LambdaDownloadKind,
+) -> Result<LambdaDownloaded> {
+    let url = fetch_layer_content_url(client, version_arn).await?;
+    unpack_blocking(url, dir, name, kind, None).await
+}
+
+/// Fetch `url` and write `<dir>/<name>.zip`; unless `kind` is zip-only, unzip
+/// it into `<dir>/<name>/` (zip-slip-safe) and point `<dir>/latest` there.
+/// `handler` picks the file `ExtractAndOpen` opens (else the folder).
+async fn unpack_blocking(
+    url: String,
+    dir: std::path::PathBuf,
+    name: String,
+    kind: LambdaDownloadKind,
+    handler: Option<String>,
+) -> Result<LambdaDownloaded> {
     // Network download + unzip are blocking — keep them off the async runtime.
-    let done = tokio::task::spawn_blocking(move || -> std::io::Result<LambdaDownloaded> {
+    tokio::task::spawn_blocking(move || -> std::io::Result<LambdaDownloaded> {
         use std::io::Read;
         let io_err = |e: String| std::io::Error::other(e);
 
@@ -1126,19 +1215,26 @@ pub async fn download_lambda_code(
         let mut bytes: Vec<u8> = Vec::new();
         resp.into_body().into_reader().read_to_end(&mut bytes)?;
 
-        std::fs::create_dir_all(&fn_dir)?;
-        let zip_path = fn_dir.join(format!("{name}.zip"));
+        std::fs::create_dir_all(&dir)?;
+        let zip_path = dir.join(format!("{name}.zip"));
         std::fs::write(&zip_path, &bytes)?;
+        let size = bytes.len();
+        let mut done = LambdaDownloaded {
+            path: zip_path,
+            files: 0,
+            bytes: size,
+            open: None,
+            layers: 0,
+            layer_errors: Vec::new(),
+        };
         if kind == LambdaDownloadKind::ZipOnly {
-            return Ok(LambdaDownloaded { path: zip_path, files: 0, bytes: bytes.len(), open: None });
+            return Ok(done);
         }
 
-        let dest = fn_dir.join(&name);
+        let dest = dir.join(&name);
         std::fs::create_dir_all(&dest)?;
-        let size = bytes.len();
         let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes))
             .map_err(|e| io_err(e.to_string()))?;
-        let mut files = 0usize;
         for i in 0..archive.len() {
             let mut entry = archive.by_index(i).map_err(|e| io_err(e.to_string()))?;
             // `enclosed_name` rejects absolute / `..` paths (zip-slip safe).
@@ -1154,18 +1250,20 @@ pub async fn download_lambda_code(
                 }
                 let mut outfile = std::fs::File::create(&outpath)?;
                 std::io::copy(&mut entry, &mut outfile)?;
-                files += 1;
+                done.files += 1;
             }
         }
-        point_latest_at(&fn_dir, &name);
-        let open = (kind == LambdaDownloadKind::ExtractAndOpen)
-            .then(|| handler_file(&dest, &handler).unwrap_or_else(|| dest.clone()));
-        Ok(LambdaDownloaded { path: dest, files, bytes: size, open })
+        point_latest_at(&dir, &name);
+        if kind == LambdaDownloadKind::ExtractAndOpen {
+            let file = handler.as_deref().and_then(|h| handler_file(&dest, h));
+            done.open = Some(file.unwrap_or_else(|| dest.clone()));
+        }
+        done.path = dest;
+        Ok(done)
     })
     .await
-    .map_err(|e| crate::error::Error::AwsSdk(format!("download task failed: {e}")))??;
-
-    Ok(done)
+    .map_err(|e| crate::error::Error::AwsSdk(format!("download task failed: {e}")))?
+    .map_err(crate::error::Error::from)
 }
 
 /// `fn_dir/latest` → the newest extracted download (a relative symlink, so
@@ -1207,6 +1305,11 @@ mod download_tests {
         assert_eq!(found("com.example.Handler::handleRequest"), None);
         assert_eq!(found("bootstrap"), None);
         assert_eq!(found("../../etc/passwd.handler"), None);
+    }
+
+    #[test]
+    fn layer_folders_are_named_by_layer_and_version() {
+        assert_eq!(layer_label("arn:aws:lambda:us-east-1:464622532012:layer:Datadog-Extension:65"), "Datadog-Extension-v65");
     }
 
     #[test]

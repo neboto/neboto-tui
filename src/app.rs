@@ -4205,15 +4205,26 @@ impl App {
                         // copy_to_clipboard sets its own message; overwrite it
                         // with the richer summary afterwards.
                         self.copy_to_clipboard(&path, "path");
-                        self.success_message = Some(if done.path.extension().is_some_and(|e| e == "zip") {
+                        let mut msg = if done.path.extension().is_some_and(|e| e == "zip") {
                             format!("Saved the package ({}) to {path} (path copied)", crate::ui::widgets::details_pane::fmt_bytes(done.bytes as i64))
                         } else {
-                            format!(
-                                "Extracted {} file{} to {path} (path copied)",
-                                done.files,
-                                if done.files == 1 { "" } else { "s" }
-                            )
-                        });
+                            let files = format!("{} file{}", done.files, if done.files == 1 { "" } else { "s" });
+                            let tried = done.layers + done.layer_errors.len();
+                            let layers = match tried {
+                                0 => String::new(),
+                                _ if done.layer_errors.is_empty() => {
+                                    format!(" + {tried} layer{}", if tried == 1 { "" } else { "s" })
+                                }
+                                _ => format!(" + {} of {tried} layers", done.layers),
+                            };
+                            format!("Extracted {files}{layers} to {path} (path copied)")
+                        };
+                        // A layer from another account can deny the fetch;
+                        // say which, rather than a count that doesn't add up.
+                        if !done.layer_errors.is_empty() {
+                            msg.push_str(&format!(" · ⚠ {}", done.layer_errors.join("; ")));
+                        }
+                        self.success_message = Some(msg);
                         self.success_message_time = Some(Instant::now());
                         if let Some(open) = done.open {
                             self.pending_editor_path = Some(open);
@@ -5421,7 +5432,7 @@ impl App {
             && !(self.details_focused && self.pending_g)
             && !self.search_active
             && !self.detail_search_active
-            && self.is_selected_lambda_function()
+            && (self.is_selected_lambda_function() || self.is_selected_lambda_layer())
         {
             self.open_lambda_download_menu(event_tx);
             return Ok(());
@@ -31045,49 +31056,73 @@ impl App {
         );
     }
 
-    /// `d` on a Lambda function: open the download menu and start listing
-    /// its aliases and versions (`$LATEST` works before they arrive).
+    fn is_selected_lambda_layer(&self) -> bool {
+        self.get_selected_resource()
+            .and_then(|r| r.as_any().downcast_ref::<crate::aws::services::lambda::LambdaLayer>())
+            .is_some()
+    }
+
+    /// `d` on a Lambda function or layer: open the download menu and start
+    /// listing what the version line offers (a function's aliases and
+    /// versions, a layer's versions). The first entry works before they
+    /// arrive.
     fn open_lambda_download_menu(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
-        use crate::aws::services::lambda::LambdaFunction;
-        let Some((name, arn)) = self
-            .get_selected_resource()
-            .and_then(|r| r.as_any().downcast_ref::<LambdaFunction>())
-            .map(|f| (f.function_name.clone(), f.function_arn.clone()))
-        else {
-            return;
-        };
+        use crate::aws::services::lambda::{LambdaFunction, LambdaLayer};
+        use crate::ui::widgets::lambda_download_menu::{DownloadTarget, LambdaDownloadMenu};
         if self.lambda_code_downloading.is_some() {
             self.success_message = Some("A Lambda download is already running".to_string());
             self.success_message_time = Some(Instant::now());
             return;
         }
-        let client = self.aws_clients.lambda_client();
-        let fetch_name = name.clone();
-        self.trigger_lazy(
-            |app| &mut app.lazy.lambda_qualifiers,
-            arn.clone(),
-            event_tx,
-            async move {
-                crate::aws::services::lambda::fetch_lambda_qualifiers(client, fetch_name)
-                    .await
-                    .map_err(crate::error::Error::message)
-            },
-        );
-        self.lambda_download = Some(crate::ui::widgets::lambda_download_menu::LambdaDownloadMenu::new(name, arn));
+        let Some(r) = self.get_selected_resource() else { return };
+        let target = if let Some(f) = r.as_any().downcast_ref::<LambdaFunction>() {
+            DownloadTarget::Function {
+                name: f.function_name.clone(),
+                arn: f.function_arn.clone(),
+                layer_count: f.layers.len(),
+            }
+        } else if let Some(l) = r.as_any().downcast_ref::<LambdaLayer>() {
+            DownloadTarget::Layer {
+                name: l.name.clone(),
+                arn: l.arn.clone(),
+                latest_version: l.latest_version,
+                latest_version_arn: l.latest_version_arn.clone(),
+            }
+        } else {
+            return;
+        };
+        match &target {
+            DownloadTarget::Function { name, arn, .. } => {
+                let client = self.aws_clients.lambda_client();
+                let fetch_name = name.clone();
+                self.trigger_lazy(
+                    |app| &mut app.lazy.lambda_qualifiers,
+                    arn.clone(),
+                    event_tx,
+                    async move {
+                        crate::aws::services::lambda::fetch_lambda_qualifiers(client, fetch_name)
+                            .await
+                            .map_err(crate::error::Error::message)
+                    },
+                );
+            }
+            // The Versions section's own fetch — shared, so opening one
+            // warms the other.
+            DownloadTarget::Layer { .. } => self.trigger_lambda_layer_versions_load(event_tx),
+        }
+        self.lambda_download = Some(LambdaDownloadMenu::new(target));
     }
 
     fn handle_lambda_download_key(&mut self, key: KeyEvent, event_tx: &mpsc::UnboundedSender<Event>) {
-        let loaded = match self.lambda_download.as_ref().and_then(|m| self.lazy.lambda_qualifiers.get(&m.function_arn)) {
-            Some(crate::lazy::Lazy::Loaded(q)) => q.len(),
-            _ => 0,
-        };
+        let Some(menu) = self.lambda_download.as_ref() else { return };
+        let options = crate::ui::widgets::lambda_download_menu::version_options(self, menu).0.len();
         let Some(menu) = self.lambda_download.as_mut() else { return };
         match key.code {
             KeyCode::Esc | KeyCode::Char('q') => self.lambda_download = None,
             KeyCode::Down | KeyCode::Char('j') => menu.move_by(1),
             KeyCode::Up | KeyCode::Char('k') => menu.move_by(-1),
-            KeyCode::Right | KeyCode::Char('l') | KeyCode::Tab => menu.cycle(1, loaded),
-            KeyCode::Left | KeyCode::Char('h') | KeyCode::BackTab => menu.cycle(-1, loaded),
+            KeyCode::Right | KeyCode::Char('l') | KeyCode::Tab => menu.cycle(1, options),
+            KeyCode::Left | KeyCode::Char('h') | KeyCode::BackTab => menu.cycle(-1, options),
             KeyCode::Enter => {
                 let menu = self.lambda_download.take().expect("checked above");
                 self.start_lambda_download(menu, event_tx);
@@ -31096,44 +31131,78 @@ impl App {
         }
     }
 
-    /// Download what the menu chose into
-    /// `<download dir>/lambda/<account>/<region>/<function>/`, as
-    /// `<timestamp>-<qualifier>.zip` and (unless zip-only) its unzipped folder.
+    /// Download what the menu chose: a function into
+    /// `<download dir>/lambda/<account>/<region>/<function>/`, a layer into
+    /// `<download dir>/lambda-layers/<account>/<region>/<layer>/`, each as
+    /// `<timestamp>-<version>.zip` and (unless zip-only) its unzipped folder.
     fn start_lambda_download(
         &mut self,
         menu: crate::ui::widgets::lambda_download_menu::LambdaDownloadMenu,
         event_tx: &mpsc::UnboundedSender<Event>,
     ) {
-        let qualifier = match self.lazy.lambda_qualifiers.get(&menu.function_arn) {
-            Some(crate::lazy::Lazy::Loaded(q)) => menu.chosen(q).map(|q| q.qualifier.clone()),
-            _ => None,
-        };
-        let name = menu.function_name.clone();
+        use crate::ui::widgets::lambda_download_menu::{version_options, DownloadTarget};
+        let (options, _) = version_options(self, &menu);
+        let Some(choice) = options.get(menu.qualifier).or(options.first()).cloned() else { return };
         let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
-        let entry = crate::aws::services::lambda::download_name(&stamp, qualifier.as_deref());
-        let fn_dir = self.lambda_code_dir(&name);
-        self.lambda_code_downloading = Some(name.clone());
-        self.success_message = Some(format!(
-            "Downloading {name} ({})…",
-            qualifier.as_deref().unwrap_or("$LATEST")
-        ));
-        self.success_message_time = Some(Instant::now());
-        let client = self.aws_clients.lambda_client();
         let kind = menu.kind();
+        let client = self.aws_clients.lambda_client();
         let tx = event_tx.clone();
-        tokio::spawn(async move {
-            let result = crate::aws::services::lambda::download_lambda_code(
-                client,
-                name.clone(),
-                qualifier,
-                fn_dir,
-                entry,
-                kind,
-            )
-            .await
-            .map_err(crate::error::Error::message);
-            let _ = tx.send(crate::event::Event::LambdaCodeDownloaded { function_name: name, result });
-        });
+        let name = menu.name().to_string();
+        self.lambda_code_downloading = Some(name.clone());
+        let short = choice.label.split(" · ").next().unwrap_or(&choice.label);
+        self.success_message = Some(format!("Downloading {name} ({short})…"));
+        self.success_message_time = Some(Instant::now());
+        match menu.target {
+            DownloadTarget::Function { .. } => {
+                let qualifier = choice.value;
+                let entry = crate::aws::services::lambda::download_name(&stamp, qualifier.as_deref());
+                let dir = self.lambda_code_dir(&name);
+                tokio::spawn(async move {
+                    let result = crate::aws::services::lambda::download_lambda_code(
+                        client,
+                        name.clone(),
+                        qualifier,
+                        dir,
+                        entry,
+                        kind,
+                    )
+                    .await
+                    .map_err(crate::error::Error::message);
+                    let _ = tx.send(crate::event::Event::LambdaCodeDownloaded { function_name: name, result });
+                });
+            }
+            DownloadTarget::Layer { arn, .. } => {
+                let Some(version_arn) = choice.value else {
+                    self.lambda_code_downloading = None;
+                    return;
+                };
+                let version = crate::aws::services::lambda::split_layer_version_arn(&version_arn)
+                    .map(|(_, _, v)| format!("v{v}"));
+                let entry = crate::aws::services::lambda::download_name(&stamp, version.as_deref());
+                let account = crate::aws::services::lambda::arn_account(&arn)
+                    .map(str::to_string)
+                    .or_else(|| self.account_id.clone())
+                    .unwrap_or_else(|| "unknown-account".to_string());
+                let dir = self.lambda_layer_dir(&account, &name);
+                tokio::spawn(async move {
+                    let result = crate::aws::services::lambda::download_lambda_layer(client, version_arn, dir, entry, kind)
+                        .await
+                        .map_err(crate::error::Error::message);
+                    let _ = tx.send(crate::event::Event::LambdaCodeDownloaded { function_name: name, result });
+                });
+            }
+        }
+    }
+
+    /// One layer's downloads: `<base>/lambda-layers/<account>/<region>/<layer>`
+    /// — its own tree, so a layer can't land in a function's folder of the
+    /// same name.
+    pub(crate) fn lambda_layer_dir(&self, account: &str, layer_name: &str) -> std::path::PathBuf {
+        self.download_base_dir()
+            .join("lambda-layers")
+            .join(account)
+            .join(self.current_region.as_str())
+            .join(layer_name)
     }
 
     /// Where `d` saves things: config `download_dir`, else

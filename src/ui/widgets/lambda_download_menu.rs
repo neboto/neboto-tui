@@ -1,12 +1,14 @@
-//! `d` on a Lambda function: what to download and what to do with it.
+//! `d` on a Lambda function or layer: what to download and what to do
+//! with it.
 //!
-//! One version line (`$LATEST`, then the function's aliases and published
-//! versions, cycled with `←`/`→`) above the three things neboto can do with
-//! the package. The versions load when the menu opens; `$LATEST` works
-//! before they arrive, or if listing them is denied.
+//! One version line (cycled with `←`/`→`) above what neboto can do with the
+//! package. A function's line is `$LATEST`, then its aliases and published
+//! versions; a layer's is its versions, newest first. Both lists load when
+//! the menu opens, and the first entry works before they arrive (or if
+//! listing them is denied).
 
 use crate::app::App;
-use crate::aws::services::lambda::{LambdaDownloadKind, LambdaQualifier};
+use crate::aws::services::lambda::LambdaDownloadKind;
 use crate::lazy::Lazy;
 use crate::ui::theme;
 use ratatui::{
@@ -17,60 +19,177 @@ use ratatui::{
     Frame,
 };
 
-pub const ACTIONS: [(LambdaDownloadKind, &str, &str); 3] = [
-    (LambdaDownloadKind::Extract, "Extract", "unzip it and copy the folder's path"),
-    (LambdaDownloadKind::ExtractAndOpen, "Extract and open", "unzip it and open the handler in $EDITOR"),
-    (LambdaDownloadKind::ZipOnly, "Save .zip", "keep the package as downloaded"),
-];
+/// What's being downloaded.
+#[derive(Debug, Clone, PartialEq)]
+pub enum DownloadTarget {
+    Function {
+        name: String,
+        arn: String,
+        /// Layers on the list row — decides whether "with layers" is offered.
+        layer_count: usize,
+    },
+    Layer {
+        name: String,
+        /// The unversioned layer ARN (the versions list's key).
+        arn: String,
+        latest_version: i64,
+        latest_version_arn: String,
+    },
+}
 
-/// The open menu. Which versions exist lives on `App.lazy.lambda_qualifiers`
-/// (keyed by `function_arn`), not here.
+/// The open menu. Which versions exist lives on `App.lazy` (keyed by the
+/// target's ARN), not here.
 #[derive(Debug, Clone)]
 pub struct LambdaDownloadMenu {
-    pub function_name: String,
-    pub function_arn: String,
-    /// Highlighted action row (index into [`ACTIONS`]).
+    pub target: DownloadTarget,
+    /// Highlighted action row (index into `actions()`).
     pub selected: usize,
-    /// 0 = `$LATEST`; `n` = the loaded list's entry `n - 1`.
+    /// Index into `version_options`.
     pub qualifier: usize,
 }
 
+/// One entry on the version line: what the download takes (a function's
+/// qualifier — `None` for `$LATEST` — or a layer version ARN) and its label.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VersionOption {
+    pub value: Option<String>,
+    pub label: String,
+}
+
 impl LambdaDownloadMenu {
-    pub fn new(function_name: String, function_arn: String) -> Self {
-        Self { function_name, function_arn, selected: 0, qualifier: 0 }
+    pub fn new(target: DownloadTarget) -> Self {
+        Self { target, selected: 0, qualifier: 0 }
+    }
+
+    pub fn name(&self) -> &str {
+        match &self.target {
+            DownloadTarget::Function { name, .. } | DownloadTarget::Layer { name, .. } => name,
+        }
+    }
+
+    /// The rows this target offers, in order: label + what it does.
+    pub fn actions(&self) -> Vec<(LambdaDownloadKind, &'static str, String)> {
+        let mut rows = vec![(LambdaDownloadKind::Extract, "Extract", "unzip it and copy the folder's path".to_string())];
+        match &self.target {
+            DownloadTarget::Function { layer_count, .. } => {
+                if *layer_count > 0 {
+                    let s = if *layer_count == 1 { "" } else { "s" };
+                    rows.push((
+                        LambdaDownloadKind::ExtractWithLayers,
+                        "Extract with layers",
+                        format!("and its {layer_count} layer{s}, beside it"),
+                    ));
+                }
+                rows.push((
+                    LambdaDownloadKind::ExtractAndOpen,
+                    "Extract and open",
+                    "unzip it and open the handler in $EDITOR".to_string(),
+                ));
+            }
+            DownloadTarget::Layer { .. } => rows.push((
+                LambdaDownloadKind::ExtractAndOpen,
+                "Extract and open",
+                "unzip it and open the folder in $EDITOR".to_string(),
+            )),
+        }
+        rows.push((LambdaDownloadKind::ZipOnly, "Save .zip", "keep the package as downloaded".to_string()));
+        rows
     }
 
     pub fn kind(&self) -> LambdaDownloadKind {
-        ACTIONS[self.selected.min(ACTIONS.len() - 1)].0
+        let actions = self.actions();
+        actions[self.selected.min(actions.len() - 1)].0
     }
 
     pub fn move_by(&mut self, delta: isize) {
-        self.selected = (self.selected as isize + delta).clamp(0, ACTIONS.len() as isize - 1) as usize;
+        let last = self.actions().len() as isize - 1;
+        self.selected = (self.selected as isize + delta).clamp(0, last) as usize;
     }
 
-    /// Step the version line, wrapping, over `$LATEST` + `loaded` entries.
-    pub fn cycle(&mut self, delta: isize, loaded: usize) {
-        let n = loaded as isize + 1;
+    /// Step the version line, wrapping, over `len` options.
+    pub fn cycle(&mut self, delta: isize, len: usize) {
+        let n = len.max(1) as isize;
         self.qualifier = (self.qualifier as isize + delta).rem_euclid(n) as usize;
     }
+}
 
-    /// The chosen qualifier: `None` for `$LATEST`.
-    pub fn chosen<'a>(&self, loaded: &'a [LambdaQualifier]) -> Option<&'a LambdaQualifier> {
-        self.qualifier.checked_sub(1).and_then(|i| loaded.get(i))
+/// The version line's options and a status note (loading / failed / count).
+/// The first option is always usable: `$LATEST`, or a layer's latest
+/// version from its list row.
+pub fn version_options(app: &App, menu: &LambdaDownloadMenu) -> (Vec<VersionOption>, String) {
+    let status = |loading: bool, error: bool, empty: bool, n: usize, what: &str| {
+        if loading {
+            format!("loading {what}…")
+        } else if error {
+            format!("couldn't list {what}")
+        } else if empty {
+            format!("no {what}")
+        } else {
+            format!("{} of {n}", menu.qualifier.min(n.saturating_sub(1)) + 1)
+        }
+    };
+    match &menu.target {
+        DownloadTarget::Function { arn, .. } => {
+            let state = app.lazy.lambda_qualifiers.get(arn);
+            let mut opts = vec![VersionOption { value: None, label: "$LATEST".to_string() }];
+            if let Some(Lazy::Loaded(q)) = state {
+                opts.extend(q.iter().map(|q| VersionOption { value: Some(q.qualifier.clone()), label: q.label.clone() }));
+            }
+            let note = status(
+                matches!(state, None | Some(Lazy::Loading)),
+                matches!(state, Some(Lazy::Error(_))),
+                false,
+                opts.len(),
+                "aliases and versions",
+            );
+            let note = if opts.len() == 1 && matches!(state, Some(Lazy::Loaded(_))) {
+                "no aliases or published versions".to_string()
+            } else {
+                note
+            };
+            (opts, note)
+        }
+        DownloadTarget::Layer { arn, latest_version, latest_version_arn, .. } => {
+            let state = app.lazy.lambda_layer_versions.get(arn);
+            let opts: Vec<VersionOption> = match state {
+                Some(Lazy::Loaded(vs)) if !vs.is_empty() => vs
+                    .iter()
+                    .map(|v| {
+                        let mut label = format!("v{}", v.version);
+                        if let Some(date) = v.created.get(..10) {
+                            label.push_str(&format!(" · {date}"));
+                        }
+                        if !v.description.is_empty() {
+                            label.push_str(&format!(" · {}", v.description));
+                        }
+                        VersionOption { value: Some(v.arn.clone()), label }
+                    })
+                    .collect(),
+                _ => vec![VersionOption {
+                    value: Some(latest_version_arn.clone()),
+                    label: format!("v{latest_version}"),
+                }],
+            };
+            let note = status(
+                matches!(state, None | Some(Lazy::Loading)),
+                matches!(state, Some(Lazy::Error(_))),
+                false,
+                opts.len(),
+                "versions",
+            );
+            (opts, note)
+        }
     }
 }
 
 pub fn render_lambda_download_menu(app: &App, frame: &mut Frame) {
     let Some(menu) = &app.lambda_download else { return };
-    let qualifiers = app.lazy.lambda_qualifiers.get(&menu.function_arn);
-    let loaded: &[LambdaQualifier] = match qualifiers {
-        Some(Lazy::Loaded(q)) => q,
-        _ => &[],
-    };
+    let (options, note) = version_options(app, menu);
+    let actions = menu.actions();
 
     let full = frame.area();
-    let width = 64.min(full.width);
-    let height = (ACTIONS.len() as u16 + 6).min(full.height);
+    let width = 66.min(full.width);
+    let height = (actions.len() as u16 + 6).min(full.height);
     let area = Rect {
         x: full.x + (full.width - width) / 2,
         y: full.y + (full.height - height) / 2,
@@ -78,7 +197,11 @@ pub fn render_lambda_download_menu(app: &App, frame: &mut Frame) {
         height,
     };
     frame.render_widget(Clear, area);
-    let block = theme::popup_block(&format!("Download · {}", menu.function_name)).title_bottom(
+    let what = match menu.target {
+        DownloadTarget::Function { .. } => "Download",
+        DownloadTarget::Layer { .. } => "Download layer",
+    };
+    let block = theme::popup_block(&format!("{what} · {}", menu.name())).title_bottom(
         theme::hint_line(&[("↑/↓", "action"), ("←/→", "version"), ("⏎", "download"), ("Esc", "close")])
             .centered(),
     );
@@ -87,13 +210,7 @@ pub fn render_lambda_download_menu(app: &App, frame: &mut Frame) {
     let [version_area, _, list_area] =
         Layout::vertical([Constraint::Length(2), Constraint::Length(1), Constraint::Min(1)]).areas(inner);
 
-    let label = menu.chosen(loaded).map_or("$LATEST", |q| q.label.as_str());
-    let count = match qualifiers {
-        None | Some(Lazy::Loading) => "loading aliases and versions…".to_string(),
-        Some(Lazy::Error(_)) => "couldn't list aliases and versions".to_string(),
-        Some(Lazy::Loaded(q)) if q.is_empty() => "no aliases or published versions".to_string(),
-        Some(Lazy::Loaded(q)) => format!("{} of {}", menu.qualifier + 1, q.len() + 1),
-    };
+    let label = options.get(menu.qualifier).or(options.first()).map_or("—", |o| o.label.as_str());
     let dim = Style::default().fg(theme::text_dim());
     let version = vec![
         Line::from(vec![
@@ -102,19 +219,19 @@ pub fn render_lambda_download_menu(app: &App, frame: &mut Frame) {
             Span::styled(label.to_string(), Style::default().fg(theme::accent()).add_modifier(Modifier::BOLD)),
             Span::styled(" ›", dim),
         ]),
-        Line::from(Span::styled(format!("           {count}"), dim)),
+        Line::from(Span::styled(format!("           {note}"), dim)),
     ];
     frame.render_widget(Paragraph::new(version), version_area);
 
-    let items: Vec<ListItem> = ACTIONS
+    let items: Vec<ListItem> = actions
         .iter()
         .map(|(_, name, desc)| {
             ListItem::new(Line::from(vec![
                 Span::styled(
-                    format!("  {name:<18}"),
+                    format!("  {name:<21}"),
                     Style::default().fg(theme::text_primary()).add_modifier(Modifier::BOLD),
                 ),
-                Span::styled(desc.to_string(), dim),
+                Span::styled(desc.clone(), dim),
             ]))
         })
         .collect();
@@ -122,26 +239,32 @@ pub fn render_lambda_download_menu(app: &App, frame: &mut Frame) {
     let mut state = ListState::default();
     state.select(Some(menu.selected));
     frame.render_stateful_widget(list, list_area, &mut state);
-    app.popup_hits.borrow_mut().record_list(area, list_area, state.offset(), ACTIONS.len());
+    app.popup_hits.borrow_mut().record_list(area, list_area, state.offset(), actions.len());
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn function(layer_count: usize) -> LambdaDownloadMenu {
+        LambdaDownloadMenu::new(DownloadTarget::Function { name: "f".into(), arn: "arn".into(), layer_count })
+    }
+
     #[test]
-    fn the_version_line_wraps_and_latest_is_none() {
-        let loaded = vec![
-            LambdaQualifier { qualifier: "live".into(), label: "live → v2".into() },
-            LambdaQualifier { qualifier: "2".into(), label: "v2".into() },
-        ];
-        let mut m = LambdaDownloadMenu::new("f".into(), "arn".into());
-        assert!(m.chosen(&loaded).is_none());
-        m.cycle(1, loaded.len());
-        assert_eq!(m.chosen(&loaded).unwrap().qualifier, "live");
-        m.cycle(-2, loaded.len());
-        assert_eq!(m.chosen(&loaded).unwrap().qualifier, "2", "← from live wraps past $LATEST");
+    fn the_version_line_wraps() {
+        let mut m = function(0);
+        m.cycle(1, 3);
+        assert_eq!(m.qualifier, 1);
+        m.cycle(-2, 3);
+        assert_eq!(m.qualifier, 2, "← from the second entry wraps to the last");
         m.move_by(9);
         assert_eq!(m.kind(), LambdaDownloadKind::ZipOnly);
+    }
+
+    #[test]
+    fn with_layers_is_offered_only_when_there_are_layers() {
+        let kinds = |m: &LambdaDownloadMenu| m.actions().into_iter().map(|a| a.0).collect::<Vec<_>>();
+        assert!(!kinds(&function(0)).contains(&LambdaDownloadKind::ExtractWithLayers));
+        assert_eq!(kinds(&function(2))[1], LambdaDownloadKind::ExtractWithLayers);
     }
 }
