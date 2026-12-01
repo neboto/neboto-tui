@@ -4988,6 +4988,18 @@ impl App {
             return Ok(());
         }
 
+        // `Ctrl-Y` copies a `neboto open` link to here from either pane and
+        // every in-pane view, unless something is taking text.
+        if key.code == KeyCode::Char('y')
+            && key.modifiers == KeyModifiers::CONTROL
+            && !self.search_active
+            && !self.detail_search_active
+            && !self.in_pane_view_typing()
+        {
+            self.copy_open_link();
+            return Ok(());
+        }
+
         // AgentCore memory browser intercepts all keys while visible
         if self.memory_browser.visible {
             self.handle_memory_browser_key(key, event_tx);
@@ -24396,6 +24408,56 @@ impl App {
     /// `|`: open another neboto in a pane beside this one, at this place
     /// (`crate::split`). With no host that can split, the command is copied
     /// instead, so it can be pasted into a pane opened by hand.
+    /// `Ctrl-Y`: copy a `neboto open …` command for the selected resource —
+    /// its section, or its charts at their range and metric — to paste to a
+    /// teammate or another terminal (`open::Link`). Like `C`, the profile is
+    /// left out while an org role is assumed: no flag reproduces that
+    /// session, so the toast says the link opens in the base account.
+    pub(crate) fn copy_open_link(&mut self) {
+        let Some(service) = self.current_service.filter(|s| !s.is_virtual()) else {
+            self.error_message = Some("Nothing to link here — select a resource".to_string());
+            return;
+        };
+        let Some(id) = self.get_selected_resource().map(|r| r.id().to_string()) else {
+            self.error_message = Some("No resource selected".to_string());
+            return;
+        };
+        let charts = match self.metrics_in_pane {
+            Some(MetricsKind::Spec) => self.spec_metrics.as_ref().map(|m| m.range),
+            Some(MetricsKind::CwDashboard) => Some(self.cw_dashboard_metrics_time_range),
+            _ => None,
+        };
+        let (metric, only) = match self.current_nav_lens() {
+            Some(NavLens::Metrics { metric, only, .. }) => (metric, only),
+            _ => (None, false),
+        };
+        let section = (self.details_focused && self.detail_section_idx > 0)
+            .then(|| self.active_detail_section_name())
+            .flatten();
+        let assumed = self.aws_clients.current_assumed_role().is_some();
+        let profile = if assumed { None } else { self.aws_clients.nav_profile().map(str::to_string) };
+        let link = crate::open::Link {
+            service: service.prefix().trim_start_matches('@'),
+            id: &id,
+            section: section.as_deref(),
+            charts,
+            metric: metric.as_deref(),
+            only,
+            full: self.layout_mode == LayoutMode::DetailsOnly,
+            region: self.current_region.as_str(),
+            profile: profile.as_deref(),
+            endpoint: self.aws_clients.current_endpoint(),
+            demo: crate::demo::enabled(),
+        }
+        .command();
+        let label = if assumed {
+            "neboto open link (opens in your base account — the assumed role isn't in it)".to_string()
+        } else {
+            format!("neboto open link to {id}")
+        };
+        self.copy_to_clipboard(&link, &label);
+    }
+
     fn split_out(&mut self) {
         let mut loc = self.current_location();
         // In the object browser: the object, as its bookmark records it.
@@ -26457,7 +26519,7 @@ impl App {
 
     /// Name of the split pane's currently active section, in walk!-snapshot
     /// order — the generic capture side of NavLocation's `detail_section`.
-    fn active_detail_section_name(&mut self) -> Option<String> {
+    pub(crate) fn active_detail_section_name(&mut self) -> Option<String> {
         let (sections, active) = self.detail_sections_snapshot_with_active();
         active.and_then(|i| sections.get(i).map(|(name, _)| name.clone()))
     }

@@ -178,9 +178,131 @@ pub fn match_section(labels: &[String], wanted: &str) -> Result<String, String> 
         .ok_or_else(|| format!("open: no section {wanted:?} — sections: {}", labels.join(", ")))
 }
 
+/// Where you are, as `Ctrl-Y` copies it: the `neboto open …` command that
+/// brings a teammate (or another terminal) to the same resource, section or
+/// charts. Built only from `open`'s public flags — never `--at`, whose
+/// encoding isn't a contract — so a pasted link keeps working across
+/// releases.
+#[derive(Debug, Clone, Default)]
+pub struct Link<'a> {
+    /// The service's prefix without the `@`.
+    pub service: &'a str,
+    pub id: &'a str,
+    /// A section past the Overview (which `open` lands on anyway).
+    pub section: Option<&'a str>,
+    /// The charts are open, at this range.
+    pub charts: Option<MetricsTimeRange>,
+    pub metric: Option<&'a str>,
+    pub only: bool,
+    pub full: bool,
+    pub region: &'a str,
+    pub profile: Option<&'a str>,
+    pub endpoint: Option<&'a str>,
+    pub demo: bool,
+}
+
+impl Link<'_> {
+    /// The command's arguments after `neboto`, unquoted.
+    pub fn args(&self) -> Vec<String> {
+        let mut a = vec!["-r".to_string(), self.region.to_string()];
+        if let Some(p) = self.profile {
+            a.extend(["-p".to_string(), p.to_string()]);
+        }
+        if let Some(e) = self.endpoint {
+            a.extend(["--endpoint-url".to_string(), e.to_string()]);
+        }
+        if self.demo {
+            a.push("--demo".to_string());
+        }
+        a.extend(["open".to_string(), self.service.to_string(), self.id.to_string()]);
+        if let Some(range) = self.charts {
+            a.extend(["--charts".to_string(), range.label().to_string()]);
+            if let Some(m) = self.metric {
+                a.extend(["--metric".to_string(), m.to_string()]);
+                if self.only {
+                    a.push("--only".to_string());
+                }
+            }
+        } else if let Some(s) = self.section {
+            a.extend(["--section".to_string(), s.to_lowercase()]);
+        }
+        if self.full {
+            a.push("--full".to_string());
+        }
+        a
+    }
+
+    /// The shell-quoted command line, ready to paste.
+    pub fn command(&self) -> String {
+        let q = crate::aws::resource::shell_quote;
+        std::iter::once("neboto".to_string())
+            .chain(self.args().iter().map(|a| q(a)))
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn link() -> Link<'static> {
+        Link { service: "ec2", id: "i-0abc", region: "ap-southeast-2", ..Default::default() }
+    }
+
+    /// What a pasted link parses to, through the real CLI.
+    fn reparse(l: &Link) -> (crate::cli::Cli, NavLocation, OpenRequest) {
+        use clap::Parser;
+        let argv = std::iter::once("neboto".to_string()).chain(l.args());
+        let cli = crate::cli::Cli::try_parse_from(argv).expect("the link parses");
+        let Some(crate::cli::Command::Open(a)) = &cli.command else { panic!("not an open command") };
+        let (loc, req) = plan(a).expect("the link plans");
+        (cli, loc, req)
+    }
+
+    #[test]
+    fn a_link_is_open_s_public_flags() {
+        let l = Link { section: Some("Security"), profile: Some("prod admin"), ..link() };
+        assert_eq!(
+            l.command(),
+            "neboto -r ap-southeast-2 -p 'prod admin' open ec2 i-0abc --section security"
+        );
+        let (cli, loc, req) = reparse(&l);
+        assert_eq!((cli.region.as_deref(), cli.profile.as_deref()), (Some("ap-southeast-2"), Some("prod admin")));
+        assert_eq!((loc.service, loc.selected_id.as_deref()), (ServiceType::EC2, Some("i-0abc")));
+        assert_eq!(req.section.as_deref(), Some("security"));
+    }
+
+    #[test]
+    fn a_charts_link_keeps_range_metric_and_only_and_drops_the_section() {
+        let l = Link {
+            section: Some("Monitoring"),
+            charts: Some(MetricsTimeRange::SevenDays),
+            metric: Some("Network in"),
+            only: true,
+            full: true,
+            ..link()
+        };
+        let (_, loc, req) = reparse(&l);
+        assert_eq!(
+            loc.lens,
+            Some(NavLens::Metrics {
+                range: Some(MetricsTimeRange::SevenDays),
+                metric: Some("Network in".into()),
+                only: true
+            })
+        );
+        assert!(req.charts && req.full && req.section.is_none());
+        assert!(l.command().contains("--metric 'Network in' --only --full"), "{}", l.command());
+    }
+
+    #[test]
+    fn a_link_carries_the_emulator_and_demo() {
+        let l = Link { endpoint: Some("http://localhost:4566"), demo: true, ..link() };
+        let (cli, _, _) = reparse(&l);
+        assert_eq!(cli.endpoint_url.as_deref(), Some("http://localhost:4566"));
+        assert!(cli.demo);
+    }
 
     fn args(target: &[&str]) -> OpenArgs {
         OpenArgs {
