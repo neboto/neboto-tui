@@ -2771,6 +2771,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "aws-sdk-synthetics"
+version = "1.134.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ba0adcc6f68635672b5bbe6f1ef8a94796ebfe2d64b8e97c830917185750f196"
+dependencies = [
+ "arc-swap",
+ "aws-credential-types",
+ "aws-runtime",
+ "aws-smithy-async",
+ "aws-smithy-http",
+ "aws-smithy-json 0.65.1",
+ "aws-smithy-observability",
+ "aws-smithy-runtime",
+ "aws-smithy-runtime-api",
+ "aws-smithy-schema 1.2.0",
+ "aws-smithy-types",
+ "aws-types",
+ "bytes",
+ "fastrand",
+ "http 1.4.0",
+ "regex-lite",
+ "tracing",
+]
+
+[[package]]
 name = "aws-sdk-transfer"
 version = "1.128.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4970,6 +4995,7 @@ dependencies = [
  "aws-sdk-ssoadmin",
  "aws-sdk-sts",
  "aws-sdk-support",
+ "aws-sdk-synthetics",
  "aws-sdk-transfer",
  "aws-sdk-trustedadvisor",
  "aws-sdk-wafv2",

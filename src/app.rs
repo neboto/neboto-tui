@@ -10819,6 +10819,10 @@ impl App {
             Arc::new(crate::aws::services::mq::MqService::new(aws_clients)),
         );
         services.insert(
+            ServiceType::Synthetics,
+            Arc::new(crate::aws::services::synthetics::SyntheticsService::new(aws_clients)),
+        );
+        services.insert(
             ServiceType::ApiPortal,
             Arc::new(crate::aws::services::apiportal::ApiPortalService::new(aws_clients)),
         );
@@ -17574,6 +17578,9 @@ impl App {
         // An Amazon MQ broker's general (else audit) log group.
         let mq_broker_log = self.selected_mq_broker_log();
 
+        // A Synthetics canary logs through its Lambda function.
+        let syn_canary_log = self.selected_syn_canary_log();
+
         // A DMS task's group/stream are derived from its instance + ARN.
         let dms_task_log = self.selected_dms_task_log();
 
@@ -17805,6 +17812,13 @@ impl App {
                         group,
                         streams: Vec::new()},
                     format!("DataSync task {}", name),
+                )
+            } else if let Some((group, name)) = syn_canary_log {
+                (
+                    Src::Group {
+                        group,
+                        streams: Vec::new()},
+                    format!("Canary {}", name),
                 )
             } else if let Some((group, name)) = mq_broker_log {
                 (
@@ -24758,6 +24772,7 @@ impl App {
         self.selected_dms_metrics_target().is_some()
             || self.selected_datasync_task().is_some()
             || self.selected_mq_broker().is_some()
+            || self.selected_syn_canary().is_some()
             || self.is_selected_ec2_instance()
             || self.is_selected_ebs_volume()
             || self.is_selected_lambda_function()
@@ -24864,6 +24879,7 @@ impl App {
         self.selected_dms_task_log().is_some()
             || self.selected_datasync_task_log().is_some()
             || self.selected_mq_broker_log().is_some()
+            || self.selected_syn_canary_log().is_some()
             || self.is_selected_cw_log_group()
             // Runtime application logs + spans, gateway and memory vended logs.
             || self.is_selected_agentcore_tailable()
@@ -28098,6 +28114,16 @@ impl App {
                     return dp::apiportal_discovery_section_lines(
                         d,
                         ap::ApiDiscoveryDetailSection::from_index(self.detail_section_idx),
+                    );
+                }
+            }
+            {
+                use crate::aws::services::synthetics::{SynCanary, SynCanaryDetailSection};
+                if let Some(c) = resource.as_any().downcast_ref::<SynCanary>() {
+                    return crate::ui::widgets::details_pane::syn_canary_section_lines(
+                        c,
+                        SynCanaryDetailSection::from_index(self.detail_section_idx),
+                        self.lazy.synthetics_runs.get(&c.name),
                     );
                 }
             }
@@ -34381,6 +34407,11 @@ impl App {
                 hint: Some("DataSync publishes these only while an execution runs — widen the range to cover a run"),
                 ..target("DataSync task", "AWS/DataSync", dim("TaskId", t.task_id()), m::DATASYNC_TASK)
             }
+        } else if let Some(c) = is!(s::synthetics::SynCanary) {
+            MetricTarget {
+                hint: Some("Published once per run — a stopped canary draws nothing"),
+                ..target("Synthetics canary", "CloudWatchSynthetics", dim("CanaryName", &c.name), m::SYNTHETICS_CANARY)
+            }
         } else if let Some(b) = is!(s::mq::MqBroker) {
             let dims = dim("Broker", &b.metric_broker());
             if b.is_rabbit() {
@@ -35768,6 +35799,36 @@ impl App {
 
     /// `(log group, title)` for `t` on a broker — `None` while CloudWatch
     /// logging is off.
+    fn selected_syn_canary(&self) -> Option<&crate::aws::services::synthetics::SynCanary> {
+        self.get_selected_resource()?
+            .as_any()
+            .downcast_ref::<crate::aws::services::synthetics::SynCanary>()
+    }
+
+    /// `(log group, canary)` for `t`: the Lambda function each run invokes.
+    fn selected_syn_canary_log(&self) -> Option<(String, String)> {
+        let c = self.selected_syn_canary()?;
+        Some((c.log_group()?, c.name.clone()))
+    }
+
+    /// A canary's recent runs — the Runs section and the Overview preview.
+    pub(crate) fn trigger_synthetics_runs_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        let Some(name) = self.selected_syn_canary().map(|c| c.name.clone()) else {
+            return;
+        };
+        let client = self.aws_clients.synthetics_client();
+        self.trigger_lazy(
+            |app| &mut app.lazy.synthetics_runs,
+            name.clone(),
+            event_tx,
+            async move {
+                crate::aws::services::synthetics::fetch_canary_runs(client, name)
+                    .await
+                    .map_err(|e| format!("Runs unavailable: {}", e))
+            },
+        );
+    }
+
     fn selected_mq_broker_log(&self) -> Option<(String, String)> {
         let b = self.selected_mq_broker()?;
         Some((b.log_group()?, b.name().to_string()))

@@ -126,6 +126,7 @@ pub static CARDS: &[Card] = &[
     Card { label: "Resource Groups", at: |s, _| s == ServiceType::ResourceGroups, source: include_str!("../docs/cards/resource-groups.md") },
     Card { label: "Control Tower", at: |s, _| s == ServiceType::ControlTower, source: include_str!("../docs/cards/control-tower.md") },
     Card { label: "Service Catalog", at: |s, _| s == ServiceType::ServiceCatalog, source: include_str!("../docs/cards/service-catalog.md") },
+    Card { label: "Synthetics", at: |s, _| s == ServiceType::Synthetics, source: include_str!("../docs/cards/synthetics.md") },
     Card { label: "X-Ray", at: |s, _| s == ServiceType::XRay, source: include_str!("../docs/cards/xray.md") },
     Card { label: "What changed", at: |s, _| s == ServiceType::Changes, source: include_str!("../docs/cards/changes.md") },
     Card { label: "SQS · SNS", at: |s, _| s == ServiceType::Messaging, source: include_str!("../docs/cards/sqs-sns.md") },

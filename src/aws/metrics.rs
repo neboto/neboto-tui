@@ -707,6 +707,21 @@ pub const OPENSEARCH_DOMAIN: &[MetricSpec] = &[
     m("IndexingRate", "Indexing rate (/min)", Avg, Unit::Raw).group("rates"),
 ];
 
+/// Namespace `CloudWatchSynthetics`, dimension `CanaryName`. Published once
+/// per run, so a `rate(1 hour)` canary is one point an hour and a stopped
+/// one draws nothing — not a zero.
+pub const SYNTHETICS_CANARY: &[MetricSpec] = &[
+    m("SuccessPercent", "Success", Avg, Unit::Percent).tone(Tone::Good),
+    // The canary itself failed to execute — not a check that failed, which
+    // SuccessPercent counts.
+    m("Failed", "Failed to execute", Sum, Unit::Count).tone(Tone::Bad),
+    m("Duration", "Duration", Avg, Unit::Millis),
+    m("2xx", "2xx", Sum, Unit::Count).group("http").tone(Tone::Good),
+    m("4xx", "4xx", Sum, Unit::Count).group("http").tone(Tone::Warn),
+    m("5xx", "5xx", Sum, Unit::Count).group("http").tone(Tone::Bad),
+    m("Failed requests", "Failed requests", Sum, Unit::Count).tone(Tone::Bad),
+];
+
 /// Dimension `TaskId`. Published only while an execution runs, so a task
 /// that runs nightly charts as a spike per run.
 pub const DATASYNC_TASK: &[MetricSpec] = &[
