@@ -15,7 +15,8 @@ Lambda runs your code in response to events, without servers for you to manage. 
 - **Functions**: the pane has Overview, Code, Triggers, Environment, Tags and Optimizer. Overview shows concurrency, async settings and the dead-letter queue.
 - **Triggers**: event source mappings with their state and last result, plus EventBridge rules that target the function. Other push sources (S3, SNS, API Gateway) have no reverse lookup, so they are not listed.
 - **Environment**: variables are shown as set (long values are cut), so do not keep secrets there.
-- **Code**: fetched on first view. **d** downloads and unzips the package to a local cache folder. Container-image functions have no zip.
+- **Code**: fetched on first view. Container-image functions have no zip.
+- **d** (any section): download a version or alias. Extract it, open the handler in $EDITOR, or keep the .zip.
 - **Layers**: each layer with its versions and which functions use it.
 
 ## Learn more

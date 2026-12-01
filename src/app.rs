@@ -198,6 +198,7 @@ enum Modal {
     CostKey,
     SsmMenu,
     SsmInput,
+    LambdaDownload,
     CtFilter,
     JumpList,
     Bookmarks,
@@ -2547,6 +2548,11 @@ pub struct App {
     /// Which formats and where `X` / `Ctrl-X` / the deep export write
     /// (config `export_formats` / `export_dir`).
     pub export_options: crate::export::ExportOptions,
+    /// Config `download_dir` (`~/` expanded): where `d` saves Lambda code,
+    /// invoice PDFs and S3 objects. `None` keeps each one's default.
+    pub download_dir: Option<std::path::PathBuf>,
+    /// The `d` download menu on a Lambda function, while it's open.
+    pub lambda_download: Option<crate::ui::widgets::lambda_download_menu::LambdaDownloadMenu>,
     /// The concatenated all-section body when flat view is active, rebuilt
     /// each frame by `flat_detail_tick`. `get_detail_lines` returns this when
     /// `flat_cache_key` matches the current selection, so scroll / copy /
@@ -2568,6 +2574,9 @@ pub struct App {
     /// Content stashed by an async fetch (e.g. a single IAM policy document)
     /// for `open_in_editor()` to pick up once `editor_requested` is handled.
     pub pending_editor_content: Option<(String, String)>, // (content, suffix)
+    /// A file or folder on disk for `open_in_editor()` to open as it is (the
+    /// downloaded Lambda handler), rather than content in a temp file.
+    pub pending_editor_path: Option<std::path::PathBuf>,
     pub layout_mode: LayoutMode,
 
     // S3-specific view state
@@ -3560,6 +3569,8 @@ impl App {
                 formats: crate::export::ExportFormats::from_config(config.export_formats.as_deref()).0,
                 dir: config.export_dir.as_deref().map(crate::export::expand_home),
             },
+            download_dir: config.download_dir.as_deref().map(crate::export::expand_home),
+            lambda_download: None,
             flat_detail_cache: Vec::new(),
             flat_section_offsets: Vec::new(),
             flat_cache_key: None,
@@ -3567,6 +3578,7 @@ impl App {
             flat_section_idx: 0,
             editor_requested: false,
             pending_editor_content: None,
+            pending_editor_path: None,
             layout_mode: LayoutMode::Split,
             s3_other_region_count: 0,
             pending_g: false,
@@ -4188,15 +4200,25 @@ impl App {
                     self.lambda_code_downloading = None;
                 }
                 match result {
-                    Ok((path, files)) => {
+                    Ok(done) => {
+                        let path = done.path.to_string_lossy().to_string();
                         // copy_to_clipboard sets its own message; overwrite it
-                        // with the richer extract summary afterwards.
+                        // with the richer summary afterwards.
                         self.copy_to_clipboard(&path, "path");
-                        self.success_message = Some(format!(
-                            "Extracted {files} file{} to {path} (path copied)",
-                            if files == 1 { "" } else { "s" }
-                        ));
+                        self.success_message = Some(if done.path.extension().is_some_and(|e| e == "zip") {
+                            format!("Saved the package ({}) to {path} (path copied)", crate::ui::widgets::details_pane::fmt_bytes(done.bytes as i64))
+                        } else {
+                            format!(
+                                "Extracted {} file{} to {path} (path copied)",
+                                done.files,
+                                if done.files == 1 { "" } else { "s" }
+                            )
+                        });
                         self.success_message_time = Some(Instant::now());
+                        if let Some(open) = done.open {
+                            self.pending_editor_path = Some(open);
+                            self.editor_requested = true;
+                        }
                     }
                     Err(e) => {
                         self.error_message = Some(format!("Download failed: {e}"));
@@ -4981,6 +5003,12 @@ impl App {
             return Ok(());
         }
 
+        // The Lambda download menu intercepts all keys while open.
+        if self.lambda_download.is_some() {
+            self.handle_lambda_download_key(key, event_tx);
+            return Ok(());
+        }
+
         // `|` splits out from every in-pane view (they take every other
         // key), except while one is taking text — a filter can hold a `|`.
         if key.code == KeyCode::Char('|') && self.in_pane_view_open() && !self.in_pane_view_typing() {
@@ -5385,6 +5413,20 @@ impl App {
             }
         }
 
+        // `d` on a Lambda function, from either pane and any section: the
+        // download menu. Bare `d` only (Ctrl-d scrolls), and not the second
+        // key of a detail-pane `gd`.
+        if key.code == KeyCode::Char('d')
+            && key.modifiers == KeyModifiers::NONE
+            && !(self.details_focused && self.pending_g)
+            && !self.search_active
+            && !self.detail_search_active
+            && self.is_selected_lambda_function()
+        {
+            self.open_lambda_download_menu(event_tx);
+            return Ok(());
+        }
+
         // If we're in details panel focus mode, handle details navigation
         if self.details_focused {
             // `gd`/`gg` chord: capture whether `g` was the previous key, then
@@ -5468,20 +5510,6 @@ impl App {
                         }
                     }
                 }
-            }
-
-            // `d` on the Lambda Code section downloads the deployment package.
-            // (Bare `d`, not Ctrl-d — that's the half-page-scroll bind below,
-            // and without this guard it never fires while parked on Code.)
-            if self.is_selected_lambda_function()
-                && key.code == KeyCode::Char('d')
-                && key.modifiers == KeyModifiers::NONE
-                && crate::aws::services::lambda::LambdaDetailSection::from_index(
-                    self.detail_section_idx,
-                ) == crate::aws::services::lambda::LambdaDetailSection::Code
-            {
-                self.trigger_lambda_code_download(event_tx);
-                return Ok(());
             }
 
             // `d` on an invoice's detail pane downloads its PDF.
@@ -19889,6 +19917,7 @@ impl App {
         let version = version.map(str::to_string);
         self.s3_object_browser.message = Some(format!("Downloading {}…", basename(&key)));
         let client = self.aws_clients.s3_client();
+        let dir = self.download_dir.clone();
         let tx = event_tx.clone();
         tokio::spawn(async move {
             let result = match crate::aws::services::s3::download_s3_object(
@@ -19899,7 +19928,7 @@ impl App {
             )
             .await
             {
-                Ok(bytes) => write_download(&key, &bytes).map_err(|e| e.to_string()),
+                Ok(bytes) => write_download(dir.as_deref(), &key, &bytes).map_err(|e| e.to_string()),
                 Err(e) => Err(e.message())};
             let _ = tx.send(Event::S3ObjectDownloaded { key, result });
         });
@@ -22518,6 +22547,7 @@ impl App {
             || self.cost_key_picker.visible
             || self.ct_filter_modal.visible
             || self.ssm_session_modal.visible
+            || self.lambda_download.is_some()
             || self.jump_list_visible
             || self.bookmarks_visible
             || self.message_history_visible
@@ -22777,6 +22807,8 @@ impl App {
             Some("event filter")
         } else if self.ssm_session_modal.visible {
             Some("session")
+        } else if self.lambda_download.is_some() {
+            Some("download")
         } else if self.jump_list_visible {
             Some("jump list")
         } else if self.bookmarks_visible {
@@ -25893,6 +25925,7 @@ impl App {
             || self.cost_key_picker.visible
             || self.ct_filter_modal.visible
             || self.ssm_session_modal.visible
+            || self.lambda_download.is_some()
             || self.ddb_browser.visible
             || self.memory_browser.visible
             || self.s3_object_browser.visible
@@ -30277,6 +30310,12 @@ impl App {
     ///    shows (all sections, lazy data included) — not the thin `details()`
     ///    fallback.
     pub fn open_in_editor(&mut self) -> Result<()> {
+        if let Some(path) = self.pending_editor_path.take() {
+            if let Err(e) = crate::editor::spawn_editor_on_path(&path) {
+                self.error_message = Some(format!("Editor error: {}", e));
+            }
+            return Ok(());
+        }
         if let Some((content, suffix)) = self.pending_editor_content.take() {
             return self.spawn_editor_checked(&content, &suffix);
         }
@@ -30924,7 +30963,7 @@ impl App {
             arn,
             event_tx,
             async move {
-                crate::aws::services::lambda::fetch_lambda_code(client, name)
+                crate::aws::services::lambda::fetch_lambda_code(client, name, None)
                     .await
                     .map(Box::new)
                     .map_err(crate::error::Error::message)
@@ -31006,55 +31045,125 @@ impl App {
         );
     }
 
-    /// `d` on the Code section: download + unzip the deployment package to a
-    /// cache dir, then reveal the path (copied to clipboard). Re-fetches a fresh
-    /// presigned URL each time so it can't be expired.
-    fn trigger_lambda_code_download(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+    /// `d` on a Lambda function: open the download menu and start listing
+    /// its aliases and versions (`$LATEST` works before they arrive).
+    fn open_lambda_download_menu(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
         use crate::aws::services::lambda::LambdaFunction;
-        let name = match self
+        let Some((name, arn)) = self
             .get_selected_resource()
             .and_then(|r| r.as_any().downcast_ref::<LambdaFunction>())
-        {
-            Some(f) => f.function_name.clone(),
-            None => return};
+            .map(|f| (f.function_name.clone(), f.function_arn.clone()))
+        else {
+            return;
+        };
         if self.lambda_code_downloading.is_some() {
-            return; // a download is already in flight
+            self.success_message = Some("A Lambda download is already running".to_string());
+            self.success_message_time = Some(Instant::now());
+            return;
         }
-        // Timestamped subdir per download so prior extractions are kept as
-        // history (newest sorts last under ~/.cache/neboto/lambda/<fn>/).
+        let client = self.aws_clients.lambda_client();
+        let fetch_name = name.clone();
+        self.trigger_lazy(
+            |app| &mut app.lazy.lambda_qualifiers,
+            arn.clone(),
+            event_tx,
+            async move {
+                crate::aws::services::lambda::fetch_lambda_qualifiers(client, fetch_name)
+                    .await
+                    .map_err(crate::error::Error::message)
+            },
+        );
+        self.lambda_download = Some(crate::ui::widgets::lambda_download_menu::LambdaDownloadMenu::new(name, arn));
+    }
+
+    fn handle_lambda_download_key(&mut self, key: KeyEvent, event_tx: &mpsc::UnboundedSender<Event>) {
+        let loaded = match self.lambda_download.as_ref().and_then(|m| self.lazy.lambda_qualifiers.get(&m.function_arn)) {
+            Some(crate::lazy::Lazy::Loaded(q)) => q.len(),
+            _ => 0,
+        };
+        let Some(menu) = self.lambda_download.as_mut() else { return };
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('q') => self.lambda_download = None,
+            KeyCode::Down | KeyCode::Char('j') => menu.move_by(1),
+            KeyCode::Up | KeyCode::Char('k') => menu.move_by(-1),
+            KeyCode::Right | KeyCode::Char('l') | KeyCode::Tab => menu.cycle(1, loaded),
+            KeyCode::Left | KeyCode::Char('h') | KeyCode::BackTab => menu.cycle(-1, loaded),
+            KeyCode::Enter => {
+                let menu = self.lambda_download.take().expect("checked above");
+                self.start_lambda_download(menu, event_tx);
+            }
+            _ => {}
+        }
+    }
+
+    /// Download what the menu chose into
+    /// `<download dir>/lambda/<account>/<region>/<function>/`, as
+    /// `<timestamp>-<qualifier>.zip` and (unless zip-only) its unzipped folder.
+    fn start_lambda_download(
+        &mut self,
+        menu: crate::ui::widgets::lambda_download_menu::LambdaDownloadMenu,
+        event_tx: &mpsc::UnboundedSender<Event>,
+    ) {
+        let qualifier = match self.lazy.lambda_qualifiers.get(&menu.function_arn) {
+            Some(crate::lazy::Lazy::Loaded(q)) => menu.chosen(q).map(|q| q.qualifier.clone()),
+            _ => None,
+        };
+        let name = menu.function_name.clone();
         let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
-        let dest = Self::lambda_code_cache_dir(&name).join(stamp);
+        let entry = crate::aws::services::lambda::download_name(&stamp, qualifier.as_deref());
+        let fn_dir = self.lambda_code_dir(&name);
         self.lambda_code_downloading = Some(name.clone());
-        self.success_message = Some(format!("Downloading {name} package…"));
+        self.success_message = Some(format!(
+            "Downloading {name} ({})…",
+            qualifier.as_deref().unwrap_or("$LATEST")
+        ));
         self.success_message_time = Some(Instant::now());
         let client = self.aws_clients.lambda_client();
+        let kind = menu.kind();
         let tx = event_tx.clone();
         tokio::spawn(async move {
-            let result =
-                crate::aws::services::lambda::download_and_extract_lambda_code(client, name.clone(), dest)
-                    .await
-                    .map(|(p, n)| (p.to_string_lossy().to_string(), n))
-                    .map_err(crate::error::Error::message);
-            let _ = tx.send(crate::event::Event::LambdaCodeDownloaded {
-                function_name: name,
-                result});
+            let result = crate::aws::services::lambda::download_lambda_code(
+                client,
+                name.clone(),
+                qualifier,
+                fn_dir,
+                entry,
+                kind,
+            )
+            .await
+            .map_err(crate::error::Error::message);
+            let _ = tx.send(crate::event::Event::LambdaCodeDownloaded { function_name: name, result });
         });
     }
 
-    /// Base cache dir for a function's downloads: `~/.cache/neboto/lambda/<fn>`
-    /// (honours `$XDG_CACHE_HOME`). Each download lands in a timestamped subdir.
-    fn lambda_code_cache_dir(function_name: &str) -> std::path::PathBuf {
-        let base = std::env::var_os("XDG_CACHE_HOME")
+    /// Where `d` saves things: config `download_dir`, else
+    /// `$XDG_CACHE_HOME/neboto` (`~/.cache/neboto`).
+    fn download_base_dir(&self) -> std::path::PathBuf {
+        if let Some(dir) = &self.download_dir {
+            return dir.clone();
+        }
+        std::env::var_os("XDG_CACHE_HOME")
             .map(std::path::PathBuf::from)
             .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".cache")))
-            .unwrap_or_else(std::env::temp_dir);
-        base.join("neboto").join("lambda").join(function_name)
+            .unwrap_or_else(std::env::temp_dir)
+            .join("neboto")
+    }
+
+    /// One function's downloads: `<base>/lambda/<account>/<region>/<function>`,
+    /// so the same name in dev and prod (or two regions) never share a folder.
+    pub(crate) fn lambda_code_dir(&self, function_name: &str) -> std::path::PathBuf {
+        let account = self.account_id.clone().unwrap_or_else(|| "unknown-account".to_string());
+        self.download_base_dir()
+            .join("lambda")
+            .join(account)
+            .join(self.current_region.as_str())
+            .join(function_name)
     }
 
     /// `d` on an invoice's detail pane: download the PDF via a fresh
-    /// presigned `GetInvoicePdf` URL to `~/.cache/neboto/invoices/<id>.pdf`,
-    /// then reveal the path (copied to clipboard) — mirrors Lambda's Code
-    /// download.
+    /// presigned `GetInvoicePdf` URL to `<download dir>/invoices/<id>.pdf`
+    /// (`download_base_dir`), then reveal the path (copied to clipboard) —
+    /// mirrors Lambda's code download.
     fn trigger_invoice_pdf_download(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
         use crate::aws::services::invoicing::Invoice;
         let invoice_id = match self
@@ -31067,7 +31176,7 @@ impl App {
         if self.invoice_pdf_downloading.is_some() {
             return; // a download is already in flight
         }
-        let dest = Self::invoice_pdf_cache_dir().join(format!("{}.pdf", invoice_id));
+        let dest = self.download_base_dir().join("invoices").join(format!("{}.pdf", invoice_id));
         self.invoice_pdf_downloading = Some(invoice_id.clone());
         self.success_message = Some(format!("Downloading invoice {invoice_id}…"));
         self.success_message_time = Some(Instant::now());
@@ -31080,15 +31189,6 @@ impl App {
                 .map_err(crate::error::Error::message);
             let _ = tx.send(crate::event::Event::InvoicePdfDownloaded { invoice_id, result });
         });
-    }
-
-    /// `~/.cache/neboto/invoices` (honours `$XDG_CACHE_HOME`).
-    fn invoice_pdf_cache_dir() -> std::path::PathBuf {
-        let base = std::env::var_os("XDG_CACHE_HOME")
-            .map(std::path::PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".cache")))
-            .unwrap_or_else(std::env::temp_dir);
-        base.join("neboto").join("invoices")
     }
 
     pub fn is_selected_rds_instance(&self) -> bool {
@@ -35041,6 +35141,8 @@ impl App {
                 SsmModalStage::Menu => Modal::SsmMenu,
                 SsmModalStage::Input(_) => Modal::SsmInput,
             }
+        } else if self.lambda_download.is_some() {
+            Modal::LambdaDownload
         } else if self.info_card.is_some() {
             Modal::InfoCard
         } else if self.help_visible {
@@ -35067,6 +35169,7 @@ impl App {
             Modal::Quota => &mut self.quota_service_selector.selected_index,
             Modal::CostKey => &mut self.cost_key_picker.selected_index,
             Modal::SsmMenu => &mut self.ssm_session_modal.menu_index,
+            Modal::LambdaDownload => &mut self.lambda_download.as_mut()?.selected,
             Modal::JumpList => &mut self.jump_list_selected,
             Modal::Bookmarks => &mut self.bookmarks_selected,
             Modal::Macros => &mut self.macro_picker_selected,
@@ -36363,10 +36466,17 @@ fn pretty_json(s: &str) -> String {
 /// Write downloaded object bytes into the working directory using the object's
 /// basename. If that file already exists, a `-<epoch>` suffix is inserted before
 /// the extension to avoid clobbering. Returns the path written.
-fn write_download(key: &str, bytes: &[u8]) -> std::io::Result<std::path::PathBuf> {
+/// Save a downloaded S3 object as its basename in `dir` (config
+/// `download_dir`, created on demand) or, unset, the working directory —
+/// never over an existing file.
+fn write_download(dir: Option<&std::path::Path>, key: &str, bytes: &[u8]) -> std::io::Result<std::path::PathBuf> {
     let name = basename(key);
     let name = if name.is_empty() { "download".to_string() } else { name };
-    let mut path = std::path::PathBuf::from(&name);
+    let dir = dir.unwrap_or(std::path::Path::new(""));
+    if !dir.as_os_str().is_empty() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut path = dir.join(&name);
     if path.exists() {
         let secs = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -36375,7 +36485,7 @@ fn write_download(key: &str, bytes: &[u8]) -> std::io::Result<std::path::PathBuf
         let alt = match name.rsplit_once('.') {
             Some((stem, ext)) => format!("{}-{}.{}", stem, secs, ext),
             None => format!("{}-{}", name, secs)};
-        path = std::path::PathBuf::from(alt);
+        path = dir.join(alt);
     }
     std::fs::write(&path, bytes)?;
     Ok(path)

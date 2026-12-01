@@ -15,6 +15,9 @@ is the reference; this is the annotated list.
   `export_formats` (which of `json`/`csv`/`md` exports write, default all
   three — `export::ExportFormats`; bad values warn at startup, never fatal) +
   `export_dir` (`~/` expanded, created on demand; `NEBOTO_EXPORT_DIR` wins),
+  `download_dir` (where `d` saves Lambda code, invoice PDFs and S3 objects;
+  `~/` expanded, created on demand; unset: `~/.cache/neboto` for Lambda and
+  invoices, the working directory for S3 objects),
   `theme` (presets: `dark` default, `light`, `solarized-dark/-light`,
   `gruvbox-dark/-light`, `dracula`, `nord`, `catppuccin-mocha/-latte` —
   `theme::PRESET_NAMES`; separators optional, `mocha`/`latte` also resolve) +

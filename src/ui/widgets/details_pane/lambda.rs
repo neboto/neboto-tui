@@ -438,7 +438,7 @@ pub(super) fn lambda_code_lines(
                     rows.push(("  Downloading & extracting…".to_string(), "".to_string()));
                 } else {
                     rows.push((
-                        "  Press d to download & extract the source package".to_string(),
+                        "  Press d to download: extract, open in $EDITOR, or keep the .zip".to_string(),
                         "".to_string(),
                     ));
                 }
