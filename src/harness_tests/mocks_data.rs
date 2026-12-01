@@ -7,6 +7,23 @@ use std::collections::HashMap;
 pub(super) fn mocks() -> Vec<Mock> {
     vec![
         (
+            ServiceType::Synthetics,
+            "SynCanary",
+            Box::new(svc::synthetics::SynCanary::from_sdk(
+                &aws_sdk_synthetics::types::Canary::builder()
+                    .id("0mock-canary-id")
+                    .name("mock-canary")
+                    .status(
+                        aws_sdk_synthetics::types::CanaryStatus::builder()
+                            .state(aws_sdk_synthetics::types::CanaryState::Running)
+                            .build(),
+                    )
+                    .runtime_version("syn-nodejs-puppeteer-9.1")
+                    .engine_arn("arn:aws:lambda:us-east-1:123456789012:function:cwsyn-mock-canary-0mock:1")
+                    .build(),
+            )),
+        ),
+        (
             ServiceType::Budgets,
             "BudgetItem",
             Box::new(svc::budgets::BudgetItem::from_sdk(

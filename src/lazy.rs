@@ -466,6 +466,9 @@ pub struct LazyStore {
     pub datasync_location_config: LazyMap<crate::aws::services::datasync::LocationConfig>,
     /// Amazon MQ configuration Document section (the latest revision's file),
     /// keyed by configuration id.
+    /// Synthetics canary Runs section (and the Overview's recent-runs
+    /// preview), keyed by canary name.
+    pub synthetics_runs: LazyMap<Vec<crate::aws::services::synthetics::SynRun>>,
     pub mq_config_document: LazyMap<crate::aws::services::mq::MqConfigDocument>,
     /// Amazon MQ configuration Revisions section, keyed by configuration id.
     pub mq_config_revisions: LazyMap<Vec<crate::aws::services::mq::MqRevision>>,
