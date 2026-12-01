@@ -239,7 +239,7 @@ pub static COMMANDS: &[Command] = &[
         ("x", "test answer"),
         false,
     ),
-    cmd(Actions, "d", "download Lambda code (version, extract / open / .zip)").runs(Key('d')),
+    cmd(Actions, "d", "download Lambda code or a layer (version, extract / open / .zip)").runs(Key('d')),
     cmd(Actions, "X", "export (detail · selected rows)").runs(Key('X')),
     cmd(Actions, "^X", "export the list").runs(Ctrl('x')),
     cmd(Actions, "M", "message history").runs(Key('M')),
