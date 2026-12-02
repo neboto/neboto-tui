@@ -169,6 +169,22 @@ impl LogTailState {
             .collect()
     }
 
+    /// Whether the buffer spans more than one (UTC) day, so a time alone
+    /// would be ambiguous — a search or a wide window can reach back days.
+    /// Lines arrive in time order, so the ends decide.
+    pub fn dated(&self) -> bool {
+        let day = |l: &LogTailLine| l.ts_ms.div_euclid(86_400_000);
+        match (self.lines.first(), self.lines.last()) {
+            (Some(a), Some(b)) => day(a) != day(b),
+            _ => false,
+        }
+    }
+
+    /// Events in the buffer (a stack trace counts once).
+    pub fn event_count(&self) -> usize {
+        self.lines.iter().filter(|l| !l.continuation).count()
+    }
+
     /// The filtered buffer grouped into events. A continuation row joins the
     /// event above only when that row's line is also shown; a filter that
     /// keeps a stack-trace line but not its head makes it its own event.
@@ -340,9 +356,10 @@ impl LogTailState {
     pub fn selection_text(&self) -> Option<(String, usize)> {
         let v = self.event_view();
         let (lo, hi) = self.marked(&v).or_else(|| self.selected_event(&v).map(|e| (e, e)))?;
+        let dated = self.dated();
         let text = (lo..=hi)
             .flat_map(|e| v.indices[v.events[e].clone()].iter())
-            .map(|&i| plain_line(&self.lines[i]))
+            .map(|&i| plain_line(&self.lines[i], dated))
             .collect::<Vec<_>>()
             .join("\n");
         Some((text, hi - lo + 1))
@@ -354,11 +371,13 @@ impl LogTailState {
         let Some(e) = self.selected_event(&v) else { return };
         let lines: Vec<&LogTailLine> = v.indices[v.events[e].clone()].iter().map(|&i| &self.lines[i]).collect();
         let message = lines.iter().map(|l| l.message.as_str()).collect::<Vec<_>>().join("\n");
+        let dated = self.dated();
         self.expanded = Some(ExpandedEvent {
-            ts: lines[0].ts.clone(),
+            // Opened on its own, an event always says which day.
+            ts: ts_label(lines[0], true),
             stream: lines[0].stream.clone(),
             text: pretty_message(&message),
-            copy: lines.iter().map(|l| plain_line(l)).collect::<Vec<_>>().join("\n"),
+            copy: lines.iter().map(|l| plain_line(l, dated)).collect::<Vec<_>>().join("\n"),
             level: event_level(&lines[0].message),
         });
         self.expand_scroll = 0;
@@ -373,7 +392,7 @@ impl LogTailState {
     fn event_rows(&self, v: &EventView, e: usize, width: usize) -> usize {
         v.indices[v.events[e].clone()]
             .iter()
-            .map(|&i| line_row_count(&self.lines[i], width, self.wrap))
+            .map(|&i| line_row_count(&self.lines[i], width, self.wrap, self.dated()))
             .sum()
     }
 
@@ -418,13 +437,21 @@ impl LogTailState {
 /// A buffer line as plain text, the way copy and `$EDITOR` get it. A
 /// continuation row carries only its text, so a copied stack trace keeps its
 /// own indentation.
-pub fn plain_line(l: &LogTailLine) -> String {
+pub fn plain_line(l: &LogTailLine, dated: bool) -> String {
     if l.continuation {
         l.message.clone()
     } else if l.stream.is_empty() {
-        format!("{} {}", l.ts, l.message)
+        format!("{} {}", ts_label(l, dated), l.message)
     } else {
-        format!("{} [{}] {}", l.ts, l.stream, l.message)
+        format!("{} [{}] {}", ts_label(l, dated), l.stream, l.message)
+    }
+}
+
+/// A line's time, with its `MM-DD` in front when the buffer spans days.
+pub fn ts_label(l: &LogTailLine, dated: bool) -> String {
+    match chrono::DateTime::from_timestamp_millis(l.ts_ms).filter(|_| dated) {
+        Some(d) => format!("{} {}", d.format("%m-%d"), l.ts),
+        None => l.ts.clone(),
     }
 }
 
@@ -484,8 +511,8 @@ pub fn pretty_message(msg: &str) -> String {
 
 /// Columns the timestamp/stream prefix occupies (continuation rows of a
 /// multi-line event pad the same timestamp width, so both shapes share it).
-fn prefix_width(l: &LogTailLine) -> usize {
-    let mut w = l.ts.chars().count() + 1;
+fn prefix_width(l: &LogTailLine, dated: bool) -> usize {
+    let mut w = ts_label(l, dated).chars().count() + 1;
     if !l.continuation && !l.stream.is_empty() {
         w += l.stream.chars().count() + 3; // "[…] "
     }
@@ -495,11 +522,11 @@ fn prefix_width(l: &LogTailLine) -> usize {
 /// Screen rows this line occupies at `width` — 1 when clipping; with wrap on,
 /// wrapped rows hang under the message column so every chunk gets the same
 /// available width.
-fn line_row_count(l: &LogTailLine, width: usize, wrap: bool) -> usize {
+fn line_row_count(l: &LogTailLine, width: usize, wrap: bool, dated: bool) -> usize {
     if !wrap {
         return 1;
     }
-    let avail = width.saturating_sub(prefix_width(l)).max(1);
+    let avail = width.saturating_sub(prefix_width(l, dated)).max(1);
     let msg = l.message.chars().count();
     if msg <= avail { 1 } else { msg.div_ceil(avail) }
 }
@@ -512,49 +539,111 @@ fn level_style(level: Option<Level>) -> Style {
     })
 }
 
+/// How a row is drawn beyond the line itself.
+struct RowStyle<'a> {
+    width: usize,
+    wrap: bool,
+    dated: bool,
+    level: Option<Level>,
+    /// The `/` filter, lower-cased: its matches are marked in the message.
+    needle: &'a [char],
+}
+
+/// The filter match marker. `bar` leaves spans with this style alone, so a
+/// match still shows under the cursor.
+fn match_style() -> Style {
+    Style::default()
+        .fg(Color::Black)
+        .bg(theme::warning())
+        .add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
+}
+
+/// Which chars of `chars` fall inside a (case-insensitive) match of
+/// `needle`.
+fn match_mask(chars: &[char], needle: &[char]) -> Vec<bool> {
+    let mut mask = vec![false; chars.len()];
+    if needle.is_empty() || needle.len() > chars.len() {
+        return mask;
+    }
+    let lower: Vec<char> = chars.iter().map(|c| c.to_lowercase().next().unwrap_or(*c)).collect();
+    let mut i = 0;
+    while i + needle.len() <= lower.len() {
+        if lower[i..i + needle.len()] == *needle {
+            mask[i..i + needle.len()].iter_mut().for_each(|m| *m = true);
+            i += needle.len();
+        } else {
+            i += 1;
+        }
+    }
+    mask
+}
+
+/// `chars` as spans in `base`, with the masked runs in `match_style`.
+fn message_spans(chars: &[char], mask: &[bool], base: Style) -> Vec<Span<'static>> {
+    let mut spans = Vec::new();
+    let mut start = 0;
+    for i in 1..=chars.len() {
+        if i == chars.len() || mask[i] != mask[start] {
+            let text: String = chars[start..i].iter().collect();
+            spans.push(Span::styled(text, if mask[start] { match_style() } else { base }));
+            start = i;
+        }
+    }
+    spans
+}
+
 /// Render one buffer line into screen rows. Clipping mode emits a single
 /// row; wrap mode chunks the message at the available width and indents
 /// wrapped rows to the message column (hanging indent — the same visual
 /// convention multi-line events already use for their continuation rows, so
 /// a wrapped record reads as one block).
-fn push_line_rows(rows: &mut Vec<Line<'static>>, l: &LogTailLine, width: usize, wrap: bool, level: Option<Level>) {
+fn push_line_rows(rows: &mut Vec<Line<'static>>, l: &LogTailLine, rs: &RowStyle) {
+    let ts = ts_label(l, rs.dated);
     let mut first = if l.continuation {
-        vec![Span::raw(" ".repeat(l.ts.chars().count() + 1))]
+        vec![Span::raw(" ".repeat(ts.chars().count() + 1))]
     } else {
-        vec![Span::styled(format!("{} ", l.ts), Style::default().fg(theme::text_dim()))]
+        vec![Span::styled(format!("{ts} "), Style::default().fg(theme::text_dim()))]
     };
     if !l.continuation && !l.stream.is_empty() {
         first.push(Span::styled(format!("[{}] ", l.stream), Style::default().fg(theme::accent())));
     }
-    let msg_style = level_style(level);
-    let pw = prefix_width(l);
-    let avail = width.saturating_sub(pw).max(1);
-    if !wrap || l.message.chars().count() <= avail {
-        first.push(Span::styled(l.message.clone(), msg_style));
+    let msg_style = level_style(rs.level);
+    let pw = prefix_width(l, rs.dated);
+    let avail = rs.width.saturating_sub(pw).max(1);
+    let chars: Vec<char> = l.message.chars().collect();
+    let mask = match_mask(&chars, rs.needle);
+    if !rs.wrap || chars.len() <= avail {
+        first.extend(message_spans(&chars, &mask, msg_style));
         rows.push(Line::from(first));
         return;
     }
-    let chars: Vec<char> = l.message.chars().collect();
-    for (n, chunk) in chars.chunks(avail).enumerate() {
-        let text: String = chunk.iter().collect();
+    for (n, (chunk, m)) in chars.chunks(avail).zip(mask.chunks(avail)).enumerate() {
+        let spans = message_spans(chunk, m, msg_style);
         if n == 0 {
-            let mut spans = std::mem::take(&mut first);
-            spans.push(Span::styled(text, msg_style));
-            rows.push(Line::from(spans));
+            let mut head = std::mem::take(&mut first);
+            head.extend(spans);
+            rows.push(Line::from(head));
         } else {
-            rows.push(Line::from(vec![Span::raw(" ".repeat(pw)), Span::styled(text, msg_style)]));
+            let mut row = vec![Span::raw(" ".repeat(pw))];
+            row.extend(spans);
+            rows.push(Line::from(row));
         }
     }
 }
 
 /// Paint a row with a selection bar, padded to the full width so the bar
-/// reads as a bar and not a highlight on the text alone.
+/// reads as a bar and not a highlight on the text alone. Filter matches keep
+/// their own marker.
 fn bar(line: Line<'static>, style: Style, width: usize) -> Line<'static> {
     let used = line.width();
+    let keep = match_style();
     let mut spans: Vec<Span<'static>> = line
         .spans
         .into_iter()
         .map(|s| {
+            if s.style == keep {
+                return s;
+            }
             let st = s.style.patch(style);
             s.style(st)
         })
@@ -601,7 +690,25 @@ pub fn render_log_tail(app: &crate::app::App, area: Rect, frame: &mut Frame) {
     render_footer(st, chunks[2], frame);
 }
 
-/// Header: mode badge · title · counts · window/pattern · transient message.
+/// Lay `groups` out left to right, in priority order, skipping any that no
+/// longer fit `width` — a narrow pane drops whole facts instead of cutting
+/// the last one mid-word.
+fn fit(groups: Vec<Vec<Span<'static>>>, width: usize) -> Line<'static> {
+    let mut used = 0;
+    let mut out = Vec::new();
+    for g in groups {
+        let w: usize = g.iter().map(|s| s.width()).sum();
+        if used + w <= width {
+            used += w;
+            out.extend(g);
+        }
+    }
+    Line::from(out)
+}
+
+/// Header, most important first: mode badge, title, what just happened
+/// (copied, an error, new events while paused, a marked range), then the
+/// filter, search state, window and counts.
 fn render_header(app: &crate::app::App, v: &EventView, area: Rect, frame: &mut Frame) {
     let st = &app.log_tail;
     let search_mode = st.mode == LogPaneMode::Search;
@@ -613,58 +720,50 @@ fn render_header(app: &crate::app::App, v: &EventView, area: Rect, frame: &mut F
     } else {
         Span::styled(" ❚❚ PAUSED ", badge_style(theme::warning()))
     };
-    let mut header = vec![
-        badge,
-        Span::raw(" "),
-        Span::styled(st.title.clone(), Style::default().fg(theme::aws_orange()).add_modifier(Modifier::BOLD)),
-        Span::styled(format!("  {} lines", st.lines.len()), Style::default().fg(theme::text_dim())),
+    let one = |text: String, style: Style| vec![Span::styled(text, style)];
+    let dim = Style::default().fg(theme::text_dim());
+    let accent = Style::default().fg(theme::accent());
+    let warn = Style::default().fg(theme::warning());
+
+    let mut groups = vec![
+        vec![badge, Span::raw(" ")],
+        one(st.title.clone(), Style::default().fg(theme::aws_orange()).add_modifier(Modifier::BOLD)),
     ];
-    // The transient message goes first so a narrow pane doesn't clip it.
     if let Some(m) = &st.message {
-        header.push(Span::styled(format!("  ✓ {m}"), Style::default().fg(theme::success()).add_modifier(Modifier::BOLD)));
-    }
-    if !search_mode && !st.follow && st.new_while_paused > 0 {
-        header.push(Span::styled(
-            format!("  ▼ +{} new", st.new_while_paused),
-            Style::default().fg(theme::warning()).add_modifier(Modifier::BOLD),
-        ));
-    }
-    if st.wrap {
-        header.push(Span::styled("  · wrap", Style::default().fg(theme::accent())));
-    }
-    if let Some((lo, hi)) = st.marked(v) {
-        header.push(Span::styled(
-            format!("  · {} events selected (y copies)", hi - lo + 1),
-            Style::default().fg(theme::accent()).add_modifier(Modifier::BOLD),
-        ));
-    }
-    if !search_mode {
-        // The lookback window the tail is seeded from (console-style).
-        header.push(Span::styled(format!("  · last {}", st.range.label()), Style::default().fg(theme::accent())));
-    }
-    if search_mode {
-        let pat = if st.query.is_empty() { "(all)" } else { st.query.as_str() };
-        header.push(Span::styled(format!("  pattern: {pat}"), Style::default().fg(theme::warning())));
-        header.push(Span::styled(format!("  range: {}", st.range.label()), Style::default().fg(theme::accent())));
-        if st.searching {
-            header.push(Span::styled(
-                format!("  {} searching…", theme::spinner(app.tick_count)),
-                Style::default().fg(theme::warning()),
-            ));
-        } else if st.capped {
-            header.push(Span::styled("  ⚠ capped", Style::default().fg(theme::warning())));
-        }
-    }
-    if !st.filter.is_empty() {
-        header.push(Span::styled(
-            format!("  /{}  ({} match)", st.filter, v.indices.len()),
-            Style::default().fg(theme::warning()),
-        ));
+        groups.push(one(format!("  ✓ {m}"), Style::default().fg(theme::success()).add_modifier(Modifier::BOLD)));
     }
     if let Some(e) = &st.error {
-        header.push(Span::styled(format!("   ⚠ {e}"), Style::default().fg(theme::error())));
+        groups.push(one(format!("  ⚠ {e}"), Style::default().fg(theme::error())));
     }
-    frame.render_widget(Paragraph::new(Line::from(header)), area);
+    if !search_mode && !st.follow && st.new_while_paused > 0 {
+        groups.push(one(format!("  ▼ +{} new", st.new_while_paused), warn.add_modifier(Modifier::BOLD)));
+    }
+    if let Some((lo, hi)) = st.marked(v) {
+        groups.push(one(format!("  · {} selected", hi - lo + 1), accent.add_modifier(Modifier::BOLD)));
+    }
+    if !st.filter.is_empty() {
+        let n = v.events.len();
+        groups.push(one(format!("  /{} ({n} match{})", st.filter, if n == 1 { "" } else { "es" }), warn));
+    }
+    if search_mode {
+        if st.searching {
+            groups.push(one(format!("  {} searching…", theme::spinner(app.tick_count)), warn));
+        } else if st.capped {
+            groups.push(one("  ⚠ capped".to_string(), warn));
+        }
+        let pat = if st.query.is_empty() { "(all)" } else { st.query.as_str() };
+        groups.push(one(format!("  pattern: {pat}"), warn));
+        groups.push(one(format!("  · {}", st.range.label()), accent));
+    } else {
+        // The lookback window the tail is seeded from (console-style).
+        groups.push(one(format!("  · last {}", st.range.label()), accent));
+    }
+    let n = st.event_count();
+    groups.push(one(format!("  {n} event{}", if n == 1 { "" } else { "s" }), dim));
+    if st.wrap {
+        groups.push(one("  · wrap".to_string(), accent));
+    }
+    frame.render_widget(Paragraph::new(fit(groups, area.width as usize)), area);
 }
 
 /// The event list: newest at the bottom, the cursor's event under a bar.
@@ -692,6 +791,8 @@ fn render_events(app: &crate::app::App, v: &EventView, area: Rect, frame: &mut F
     };
     st.top.set(v.head(first));
     let marked = st.marked(v);
+    let dated = st.dated();
+    let needle: Vec<char> = st.filter.to_lowercase().chars().collect();
 
     let mut rows: Vec<(Line<'static>, usize)> = Vec::with_capacity(viewport + 4);
     let mut buf = Vec::new();
@@ -702,8 +803,9 @@ fn render_events(app: &crate::app::App, v: &EventView, area: Rect, frame: &mut F
         // view's `V` is — the dim bar all but vanishes on dark themes.
         let in_range = marked.is_some_and(|(lo, hi)| (lo..=hi).contains(&e));
         let style = (e == sel || in_range).then(|| theme::selection_style(true));
+        let rs = RowStyle { width, wrap: st.wrap, dated, level, needle: &needle };
         for &i in lines {
-            push_line_rows(&mut buf, &st.lines[i], width, st.wrap, level);
+            push_line_rows(&mut buf, &st.lines[i], &rs);
         }
         for line in buf.drain(..) {
             rows.push((style.map_or(line.clone(), |s| bar(line, s, width)), e));
@@ -758,17 +860,17 @@ fn render_expanded(st: &LogTailState, ex: &ExpandedEvent, area: Rect, frame: &mu
     frame.render_widget(Paragraph::new(body), area);
 }
 
-/// Footer: the pattern/filter input line, or key hints.
+/// Footer: the pattern/filter input line, or key hints in priority order —
+/// those that don't fit the pane are dropped.
 fn render_footer(st: &LogTailState, area: Rect, frame: &mut Frame) {
     let warn = Style::default().fg(theme::warning());
     let dim = Style::default().fg(theme::text_dim());
     let hints = |pairs: &[(&'static str, &'static str)]| {
-        let mut spans = vec![Span::raw("  ")];
-        for (k, d) in pairs {
-            spans.push(Span::styled(*k, warn));
-            spans.push(Span::styled(format!(" {d}  "), dim));
-        }
-        Line::from(spans)
+        let mut groups = vec![vec![Span::raw(" ")]];
+        groups.extend(
+            pairs.iter().map(|(k, d)| vec![Span::styled(format!(" {k}"), warn), Span::styled(format!(" {d} "), dim)]),
+        );
+        fit(groups, area.width as usize)
     };
     let footer = if st.query_active {
         Line::from(vec![
@@ -783,39 +885,42 @@ fn render_footer(st: &LogTailState, area: Rect, frame: &mut Frame) {
             Span::styled("  /", warn),
             Span::styled(st.filter.clone(), Style::default().fg(theme::text_primary())),
             Span::styled("█", warn),
-            Span::styled("   Esc clear", dim),
+            Span::styled("   ⏎ keep · Esc clear", dim),
         ])
     } else if st.expanded.is_some() {
-        hints(&[("j/k", "scroll"), ("y", "copy"), ("Z", "width"), ("Esc", "back")])
+        hints(&[("j/k", "scroll"), ("y", "copy"), ("Esc", "back"), ("Z", "width")])
     } else if st.mode == LogPaneMode::Search {
         hints(&[
             ("j/k", "move"),
             ("⏎", "open"),
-            ("V", "mark"),
-            ("y/Y", "copy/all"),
             ("/", "pattern"),
             ("⇥", "range"),
+            ("y", "copy"),
+            ("Esc", "close"),
             ("r", "re-run"),
+            ("V", "select"),
+            ("Y", "copy all"),
             ("e", "editor"),
             ("w", "wrap"),
             ("Z", "width"),
-            ("Esc", "close"),
         ])
     } else {
+        let esc = if st.anchor.is_some() || !st.filter.is_empty() { "clear" } else { "stop" };
         hints(&[
             ("j/k", "move"),
             ("⏎", "open"),
             ("f", if st.follow { "pause" } else { "follow" }),
-            ("V", "mark"),
-            ("y/Y", "copy/all"),
-            ("[/]", "window"),
             ("/", "filter"),
+            ("y", "copy"),
+            ("Esc", esc),
+            ("V", "select"),
+            ("[/]", "window"),
             ("s", "search"),
-            ("c", "clear"),
+            ("Y", "copy all"),
             ("e", "editor"),
             ("w", "wrap"),
+            ("c", "clear"),
             ("Z", "width"),
-            ("Esc", "stop"),
         ])
     };
     frame.render_widget(Paragraph::new(footer), area);
@@ -939,5 +1044,38 @@ mod tests {
         let ex = st.expanded.clone().unwrap();
         assert_eq!(ex.text, "boom\n  at x\n  at y");
         assert_eq!(ex.copy, "2 [s] boom\n  at x\n  at y");
+    }
+
+    #[test]
+    fn a_buffer_spanning_days_shows_the_date() {
+        let at = |ms: i64| LogTailLine { ts_ms: ms, ..line("23:59:59", "x") };
+        let mut st = LogTailState::open("t".into());
+        st.append(vec![at(86_400_000 - 1000), at(86_400_000 - 500)]);
+        assert!(!st.dated(), "one day: the time alone");
+        assert_eq!(plain_line(&st.lines[0], st.dated()), "23:59:59 [s] x");
+        st.append(vec![at(86_400_000 + 1000)]);
+        assert!(st.dated());
+        assert_eq!(plain_line(&st.lines[0], st.dated()), "01-01 23:59:59 [s] x");
+        assert_eq!(st.event_count(), 3);
+    }
+
+    #[test]
+    fn filter_matches_are_marked_case_insensitively() {
+        let chars: Vec<char> = "Timeout then TIMEOUT".chars().collect();
+        let needle: Vec<char> = "timeout".chars().collect();
+        let mask = match_mask(&chars, &needle);
+        assert!(mask[..7].iter().all(|m| *m) && !mask[7] && mask[13..].iter().all(|m| *m));
+        let spans = message_spans(&chars, &mask, Style::default());
+        assert_eq!(spans.iter().map(|s| s.content.as_ref()).collect::<Vec<_>>(), ["Timeout", " then ", "TIMEOUT"]);
+        assert_eq!(spans[0].style, match_style());
+        let barred = bar(Line::from(spans), theme::selection_style(true), 30);
+        assert_eq!(barred.spans[0].style, match_style(), "a match still shows under the cursor");
+    }
+
+    #[test]
+    fn fit_drops_whole_facts_that_do_not_fit() {
+        let g = |t: &str| vec![Span::raw(t.to_string())];
+        let line = fit(vec![g("LIVE "), g("a-long-title "), g("tiny")], 10);
+        assert_eq!(line.to_string(), "LIVE tiny", "the title didn't fit; a later short fact still does");
     }
 }

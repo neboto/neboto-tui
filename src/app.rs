@@ -5685,7 +5685,7 @@ impl App {
                 }
                 // "What references this?" — a walk of the warm caches.
                 KeyCode::Char('U') => {
-                    self.open_refs_lens();
+                    self.open_refs_lens(event_tx);
                 }
                 // Effective security-group rules across every attached group.
                 KeyCode::Char('N') => {
@@ -8701,7 +8701,7 @@ impl App {
                 self.open_trail_lens(event_tx);
             }
             (KeyCode::Char('U'), KeyModifiers::SHIFT) => {
-                self.open_refs_lens();
+                self.open_refs_lens(event_tx);
             }
             (KeyCode::Char('N'), KeyModifiers::SHIFT) => {
                 self.open_access_lens(event_tx);
@@ -18040,7 +18040,7 @@ impl App {
 
         self.log_tail = crate::ui::widgets::log_tail::LogTailState::open(title);
         self.log_tail.wrap = self.log_wrap;
-        self.details_focused = true;
+        self.focus_details_for_view(event_tx);
 
         // Record the group up-front where we know it synchronously (log groups /
         // EKS control plane) so the tail's `s` can flip to search without a
@@ -18370,7 +18370,7 @@ impl App {
         if let Some(pattern) = metric_pattern {
             self.log_tail.query = pattern;
         }
-        self.details_focused = true;
+        self.focus_details_for_view(event_tx);
         self.run_log_search(event_tx);
     }
 
@@ -18449,7 +18449,7 @@ impl App {
             .map(|s| (s.range, s.include_reads))
             .unwrap_or_default();
 
-        self.details_focused = true;
+        self.focus_details_for_view(event_tx);
         self.chart_timeline = None;
         self.trail_in_pane = Some(crate::ui::widgets::trail_lens::TrailLensState::open(
             title,
@@ -18909,7 +18909,7 @@ impl App {
     /// warm cache (plus the on-screen list when its cache has lapsed) for
     /// resources that mention this one. Zero API — coverage is reported,
     /// never extended by fetching.
-    fn open_refs_lens(&mut self) {
+    fn open_refs_lens(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
         let (title, keys) = match self.get_selected_resource() {
             Some(r) => (
                 r.name().to_string(),
@@ -18925,7 +18925,7 @@ impl App {
             return;
         }
         let mut st = crate::ui::widgets::refs_lens::RefsLensState::open(title, keys);
-        self.details_focused = true;
+        self.focus_details_for_view(event_tx);
         self.scan_refs_lens(&mut st);
         self.refs_in_pane = Some(st);
     }
@@ -19122,7 +19122,7 @@ impl App {
         st.add_groups(self.cached_security_groups(&st.sg_ids));
         st.add_nacls(self.cached_network_acls(&st.subnet_ids));
         let (missing, missing_subnets) = (st.missing(), st.missing_subnets());
-        self.details_focused = true;
+        self.focus_details_for_view(event_tx);
         self.access_in_pane = Some(st);
         if !missing.is_empty() || !missing_subnets.is_empty() {
             self.trigger_access_lens_fetch(event_tx, missing, missing_subnets);
@@ -19682,9 +19682,14 @@ impl App {
             KeyCode::Char('G') => return self.log_tail.goto_bottom(),
             KeyCode::Char('V') => return self.log_tail.toggle_mark(),
             KeyCode::Enter => return self.log_tail.expand_selected(),
-            // A marked range goes first, as everywhere `V` works.
+            // `Esc` peels one thing at a time: a marked range (as everywhere
+            // `V` works), then the `/` filter, then the pane itself.
             KeyCode::Esc if self.log_tail.anchor.is_some() => {
                 self.log_tail.anchor = None;
+                return;
+            }
+            KeyCode::Esc if !self.log_tail.filter.is_empty() => {
+                self.log_tail.filter.clear();
                 return;
             }
             KeyCode::Char('y') => return self.copy_log_tail_selection(),
@@ -19741,10 +19746,8 @@ impl App {
                     self.reseed_log_tail(event_tx);
                 }
             }
-            KeyCode::Char('/') => {
-                self.log_tail.filter_active = true;
-                self.log_tail.filter.clear();
-            }
+            // Reopen the filter where it was, to refine it (`Esc` there clears).
+            KeyCode::Char('/') => self.log_tail.filter_active = true,
             // Flip the live tail into search mode on the same group (when known).
             KeyCode::Char('s') => {
                 if self.log_tail.group.is_empty() {
@@ -19784,10 +19787,11 @@ impl App {
 
     /// The current (in-buffer filtered) log lines as plain text, for copy/editor.
     fn log_tail_buffer_text(&self) -> String {
+        let dated = self.log_tail.dated();
         self.log_tail
             .filtered()
             .iter()
-            .map(|&i| crate::ui::widgets::log_tail::plain_line(&self.log_tail.lines[i]))
+            .map(|&i| crate::ui::widgets::log_tail::plain_line(&self.log_tail.lines[i], dated))
             .collect::<Vec<_>>()
             .join("\n")
     }
@@ -22000,7 +22004,7 @@ impl App {
                 }
             }
             NavLens::Refs { row } => {
-                self.open_refs_lens();
+                self.open_refs_lens(event_tx);
                 if let (Some(st), Some(id)) = (self.refs_in_pane.as_mut(), row) {
                     if let Some(i) = st.rows.iter().position(|r| r.id == id) {
                         st.selected = i;
@@ -26576,6 +26580,19 @@ impl App {
             "Detail view: long values clip (Ctrl-W to wrap)".to_string()
         });
         self.success_message_time = Some(Instant::now());
+    }
+
+    /// Focus the detail pane for an in-pane view (`t`, `f`, `m`, `W`, `U`,
+    /// `N`). Coming from the list, this also fires the default section's
+    /// on-enter hook, as focusing the pane does. Focus without the hook left
+    /// the pane behind the view focused but never fetched, so closing the
+    /// view showed a spinner for a fetch that never started (Lambda's
+    /// Overview Concurrency after `t` → `Esc`).
+    fn focus_details_for_view(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        if !self.details_focused {
+            self.reset_detail_section_to_default(event_tx);
+        }
+        self.details_focused = true;
     }
 
     fn focus_details_panel(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
@@ -35011,10 +35028,7 @@ impl App {
             // started — and `LazyMap`'s contains-guard means nothing ever
             // retries it. Worst on a type whose first section is lazy (a CW
             // dashboard's Widgets), where the whole pane sits there loading.
-            if !self.details_focused {
-                self.reset_detail_section_to_default(event_tx);
-            }
-            self.details_focused = true;
+            self.focus_details_for_view(event_tx);
             self.chart_timeline = None;
             self.seed_chart_markers(event_tx);
         }
