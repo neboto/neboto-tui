@@ -275,7 +275,16 @@ in nebaz; `i` on those types now says where the browser went.
   synchronously to `/aws/lambda/<name>`; ECS/NFW/CodeBuild async, handing the
   resolved group+streams back via `Event::LogTailResolved`). Tails **seed from a
   lookback window** (default last 15m); `[`/`]` narrow/widen it and restart the
-  poll. `y` copies, `e` opens the current buffer in `$EDITOR`. `w` wraps long
+  poll. The cursor is on one **event** (a record and its continuation rows,
+  `LogTailState::event_view`), stored as a buffer index so new batches and
+  the 10k trim don't move it; following, it is the newest event. `k`, a
+  click, `f` or `V` pause; `j`/paging back onto the newest event resumes
+  (unless a `V` range is marked). Paging counts **wrapped rows** of the
+  body's real height (`view_rows`, recorded by the renderer). `⏎` opens the
+  event in full (JSON laid out), `y` copies the event or `V` range, `Y` the
+  buffer, `e` opens the buffer in `$EDITOR`. Message colour comes from
+  `event_level` (structured `level`/`severity`, else upper-case `ERROR` /
+  `WARN`). `w` wraps long
   lines onto hanging-indent continuation rows instead of clipping (both
   modes; session-sticky, startup default via config `log_wrap`) — the follow
   window is computed **bottom-up by wrapped row count**, so the newest record
@@ -284,7 +293,7 @@ in nebaz; `i` on those types now says where the browser went.
 - **Quick log search** (`f`, on a log group): the **same** `log_tail.rs` pane in
   `LogPaneMode::Search`. One-shot server-side `cloudwatch::search_log_events`
   (filter pattern over `[now − range, now]`, capped ~5k lines). `/`/`i` edit the
-  pattern, `⇥`/`T` cycle the range preset, `⏎` re-run. `s` flips a live tail into
+  pattern, `⇥`/`T` cycle the range preset, `r` re-runs (`⏎` opens an event, as in the tail). `s` flips a live tail into
   search on the same group; `f` on a metric-filter row pre-seeds that filter's
   pattern.
 - **Change timeline** (`W`, on **any** resource — list or detail pane):
