@@ -3962,8 +3962,8 @@ impl App {
                     self.log_tail.capped = capped;
                     self.log_tail.error = None;
                     self.log_tail.lines = lines;
-                    self.log_tail.scroll = 0;
-                    self.log_tail.follow = true;
+                    self.log_tail.expanded = None;
+                    self.log_tail.resume();
                 }
             }
             Event::TrailLensLoaded { generation, events, cut } => {
@@ -18232,8 +18232,7 @@ impl App {
 
         // Clear the buffer and re-follow so the reloaded window reads cleanly.
         self.log_tail.lines.clear();
-        self.log_tail.scroll = 0;
-        self.log_tail.follow = true;
+        self.log_tail.resume();
 
         let now_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -19627,45 +19626,6 @@ impl App {
             return;
         }
 
-        // Search-mode key map (one-shot historical search).
-        if self.log_tail.mode == LogPaneMode::Search {
-            let viewport = 20usize;
-            match key.code {
-                KeyCode::Esc | KeyCode::Char('q') => self.close_log_tail(),
-                KeyCode::Char('/') | KeyCode::Char('i') => self.log_tail.query_active = true,
-                KeyCode::Enter => self.run_log_search(event_tx),
-                KeyCode::Tab | KeyCode::Char('T') => {
-                    self.log_tail.range = self.log_tail.range.cycle();
-                    self.run_log_search(event_tx);
-                }
-                KeyCode::Char('j') | KeyCode::Down => self.log_tail.scroll_down(1, viewport),
-                KeyCode::Char('k') | KeyCode::Up => self.log_tail.scroll_up(1),
-                KeyCode::Char('d') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                    self.log_tail.scroll_down(10, viewport)
-                }
-                KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                    self.log_tail.scroll_up(10)
-                }
-                KeyCode::PageDown => self.log_tail.scroll_down(viewport, viewport),
-                KeyCode::PageUp => self.log_tail.scroll_up(viewport),
-                KeyCode::Char('g') => self.log_tail.goto_top(),
-                KeyCode::Char('G') => self.log_tail.goto_bottom(),
-                KeyCode::Char('y') => self.copy_log_tail_buffer(),
-                KeyCode::Char('e') => self.edit_log_tail_buffer(),
-                KeyCode::Char('w') => {
-                    self.log_tail.wrap = !self.log_tail.wrap;
-                    self.log_wrap = self.log_tail.wrap;
-                }
-                KeyCode::Char('Z') => {
-                    self.layout_mode = match self.layout_mode {
-                        LayoutMode::DetailsOnly => LayoutMode::Split,
-                        _ => LayoutMode::DetailsOnly};
-                }
-                _ => {}
-            }
-            return;
-        }
-
         // Filter input mode captures typing.
         if self.log_tail.filter_active {
             match key.code {
@@ -19683,29 +19643,87 @@ impl App {
             return;
         }
 
-        let viewport = 20usize; // approximate; scroll clamps against real len
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let rows = self.log_tail.view_rows.get().max(1);
+
+        // `⏎` opened one event in full: the keys scroll it.
+        if self.log_tail.expanded.is_some() {
+            let st = &mut self.log_tail;
+            match key.code {
+                KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q') => st.expanded = None,
+                KeyCode::Char('j') | KeyCode::Down => st.expand_scroll_by(1),
+                KeyCode::Char('k') | KeyCode::Up => st.expand_scroll_by(-1),
+                KeyCode::Char('d') if ctrl => st.expand_scroll_by(rows as isize / 2),
+                KeyCode::Char('u') if ctrl => st.expand_scroll_by(-(rows as isize) / 2),
+                KeyCode::PageDown => st.expand_scroll_by(rows as isize),
+                KeyCode::PageUp => st.expand_scroll_by(-(rows as isize)),
+                KeyCode::Char('g') => st.expand_scroll = 0,
+                KeyCode::Char('G') => st.expand_scroll = st.expand_max.get(),
+                KeyCode::Char('y') => {
+                    let text = st.expanded.as_ref().map(|e| e.copy.clone()).unwrap_or_default();
+                    self.copy_to_clipboard(&text, "log event");
+                    self.log_tail.message = Some("copied event".to_string());
+                }
+                KeyCode::Char('Z') => self.toggle_log_tail_width(),
+                _ => {}
+            }
+            return;
+        }
+
+        // Keys both modes share: the cursor, mark, open, copy, wrap, width.
+        match key.code {
+            KeyCode::Char('j') | KeyCode::Down => return self.log_tail.move_by(1),
+            KeyCode::Char('k') | KeyCode::Up => return self.log_tail.move_by(-1),
+            KeyCode::Char('d') if ctrl => return self.log_tail.page(1, rows / 2),
+            KeyCode::Char('u') if ctrl => return self.log_tail.page(-1, rows / 2),
+            KeyCode::PageDown => return self.log_tail.page(1, rows),
+            KeyCode::PageUp => return self.log_tail.page(-1, rows),
+            KeyCode::Char('g') => return self.log_tail.goto_top(),
+            KeyCode::Char('G') => return self.log_tail.goto_bottom(),
+            KeyCode::Char('V') => return self.log_tail.toggle_mark(),
+            KeyCode::Enter => return self.log_tail.expand_selected(),
+            // A marked range goes first, as everywhere `V` works.
+            KeyCode::Esc if self.log_tail.anchor.is_some() => {
+                self.log_tail.anchor = None;
+                return;
+            }
+            KeyCode::Char('y') => return self.copy_log_tail_selection(),
+            KeyCode::Char('Y') => return self.copy_log_tail_buffer(),
+            // Open the current (filtered) buffer in $EDITOR to grep/save/etc.
+            KeyCode::Char('e') => return self.edit_log_tail_buffer(),
+            // Wrap long lines instead of clipping at the pane edge. Sticky for
+            // the session (config `log_wrap` sets the startup default).
+            KeyCode::Char('w') => {
+                self.log_tail.wrap = !self.log_tail.wrap;
+                self.log_wrap = self.log_tail.wrap;
+                return;
+            }
+            KeyCode::Char('Z') => return self.toggle_log_tail_width(),
+            _ => {}
+        }
+
+        // Search-mode key map (one-shot historical search).
+        if self.log_tail.mode == LogPaneMode::Search {
+            match key.code {
+                KeyCode::Esc | KeyCode::Char('q') => self.close_log_tail(),
+                KeyCode::Char('/') | KeyCode::Char('i') => self.log_tail.query_active = true,
+                KeyCode::Char('r') => self.run_log_search(event_tx),
+                KeyCode::Tab | KeyCode::Char('T') => {
+                    self.log_tail.range = self.log_tail.range.cycle();
+                    self.run_log_search(event_tx);
+                }
+                _ => {}
+            }
+            return;
+        }
+
         match key.code {
             KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('t') => self.close_log_tail(),
-            KeyCode::Char('j') | KeyCode::Down => self.log_tail.scroll_down(1, viewport),
-            KeyCode::Char('k') | KeyCode::Up => self.log_tail.scroll_up(1),
-            KeyCode::Char('d') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                self.log_tail.scroll_down(10, viewport)
-            }
-            KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                self.log_tail.scroll_up(10)
-            }
-            KeyCode::PageDown => self.log_tail.scroll_down(viewport, viewport),
-            KeyCode::PageUp => self.log_tail.scroll_up(viewport),
-            KeyCode::Char('g') => self.log_tail.goto_top(),
-            KeyCode::Char('G') => self.log_tail.goto_bottom(),
             KeyCode::Char('f') => {
                 if self.log_tail.follow {
-                    // Pause: freeze at the position actually on screen —
-                    // `scroll` is stale while follow computes the top itself.
-                    self.log_tail.follow = false;
-                    self.log_tail.scroll = self.log_tail.render_top.get();
+                    self.log_tail.pause();
                 } else {
-                    self.log_tail.goto_bottom();
+                    self.log_tail.resume();
                 }
             }
             // Narrow / widen the lookback window and re-seed (console-style).
@@ -19751,25 +19769,17 @@ impl App {
             }
             KeyCode::Char('c') => {
                 self.log_tail.lines.clear();
-                self.log_tail.scroll = 0;
-                self.log_tail.follow = true;
-            }
-            KeyCode::Char('y') => self.copy_log_tail_buffer(),
-            // Open the current (filtered) buffer in $EDITOR to grep/save/etc.
-            KeyCode::Char('e') => self.edit_log_tail_buffer(),
-            // Wrap long lines instead of clipping at the pane edge. Sticky for
-            // the session (config `log_wrap` sets the startup default).
-            KeyCode::Char('w') => {
-                self.log_tail.wrap = !self.log_tail.wrap;
-                self.log_wrap = self.log_tail.wrap;
-            }
-            KeyCode::Char('Z') => {
-                self.layout_mode = match self.layout_mode {
-                    LayoutMode::DetailsOnly => LayoutMode::Split,
-                    _ => LayoutMode::DetailsOnly};
+                self.log_tail.resume();
             }
             _ => {}
         }
+    }
+
+    fn toggle_log_tail_width(&mut self) {
+        self.layout_mode = match self.layout_mode {
+            LayoutMode::DetailsOnly => LayoutMode::Split,
+            _ => LayoutMode::DetailsOnly,
+        };
     }
 
     /// The current (in-buffer filtered) log lines as plain text, for copy/editor.
@@ -19777,29 +19787,31 @@ impl App {
         self.log_tail
             .filtered()
             .iter()
-            .map(|&i| {
-                let l = &self.log_tail.lines[i];
-                // Mirror the pane: a continuation row carries only its text, so
-                // a copied stack trace keeps its own indentation.
-                if l.continuation {
-                    l.message.clone()
-                } else if l.stream.is_empty() {
-                    format!("{} {}", l.ts, l.message)
-                } else {
-                    format!("{} [{}] {}", l.ts, l.stream, l.message)
-                }
-            })
+            .map(|&i| crate::ui::widgets::log_tail::plain_line(&self.log_tail.lines[i]))
             .collect::<Vec<_>>()
             .join("\n")
     }
 
+    /// `y`: the event under the cursor, or the `V` range.
+    fn copy_log_tail_selection(&mut self) {
+        match self.log_tail.selection_text() {
+            None => self.log_tail.message = Some("nothing to copy".to_string()),
+            Some((text, n)) => {
+                self.copy_to_clipboard(&text, "log events");
+                self.log_tail.message =
+                    Some(if n == 1 { "copied event".to_string() } else { format!("copied {n} events") });
+            }
+        }
+    }
+
+    /// `Y`: everything the filter shows.
     fn copy_log_tail_buffer(&mut self) {
         let text = self.log_tail_buffer_text();
         if text.is_empty() {
             self.log_tail.message = Some("nothing to copy".to_string());
         } else {
             self.copy_to_clipboard(&text, "log lines");
-            self.log_tail.message = Some("copied".to_string());
+            self.log_tail.message = Some("copied all".to_string());
         }
     }
 
@@ -35387,7 +35399,12 @@ impl App {
                     }
                 }
             }
-            PaneView::LogTail => return false,
+            PaneView::LogTail => {
+                if self.log_tail.expanded.is_some() {
+                    return false;
+                }
+                self.log_tail.select_event(idx);
+            }
         }
         true
     }

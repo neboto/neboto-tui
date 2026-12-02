@@ -104,6 +104,45 @@ async fn log_tail_wheel_up_pauses_follow() {
     assert!(!app.log_tail.follow, "scrolling up pauses follow, as k does");
 }
 
+/// The tail's cursor: a click selects an event and pauses, a double-click
+/// opens it in full, `Esc` goes back to the list, and the cursor's row is
+/// drawn as a full-width bar.
+#[tokio::test]
+async fn log_tail_click_selects_and_double_click_opens() {
+    use crate::aws::services::cloudwatch::LogTailLine;
+    let (mut app, tx, _rx) = test_app().await;
+    select_mock(&mut app, ServiceType::EC2, instance());
+    app.log_tail = crate::ui::widgets::log_tail::LogTailState::open("tail".into());
+    let line = |m: &str| LogTailLine {
+        ts_ms: 0,
+        ts: "12:00:00".into(),
+        stream: String::new(),
+        message: m.into(),
+        continuation: false,
+    };
+    app.log_tail.append(vec![line("first"), line(r#"{"level":"error","msg":"second"}"#), line("third")]);
+    draw(&app);
+    assert!(app.log_tail.follow);
+
+    let at = row(&app, 1);
+    mouse(&mut app, &tx, LEFT, at).await;
+    assert!(!app.log_tail.follow, "a click pauses on the event");
+    assert_eq!(app.log_tail.cursor, 1);
+
+    let mut terminal = Terminal::new(TestBackend::new(140, 40)).unwrap();
+    terminal.draw(|f| crate::render_app(&app, f)).unwrap();
+    let buf = terminal.backend().buffer().clone();
+    let r = app.popup_hits.borrow().rows.iter().find(|(i, _)| *i == 1).unwrap().1;
+    let sel = crate::ui::theme::selection_style(true).bg;
+    assert_eq!(buf[(r.x + r.width - 1, r.y)].bg, sel.unwrap(), "the bar runs the full width");
+
+    mouse(&mut app, &tx, LEFT, at).await;
+    let ex = app.log_tail.expanded.as_ref().expect("a double-click opens the event");
+    assert!(ex.text.contains("\"msg\": \"second\""), "JSON is laid out: {}", ex.text);
+    app.handle_key(key(KeyCode::Esc), &tx).await.unwrap();
+    assert!(app.log_tail.expanded.is_none() && app.log_tail.visible, "Esc goes back to the list, not out");
+}
+
 #[tokio::test]
 async fn metrics_takes_only_the_right_click() {
     let (mut app, tx, _rx) = test_app().await;
