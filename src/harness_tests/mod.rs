@@ -80,6 +80,7 @@ mod mouse_first_run_test;
 mod mouse_modals_test;
 mod mouse_misc_test;
 mod mouse_pane_views_test;
+mod pane_view_focus_test;
 mod charts_nav_test;
 mod lambda_download_test;
 mod open_link_test;

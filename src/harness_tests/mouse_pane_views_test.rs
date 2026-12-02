@@ -143,6 +143,32 @@ async fn log_tail_click_selects_and_double_click_opens() {
     assert!(app.log_tail.expanded.is_none() && app.log_tail.visible, "Esc goes back to the list, not out");
 }
 
+/// `Esc` peels a marked range, then the filter, then closes; `/` reopens
+/// the filter where it was.
+#[tokio::test]
+async fn log_tail_esc_peels_one_thing_at_a_time() {
+    use crate::aws::services::cloudwatch::LogTailLine;
+    let (mut app, tx, _rx) = test_app().await;
+    select_mock(&mut app, ServiceType::EC2, instance());
+    app.log_tail = crate::ui::widgets::log_tail::LogTailState::open("tail".into());
+    let l = |m: &str| LogTailLine { ts_ms: 0, ts: "t".into(), stream: String::new(), message: m.into(), continuation: false };
+    app.log_tail.append(vec![l("a timeout"), l("b timeout"), l("c")]);
+    for c in "/time".chars() {
+        app.handle_key(key(KeyCode::Char(c)), &tx).await.unwrap();
+    }
+    app.handle_key(key(KeyCode::Enter), &tx).await.unwrap();
+    app.handle_key(key(KeyCode::Char('/')), &tx).await.unwrap();
+    assert_eq!(app.log_tail.filter, "time", "/ reopens the filter to refine it");
+    app.handle_key(key(KeyCode::Enter), &tx).await.unwrap();
+    app.handle_key(key(KeyCode::Char('V')), &tx).await.unwrap();
+    app.handle_key(key(KeyCode::Esc), &tx).await.unwrap();
+    assert!(app.log_tail.anchor.is_none() && app.log_tail.filter == "time");
+    app.handle_key(key(KeyCode::Esc), &tx).await.unwrap();
+    assert!(app.log_tail.filter.is_empty() && app.log_tail.visible);
+    app.handle_key(key(KeyCode::Esc), &tx).await.unwrap();
+    assert!(!app.log_tail.visible);
+}
+
 #[tokio::test]
 async fn metrics_takes_only_the_right_click() {
     let (mut app, tx, _rx) = test_app().await;

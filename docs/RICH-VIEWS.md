@@ -34,7 +34,9 @@ checked before them; a view with a text input must report it in
   `chart_watch_interval` / `chart_fetch_in_flight`, and keep its drawn
   data while refetching rather than blanking to `Loading`.
   Opening from the **list** pane sets `details_focused`, so it must also fire
-  the default section's on-enter hook (`reset_detail_section_to_default`) —
+  the default section's on-enter hook — **every** in-pane view (`t`, `f`,
+  `m`, `W`, `U`, `N`) focuses through `App::focus_details_for_view`, which
+  does both; a new view must too —
   focus without the hook leaves the pane behind the overlay focused but
   untriggered, and closing the overlay then shows a spinner for a fetch that
   never started, forever (the contains-guard blocks any retry).
@@ -284,7 +286,13 @@ in nebaz; `i` on those types now says where the browser went.
   event in full (JSON laid out), `y` copies the event or `V` range, `Y` the
   buffer, `e` opens the buffer in `$EDITOR`. Message colour comes from
   `event_level` (structured `level`/`severity`, else upper-case `ERROR` /
-  `WARN`). `w` wraps long
+  `WARN`). `/` filters in place (reopening keeps the text) and marks each
+  match inside the message — `bar` leaves the match style alone so it shows
+  under the cursor. `Esc` peels a `V` range, then the filter, then closes.
+  A buffer spanning two UTC days prefixes every time with `MM-DD`
+  (`LogTailState::dated`). Header and footer go through `fit`: facts and
+  hints in priority order, whole ones dropped when the pane is narrow.
+  `w` wraps long
   lines onto hanging-indent continuation rows instead of clipping (both
   modes; session-sticky, startup default via config `log_wrap`) — the follow
   window is computed **bottom-up by wrapped row count**, so the newest record
