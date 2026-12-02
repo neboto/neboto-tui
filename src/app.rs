@@ -19679,7 +19679,7 @@ impl App {
             KeyCode::PageDown => return self.log_tail.page(1, rows),
             KeyCode::PageUp => return self.log_tail.page(-1, rows),
             KeyCode::Char('g') => return self.log_tail.goto_top(),
-            KeyCode::Char('G') => return self.log_tail.resume(),
+            KeyCode::Char('G') => return self.log_tail.goto_bottom(),
             KeyCode::Char('V') => return self.log_tail.toggle_mark(),
             KeyCode::Enter => return self.log_tail.expand_selected(),
             // A marked range goes first, as everywhere `V` works.

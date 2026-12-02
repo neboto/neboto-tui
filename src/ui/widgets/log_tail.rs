@@ -306,6 +306,19 @@ impl LogTailState {
         self.place(&v, 0, false);
     }
 
+    /// `G`: the newest event. Following again — unless a `V` range is
+    /// marked, which then runs to the bottom and stays put (`gg V G`
+    /// marks everything).
+    pub fn goto_bottom(&mut self) {
+        if self.anchor.is_none() {
+            return self.resume();
+        }
+        let v = self.event_view();
+        if let Some(last) = v.last() {
+            self.place(&v, last, false);
+        }
+    }
+
     /// A click on event `e`: select it, pausing.
     pub fn select_event(&mut self, e: usize) {
         let v = self.event_view();
@@ -606,6 +619,10 @@ fn render_header(app: &crate::app::App, v: &EventView, area: Rect, frame: &mut F
         Span::styled(st.title.clone(), Style::default().fg(theme::aws_orange()).add_modifier(Modifier::BOLD)),
         Span::styled(format!("  {} lines", st.lines.len()), Style::default().fg(theme::text_dim())),
     ];
+    // The transient message goes first so a narrow pane doesn't clip it.
+    if let Some(m) = &st.message {
+        header.push(Span::styled(format!("  ✓ {m}"), Style::default().fg(theme::success()).add_modifier(Modifier::BOLD)));
+    }
     if !search_mode && !st.follow && st.new_while_paused > 0 {
         header.push(Span::styled(
             format!("  ▼ +{} new", st.new_while_paused),
@@ -617,8 +634,8 @@ fn render_header(app: &crate::app::App, v: &EventView, area: Rect, frame: &mut F
     }
     if let Some((lo, hi)) = st.marked(v) {
         header.push(Span::styled(
-            format!("  · {} marked", hi - lo + 1),
-            Style::default().fg(theme::accent()),
+            format!("  · {} events selected (y copies)", hi - lo + 1),
+            Style::default().fg(theme::accent()).add_modifier(Modifier::BOLD),
         ));
     }
     if !search_mode {
@@ -643,9 +660,6 @@ fn render_header(app: &crate::app::App, v: &EventView, area: Rect, frame: &mut F
             format!("  /{}  ({} match)", st.filter, v.indices.len()),
             Style::default().fg(theme::warning()),
         ));
-    }
-    if let Some(m) = &st.message {
-        header.push(Span::styled(format!("   {m}"), Style::default().fg(theme::success())));
     }
     if let Some(e) = &st.error {
         header.push(Span::styled(format!("   ⚠ {e}"), Style::default().fg(theme::error())));
@@ -684,13 +698,10 @@ fn render_events(app: &crate::app::App, v: &EventView, area: Rect, frame: &mut F
     for e in first..v.events.len() {
         let lines = &v.indices[v.events[e].clone()];
         let level = event_level(&st.lines[lines[0]].message);
-        let style = if e == sel {
-            Some(theme::selection_style(true))
-        } else if marked.is_some_and(|(lo, hi)| (lo..=hi).contains(&e)) {
-            Some(theme::selection_style(false))
-        } else {
-            None
-        };
+        // A marked range is painted like the cursor, as the DynamoDB item
+        // view's `V` is — the dim bar all but vanishes on dark themes.
+        let in_range = marked.is_some_and(|(lo, hi)| (lo..=hi).contains(&e));
+        let style = (e == sel || in_range).then(|| theme::selection_style(true));
         for &i in lines {
             push_line_rows(&mut buf, &st.lines[i], width, st.wrap, level);
         }
@@ -864,6 +875,19 @@ mod tests {
         let (text, n) = st.selection_text().unwrap();
         assert_eq!(n, 2);
         assert_eq!(text, "2 [s] boom\n  at x\n  at y\n3 [s] c");
+    }
+
+    #[test]
+    fn gg_v_g_marks_everything() {
+        let mut st = state();
+        st.goto_top();
+        st.toggle_mark();
+        st.goto_bottom();
+        assert!(!st.follow && st.anchor.is_some(), "G keeps the mark");
+        assert_eq!(st.selection_text().unwrap().1, 3);
+        st.anchor = None;
+        st.goto_bottom();
+        assert!(st.follow, "without a mark, G follows again");
     }
 
     #[test]
