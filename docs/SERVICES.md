@@ -744,6 +744,16 @@ the service you're touching.
   resolves it) and ONTAP adds used storage by tier and by data type (the
   `StorageTier=All` / `DataType=All` roll-ups, so nothing counts twice). `m`
   with the cursor on a volume in the Volumes section charts that volume.
+  The four configurations share almost nothing, so the pane's
+  Configuration, Network and Endpoints rows (and a volume's) are built at
+  ingestion (`endpoint_rows` / `network_rows` / `config_rows`, the
+  GuardDuty precedent), all from `DescribeFileSystems` / `DescribeVolumes`
+  with no extra call. Endpoint values feed `search_text`, so a management or
+  file-server IP finds its file system. ONTAP's `fsx_admin_password` is
+  never read (AWS doesn't return it); a self-managed AD's
+  `DomainJoinServiceAccountSecret` is a Secrets Manager ARN, shown and never
+  resolved. `AdministrativeActions` lists finished updates too: the Overview
+  shows only the ones still in flight.
 - **ECR** (`@ecr`, `ecr.rs`) — sub-tabs Repositories (1) / **Images** (2).
   Images are first-class rows: phase 2 of the list load walks
   `DescribeImages` for every repo (`buffer_unordered(6)`); a repo that fails
