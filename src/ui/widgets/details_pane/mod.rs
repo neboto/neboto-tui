@@ -153,6 +153,7 @@ use crate::aws::services::vpc::{
 };
 use crate::aws::services::ec2::EniDetailSection;
 use crate::aws::services::fsx::FsxVolumeDetailSection;
+use crate::aws::services::fsx::FsxSvmDetailSection;
 use crate::aws::services::guardduty::{
     GdDetectorDetailSection, GdFilterDetailSection, GdMalwareScanDetailSection,
     GdMemberDetailSection, GdOverviewDetailSection,
@@ -1127,6 +1128,13 @@ fn render_details_pane_inner(app: &App, area: Rect, frame: &mut Frame) {
             .downcast_ref::<crate::aws::services::fsx::FsxVolume>()
     }) {
         render_fsx_volume_split(app, vol, area, frame);
+        return;
+    }
+    if let Some(svm) = resource.and_then(|r| {
+        r.as_any()
+            .downcast_ref::<crate::aws::services::fsx::FsxSvm>()
+    }) {
+        render_fsx_svm_split(app, svm, area, frame);
         return;
     }
     if let Some(det) = resource.and_then(|r| r.as_any().downcast_ref::<GdDetector>()) {
@@ -3113,7 +3121,7 @@ pub fn resource_jump_target(
     value: &str,
     current: crate::aws::service::ServiceType,
 ) -> Option<crate::app::JumpTarget> {
-    use crate::app::{CfnView, DxView, Ec2View, IamView, JumpTarget, JumpView, OrgView, ResolverView, SsmView, TgwView, VpcView};
+    use crate::app::{CfnView, DxView, Ec2View, FsxView, IamView, JumpTarget, JumpView, OrgView, ResolverView, SsmView, TgwView, VpcView};
     use crate::aws::service::ServiceType;
 
     let mk = |service, view, id: &str| {
@@ -3259,6 +3267,17 @@ pub fn resource_jump_target(
             }
             if after("dxlag-") {
                 return mk(ServiceType::DirectConnect, JumpView::Dx(DxView::Lags), tok);
+            }
+            // FSx: an SVM, an ONTAP / OpenZFS volume, and (seen from inside
+            // FSx only, since EFS ids are `fs-…` too) a file system.
+            if after("svm-") {
+                return mk(ServiceType::Fsx, JumpView::Fsx(FsxView::Svms), tok);
+            }
+            if after("fsvol-") {
+                return mk(ServiceType::Fsx, JumpView::Fsx(FsxView::Volumes), tok);
+            }
+            if after("fs-") && current == ServiceType::Fsx {
+                return mk(ServiceType::Fsx, JumpView::Fsx(FsxView::FileSystems), tok);
             }
             // Transit Gateway ids — longest-first so tgw-attach-/tgw-rtb- don't
             // fall through to the bare tgw- gateway rule.

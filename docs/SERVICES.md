@@ -721,8 +721,12 @@ the service you're touching.
     TTL); the other three are lazy `ListAgentActionGroups` /
     `ListAgentAliases` / `ListAgentKnowledgeBases` (sub-lists needing a version
     use `DRAFT`). `trigger_agent_section_load` dispatches per section.
-- **FSx** (`@fsx`) — sub-tabs File Systems/Volumes; volumes are first-class
-  (fuzzy-searchable, own detail pane, own `m`). Storage metric **names +
+- **FSx** (`@fsx`) — sub-tabs File Systems/Volumes/SVMs; volumes are first-class
+  (fuzzy-searchable, own detail pane, own `m`). ONTAP SVMs are a third list
+  phase (`DescribeStorageVirtualMachines`; a failure is a load warning, since
+  an account without ONTAP just gets none); an SVM's Volumes section filters
+  the Volumes tab's rows by `svm_id` (no fetch). `svm-` and `fsvol-` ids jump
+  from anywhere; `fs-` only from inside FSx, because EFS ids look the same. Storage metric **names +
   dimensions differ per FS type**. `m` is the spec view with **one table
   per type** (`aws::metrics::FSX_*`, written from each user guide's metric
   page) plus ONTAP / OpenZFS volume tables; `Resolve::Fsx`

@@ -16,7 +16,7 @@ fn fsx_endpoint_rows(fs: &crate::aws::services::fsx::FsxFileSystem) -> Vec<(Stri
     rows.push(("Endpoints".to_string(), String::new()));
     rows.extend(fs.endpoint_rows.iter().cloned());
     if fs.file_system_type == "ONTAP" {
-        rows.push((String::new(), "· NFS, SMB and iSCSI endpoints belong to each SVM".to_string()));
+        rows.push((String::new(), "· NFS, SMB and iSCSI endpoints are on each SVM (sub-tab 3)".to_string()));
     }
     rows
 }
@@ -384,5 +384,104 @@ pub(super) fn render_fsx_volume_split(
         name,
         &vol.volume_type,
         &descriptor_tabs(app, &crate::aws::services::fsx::FSX_VOLUME_SECTIONS),
+    );
+}
+
+// ── FSx SVM split pane ─────────────────────────────────────────────────────────
+
+/// One line per volume: the name keyed, then id · size · junction path ·
+/// lifecycle (the id makes `⏎` jump to it). Shared by the Overview preview
+/// and the Volumes section so the two can't drift.
+fn fsx_svm_volume_row(v: &crate::aws::services::fsx::FsxVolume) -> (String, String) {
+    let mut parts = vec![v.volume_id.clone()];
+    if v.size_bytes > 0 {
+        parts.push(crate::aws::services::efs::fmt_bytes(v.size_bytes));
+    }
+    if !v.path.is_empty() {
+        parts.push(v.path.clone());
+    }
+    parts.push(v.lifecycle.clone());
+    let name = if v.name.is_empty() { v.volume_id.clone() } else { v.name.clone() };
+    (name, parts.join(" · "))
+}
+
+pub fn fsx_svm_section_lines(
+    svm: &crate::aws::services::fsx::FsxSvm,
+    section: FsxSvmDetailSection,
+    volumes: &[&crate::aws::services::fsx::FsxVolume],
+) -> Vec<(String, String)> {
+    let opt = |k: &str, v: &str, rows: &mut Vec<(String, String)>| {
+        if !v.is_empty() {
+            rows.push((k.to_string(), v.to_string()));
+        }
+    };
+    match section {
+        FsxSvmDetailSection::Overview => {
+            let mut rows = vec![
+                ("SVM ID".to_string(), svm.svm_id.clone()),
+                ("Name".to_string(), svm.name.clone()),
+                ("ARN".to_string(), svm.arn.clone()),
+                ("File System".to_string(), svm.file_system_id.clone()),
+                ("Lifecycle".to_string(), svm.lifecycle.clone()),
+            ];
+            if !svm.transition_reason.is_empty() {
+                rows.push(("Last Transition".to_string(), format!("⚠ {}", svm.transition_reason)));
+            }
+            opt("Subtype", &svm.subtype, &mut rows);
+            opt("Root Security Style", &svm.root_volume_security_style, &mut rows);
+            opt("UUID", &svm.uuid, &mut rows);
+            opt("Created", &svm.creation_time, &mut rows);
+            if !svm.endpoint_rows.is_empty() {
+                rows.push((String::new(), String::new()));
+                rows.push(("Endpoints".to_string(), String::new()));
+                rows.extend(svm.endpoint_rows.iter().cloned());
+            }
+            rows.push((String::new(), String::new()));
+            rows.push(("Active Directory".to_string(), String::new()));
+            if svm.ad_rows.is_empty() {
+                rows.push((String::new(), "Not joined to a domain".to_string()));
+            } else {
+                rows.extend(svm.ad_rows.iter().cloned());
+            }
+            if !volumes.is_empty() {
+                rows.push((String::new(), String::new()));
+                rows.push((format!("Volumes ({})", volumes.len()), String::new()));
+                for v in volumes.iter().take(FSX_GROUP_CAP) {
+                    rows.push(fsx_svm_volume_row(v));
+                }
+                if volumes.len() > FSX_GROUP_CAP {
+                    rows.push((
+                        String::new(),
+                        format!("· {} more — 2 Volumes", volumes.len() - FSX_GROUP_CAP),
+                    ));
+                }
+            }
+            rows
+        }
+        FsxSvmDetailSection::Volumes => {
+            if volumes.is_empty() {
+                return vec![(String::new(), "No volumes on this SVM".to_string())];
+            }
+            volumes.iter().map(|v| fsx_svm_volume_row(v)).collect()
+        }
+        FsxSvmDetailSection::Tags => tag_rows(&svm.tags),
+    }
+}
+
+pub(super) fn render_fsx_svm_split(
+    app: &App,
+    svm: &crate::aws::services::fsx::FsxSvm,
+    area: Rect,
+    frame: &mut Frame,
+) {
+    let name = if svm.name.is_empty() { &svm.svm_id } else { &svm.name };
+    render_simple_split(
+        app,
+        area,
+        frame,
+        "FSx SVM",
+        name,
+        &svm.file_system_id,
+        &descriptor_tabs(app, &crate::aws::services::fsx::FSX_SVM_SECTIONS),
     );
 }

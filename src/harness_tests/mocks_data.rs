@@ -725,6 +725,25 @@ pub(super) fn mocks() -> Vec<Mock> {
             }),
         ),
         (
+            ServiceType::Fsx,
+            "FsxSvm",
+            Box::new(svc::fsx::FsxSvm {
+                svm_id: "svm-0123456789abcdef0".to_string(),
+                name: "mock-svm".to_string(),
+                arn: String::new(),
+                file_system_id: "fs-0123456789abcdef0".to_string(),
+                lifecycle: "CREATED".to_string(),
+                subtype: "DEFAULT".to_string(),
+                root_volume_security_style: "UNIX".to_string(),
+                uuid: String::new(),
+                creation_time: String::new(),
+                transition_reason: String::new(),
+                endpoint_rows: vec![("NFS IPs".to_string(), "10.0.1.20".to_string())],
+                ad_rows: Vec::new(),
+                tags: HashMap::new(),
+            }),
+        ),
+        (
             ServiceType::StepFunctions,
             "SfnStateMachine",
             Box::new(svc::step_functions::SfnStateMachine::from_summary(

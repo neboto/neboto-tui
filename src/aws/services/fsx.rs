@@ -114,6 +114,48 @@ impl AwsService for FsxService {
             }
         }
 
+        // ONTAP storage virtual machines for the SVMs sub-tab. An account
+        // without ONTAP gets an empty list, not an error, so a failure here
+        // is worth a warning (usually a missing IAM action).
+        let mut svm_paginator = self
+            .client
+            .describe_storage_virtual_machines()
+            .into_paginator()
+            .send();
+        while let Some(result) = svm_paginator.next().await {
+            match result {
+                Ok(page) => {
+                    let batch: Vec<Box<dyn Resource>> = page
+                        .storage_virtual_machines()
+                        .iter()
+                        .map(|s| Box::new(FsxSvm::from_sdk(s)) as Box<dyn Resource>)
+                        .collect();
+                    total += batch.len();
+                    if !batch.is_empty() {
+                        let _ = event_tx.send(Event::ResourcesPartiallyLoaded {
+                            service: service_type,
+                            resources: batch,
+                            progress: LoadProgress {
+                                loaded_count: total,
+                                total_count: None,
+                                status_message: None,
+                            },
+                        });
+                    }
+                }
+                Err(e) => {
+                    let _ = event_tx.send(Event::ResourceLoadWarning {
+                        service: service_type,
+                        warning: format!(
+                            "SVMs: {}",
+                            crate::error::sdk_error_message(&e)
+                        ),
+                    });
+                    break;
+                }
+            }
+        }
+
         let _ = event_tx.send(Event::ResourcesFullyLoaded {
             service: service_type,
             total_count: total,
@@ -303,6 +345,17 @@ fn endpoint_rows(r: &mut Rows, label: &str, e: Option<&aws_sdk_fsx::types::FileS
     r.kv(&format!("{} IPs", label), e.ip_addresses().join(", "));
 }
 
+/// A self-managed AD join, shared by Windows file systems and ONTAP SVMs.
+fn self_managed_ad_rows(r: &mut Rows, s: &aws_sdk_fsx::types::SelfManagedActiveDirectoryAttributes) {
+    r.kv("Domain", s.domain_name().unwrap_or_default());
+    r.kv("DNS Servers", s.dns_ips().join(", "));
+    r.kv("OU", s.organizational_unit_distinguished_name().unwrap_or_default());
+    r.kv("Admins Group", s.file_system_administrators_group().unwrap_or_default());
+    r.kv("Service Account", s.user_name().unwrap_or_default());
+    // A Secrets Manager reference: shown, never resolved.
+    r.kv("Service Account Secret", s.domain_join_service_account_secret().unwrap_or_default());
+}
+
 impl FsxFileSystem {
     fn from_sdk(fs: &aws_sdk_fsx::types::FileSystem) -> Self {
         let tags: HashMap<String, String> = fs
@@ -354,13 +407,7 @@ impl FsxFileSystem {
             let mut ad = Rows::default();
             ad.kv("AWS Managed AD", w.active_directory_id().unwrap_or_default());
             if let Some(s) = w.self_managed_active_directory_configuration() {
-                ad.kv("Domain", s.domain_name().unwrap_or_default());
-                ad.kv("DNS Servers", s.dns_ips().join(", "));
-                ad.kv("OU", s.organizational_unit_distinguished_name().unwrap_or_default());
-                ad.kv("Admins Group", s.file_system_administrators_group().unwrap_or_default());
-                ad.kv("Service Account", s.user_name().unwrap_or_default());
-                // A Secrets Manager reference: shown, never resolved.
-                ad.kv("Service Account Secret", s.domain_join_service_account_secret().unwrap_or_default());
+                self_managed_ad_rows(&mut ad, s);
             }
             config.group("Active Directory", ad);
 
@@ -675,6 +722,169 @@ impl Resource for FsxFileSystem {
         self
     }
 }
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// Storage virtual machines (ONTAP)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+/// An ONTAP storage virtual machine: what clients actually connect to. Its
+/// NFS / SMB / iSCSI / management endpoints are here, not on the file
+/// system, and its volumes are the Volumes tab's rows with this `svm_id`.
+#[derive(Debug, Clone)]
+pub struct FsxSvm {
+    pub svm_id: String,
+    pub name: String,
+    pub arn: String,
+    pub file_system_id: String,
+    pub lifecycle: String,
+    pub subtype: String,
+    pub root_volume_security_style: String,
+    pub uuid: String,
+    pub creation_time: String,
+    pub transition_reason: String,
+    /// Management / NFS / SMB / iSCSI DNS names and IPs.
+    pub endpoint_rows: Vec<(String, String)>,
+    /// NetBIOS name and the self-managed AD join; empty when not joined.
+    pub ad_rows: Vec<(String, String)>,
+    pub tags: HashMap<String, String>,
+}
+
+impl FsxSvm {
+    fn from_sdk(s: &aws_sdk_fsx::types::StorageVirtualMachine) -> Self {
+        let tags: HashMap<String, String> = s
+            .tags()
+            .iter()
+            .filter_map(|t| Some((t.key()?.to_string(), t.value().unwrap_or_default().to_string())))
+            .collect();
+
+        let mut endpoints = Rows::default();
+        if let Some(e) = s.endpoints() {
+            for (label, ep) in [
+                ("NFS", e.nfs()),
+                ("SMB", e.smb()),
+                ("iSCSI", e.iscsi()),
+                ("Management", e.management()),
+            ] {
+                let Some(ep) = ep else { continue };
+                endpoints.kv(&format!("{} DNS", label), ep.dns_name().unwrap_or_default());
+                endpoints.kv(&format!("{} IPs", label), ep.ip_addresses().join(", "));
+                endpoints.kv(&format!("{} IPv6", label), ep.ipv6_addresses().join(", "));
+            }
+        }
+
+        let mut ad = Rows::default();
+        if let Some(a) = s.active_directory_configuration() {
+            ad.kv("NetBIOS Name", a.net_bios_name().unwrap_or_default());
+            if let Some(sm) = a.self_managed_active_directory_configuration() {
+                self_managed_ad_rows(&mut ad, sm);
+            }
+        }
+
+        Self {
+            svm_id: s.storage_virtual_machine_id().unwrap_or_default().to_string(),
+            name: s.name().unwrap_or_default().to_string(),
+            arn: s.resource_arn().unwrap_or_default().to_string(),
+            file_system_id: s.file_system_id().unwrap_or_default().to_string(),
+            lifecycle: s.lifecycle().map(|l| l.as_str().to_string()).unwrap_or_default(),
+            subtype: s.subtype().map(|t| t.as_str().to_string()).unwrap_or_default(),
+            root_volume_security_style: s
+                .root_volume_security_style()
+                .map(|t| t.as_str().to_string())
+                .unwrap_or_default(),
+            uuid: s.uuid().unwrap_or_default().to_string(),
+            creation_time: s.creation_time().map(fmt_time).unwrap_or_default(),
+            transition_reason: s
+                .lifecycle_transition_reason()
+                .and_then(|r| r.message())
+                .unwrap_or_default()
+                .to_string(),
+            endpoint_rows: endpoints.0,
+            ad_rows: ad.0,
+            tags,
+        }
+    }
+}
+
+crate::sections! {
+    pub enum FsxSvmDetailSection,
+    pub static FSX_SVM_SECTIONS = [
+        Overview "Overview",
+        Volumes "Volumes",
+        Tags "Tags",
+    ]
+}
+
+impl Resource for FsxSvm {
+    fn detail_sections(&self) -> Option<&'static crate::sections::SectionDescriptor> {
+        Some(&FSX_SVM_SECTIONS)
+    }
+    fn cli_command(&self) -> Option<String> {
+        Some(format!(
+            "aws fsx describe-storage-virtual-machines --storage-virtual-machine-ids {}",
+            crate::aws::resource::shell_quote(self.id())
+        ))
+    }
+    fn id(&self) -> &str {
+        &self.svm_id
+    }
+    fn name(&self) -> &str {
+        if self.name.is_empty() {
+            &self.svm_id
+        } else {
+            &self.name
+        }
+    }
+    fn resource_type(&self) -> &str {
+        "FSx SVM"
+    }
+    fn state(&self) -> ResourceState {
+        match self.lifecycle.as_str() {
+            "CREATED" => ResourceState::Available,
+            "CREATING" | "PENDING" => ResourceState::Creating,
+            "DELETING" => ResourceState::Deleting,
+            "FAILED" | "MISCONFIGURED" => ResourceState::Unavailable,
+            other => ResourceState::Unknown(other.to_string()),
+        }
+    }
+    fn state_label(&self) -> String {
+        native_state_label(&self.lifecycle, || self.state())
+    }
+    fn tags(&self) -> &HashMap<String, String> {
+        &self.tags
+    }
+    fn search_text(&self) -> String {
+        // Endpoint DNS names and IPs, so an NFS or SMB address finds its SVM.
+        let mut s = format!("{} {} {} {}", self.name, self.svm_id, self.file_system_id, self.subtype);
+        for (_, v) in self.endpoint_rows.iter().chain(&self.ad_rows) {
+            s.push(' ');
+            s.push_str(v);
+        }
+        s
+    }
+    fn details(&self) -> Vec<(String, String)> {
+        let mut rows = vec![
+            ("SVM ID".to_string(), self.svm_id.clone()),
+            ("Name".to_string(), self.name.clone()),
+            ("File System".to_string(), self.file_system_id.clone()),
+            ("Lifecycle".to_string(), self.lifecycle.clone()),
+        ];
+        rows.extend(self.endpoint_rows.iter().cloned());
+        rows
+    }
+    fn console_url(&self, region: &str) -> Option<String> {
+        Some(format!(
+            "https://{}.console.aws.amazon.com/fsx/home?region={}#svm-details/{}/{}",
+            region, region, self.file_system_id, self.svm_id
+        ))
+    }
+    fn clone_box(&self) -> Box<dyn Resource> {
+        Box::new(self.clone())
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // Volumes (ONTAP / OpenZFS) — lazy section
@@ -2142,5 +2352,41 @@ mod metrics_tests {
         assert_eq!(row(&vol.config_rows, "Tiering Policy"), Some("AUTO, cools after 31 days"));
         assert_eq!(row(&vol.config_rows, "Default Retention"), Some("30 DAYS"));
         assert_eq!(row(&vol.config_rows, "Maximum Retention"), Some("infinite"));
+    }
+
+    #[test]
+    fn an_svm_shows_its_client_endpoints_and_ad_join() {
+        use aws_sdk_fsx::types::*;
+        let ep = |dns: &str, ip: &str| SvmEndpoint::builder().dns_name(dns).ip_addresses(ip).build();
+        let s = StorageVirtualMachine::builder()
+            .storage_virtual_machine_id("svm-1")
+            .name("prod")
+            .file_system_id("fs-1")
+            .lifecycle(StorageVirtualMachineLifecycle::Created)
+            .endpoints(
+                SvmEndpoints::builder()
+                    .nfs(ep("svm-1.fs-1.fsx.aws", "10.0.1.20"))
+                    .smb(ep("PROD.corp.example.com", "10.0.1.20"))
+                    .management(ep("svm-1.fs-1.fsx.aws", "10.0.1.21"))
+                    .build(),
+            )
+            .active_directory_configuration(
+                SvmActiveDirectoryConfiguration::builder()
+                    .net_bios_name("PROD")
+                    .self_managed_active_directory_configuration(
+                        SelfManagedActiveDirectoryAttributes::builder().domain_name("corp.example.com").build(),
+                    )
+                    .build(),
+            )
+            .build();
+        let svm = FsxSvm::from_sdk(&s);
+        assert_eq!(row(&svm.endpoint_rows, "NFS IPs"), Some("10.0.1.20"));
+        assert_eq!(row(&svm.endpoint_rows, "SMB DNS"), Some("PROD.corp.example.com"));
+        assert_eq!(row(&svm.endpoint_rows, "Management IPs"), Some("10.0.1.21"));
+        assert_eq!(row(&svm.endpoint_rows, "iSCSI DNS"), None, "no iSCSI endpoint, no row");
+        assert_eq!(row(&svm.ad_rows, "NetBIOS Name"), Some("PROD"));
+        assert_eq!(row(&svm.ad_rows, "Domain"), Some("corp.example.com"));
+        assert!(svm.search_text().contains("10.0.1.20"), "an NFS IP finds its SVM");
+        assert_eq!(svm.state(), ResourceState::Available);
     }
 }
