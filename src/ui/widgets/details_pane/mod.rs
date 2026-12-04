@@ -154,6 +154,7 @@ use crate::aws::services::vpc::{
 use crate::aws::services::ec2::EniDetailSection;
 use crate::aws::services::fsx::FsxVolumeDetailSection;
 use crate::aws::services::fsx::FsxSvmDetailSection;
+use crate::aws::services::fsx::{FsxDataRepoDetailSection, FsxSnapshotDetailSection};
 use crate::aws::services::guardduty::{
     GdDetectorDetailSection, GdFilterDetailSection, GdMalwareScanDetailSection,
     GdMemberDetailSection, GdOverviewDetailSection,
@@ -1135,6 +1136,20 @@ fn render_details_pane_inner(app: &App, area: Rect, frame: &mut Frame) {
             .downcast_ref::<crate::aws::services::fsx::FsxSvm>()
     }) {
         render_fsx_svm_split(app, svm, area, frame);
+        return;
+    }
+    if let Some(snap) = resource.and_then(|r| {
+        r.as_any()
+            .downcast_ref::<crate::aws::services::fsx::FsxSnapshot>()
+    }) {
+        render_fsx_snapshot_split(app, snap, area, frame);
+        return;
+    }
+    if let Some(repo) = resource.and_then(|r| {
+        r.as_any()
+            .downcast_ref::<crate::aws::services::fsx::FsxDataRepo>()
+    }) {
+        render_fsx_data_repo_split(app, repo, area, frame);
         return;
     }
     if let Some(det) = resource.and_then(|r| r.as_any().downcast_ref::<GdDetector>()) {
@@ -3270,6 +3285,12 @@ pub fn resource_jump_target(
             }
             // FSx: an SVM, an ONTAP / OpenZFS volume, and (seen from inside
             // FSx only, since EFS ids are `fs-…` too) a file system.
+            if after("fsvolsnap-") {
+                return mk(ServiceType::Fsx, JumpView::Fsx(FsxView::Snapshots), tok);
+            }
+            if after("dra-") {
+                return mk(ServiceType::Fsx, JumpView::Fsx(FsxView::DataRepos), tok);
+            }
             if after("svm-") {
                 return mk(ServiceType::Fsx, JumpView::Fsx(FsxView::Svms), tok);
             }

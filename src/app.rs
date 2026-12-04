@@ -365,7 +365,7 @@ macro_rules! sub_tab_table {
             SecurityHub => securityhub_view: SecurityHubView [Overview, Findings, Controls, Standards, Insights, Automations, Integrations, Configuration, Accounts],
             Cognito => cognito_view: CognitoView [UserPools, IdentityPools, Users],
             Inspector => inspector_view: InspectorView [Findings, Resources, Coverage],
-            Fsx => fsx_view: FsxView [FileSystems, Volumes, Svms],
+            Fsx => fsx_view: FsxView [FileSystems, Volumes, Svms, Snapshots, DataRepos],
             S3Tables => s3tables_view: S3TablesView [Buckets, Tables],
             Bedrock => bedrock_view: BedrockView [FoundationModels, InferenceProfiles, Guardrails, KnowledgeBases, Agents, Prompts, Flows, CustomModels, ImportedModels],
             AgentCore => agentcore_view: AgentCoreView [Runtimes, Gateways, Memory, Identity, Tools, Policy, Evaluation, Registry, Harness, Payments],
@@ -1977,14 +1977,27 @@ impl CognitoView {
 pub enum FsxView {
     FileSystems,
     Volumes,
-    Svms}
+    Svms,
+    Snapshots,
+    DataRepos}
 
 impl FsxView {
+    /// Tab order: digit `n` is `ALL[n - 1]`.
+    pub const ALL: [FsxView; 5] = [
+        FsxView::FileSystems,
+        FsxView::Volumes,
+        FsxView::Svms,
+        FsxView::Snapshots,
+        FsxView::DataRepos,
+    ];
+
     pub fn resource_type_filter(&self) -> &'static str {
         match self {
             FsxView::FileSystems => "FSx File System",
             FsxView::Volumes => "FSx Volume",
-            FsxView::Svms => "FSx SVM"}
+            FsxView::Svms => "FSx SVM",
+            FsxView::Snapshots => "FSx Snapshot",
+            FsxView::DataRepos => "FSx Data Repository"}
     }
 }
 
@@ -7346,17 +7359,16 @@ impl App {
                     self.trigger_fsx_volume_detail_load(event_tx);
                     return Ok(());
                 }
-                KeyCode::Char('3') => {
-                    self.fsx_view = FsxView::Svms;
+                KeyCode::Char(c @ '3'..='5') => {
+                    self.fsx_view = FsxView::ALL[(c as u8 - b'1') as usize];
                     self.update_search();
                     return Ok(());
                 }
                 KeyCode::Tab | KeyCode::BackTab => {
-                    let back = key.code == KeyCode::BackTab;
-                    self.fsx_view = match (self.fsx_view, back) {
-                        (FsxView::FileSystems, false) | (FsxView::Svms, true) => FsxView::Volumes,
-                        (FsxView::Volumes, false) | (FsxView::FileSystems, true) => FsxView::Svms,
-                        (FsxView::Svms, false) | (FsxView::Volumes, true) => FsxView::FileSystems};
+                    let n = FsxView::ALL.len();
+                    let i = FsxView::ALL.iter().position(|v| *v == self.fsx_view).unwrap_or(0);
+                    let step = if key.code == KeyCode::BackTab { n - 1 } else { 1 };
+                    self.fsx_view = FsxView::ALL[(i + step) % n];
                     self.update_search();
                     self.trigger_fsx_volume_detail_load(event_tx);
                     return Ok(());
@@ -15684,20 +15696,16 @@ impl App {
     /// A repo's images for its Images section: the Images tab's rows already
     /// in the list (the list load fetches them), newest first — no fetch of
     /// its own, the VPC-subnets pattern.
-    /// An SVM's volumes for its Volumes section: the Volumes tab's rows
-    /// already in the list with this `svm_id`, by name — no fetch of its own.
-    pub(crate) fn fsx_svm_sibling_volumes(
-        &self,
-        svm_id: &str,
-    ) -> Vec<&crate::aws::services::fsx::FsxVolume> {
-        let mut vols: Vec<&crate::aws::services::fsx::FsxVolume> = self
-            .resources
+    /// FSx rows of type `T` already in the list that `keep` accepts: an
+    /// SVM's volumes, a volume's snapshots, a Lustre file system's data
+    /// repositories. Every FSx tab loads in the one list load, so these
+    /// sections need no fetch of their own (the VPC-subnets pattern).
+    pub(crate) fn fsx_siblings<T: 'static>(&self, keep: impl Fn(&T) -> bool) -> Vec<&T> {
+        self.resources
             .iter()
-            .filter_map(|r| r.as_any().downcast_ref::<crate::aws::services::fsx::FsxVolume>())
-            .filter(|v| v.svm_id == svm_id)
-            .collect();
-        vols.sort_by(|a, b| a.name.cmp(&b.name));
-        vols
+            .filter_map(|r| r.as_any().downcast_ref::<T>())
+            .filter(|t| keep(t))
+            .collect()
     }
 
     pub(crate) fn ecr_repo_sibling_images(
@@ -27408,6 +27416,9 @@ impl App {
                     crate::aws::services::fsx::FsxDetailSection::from_index(self.detail_section_idx),
                     self.lazy.fsx_volumes.get(&fs.file_system_id),
                     self.lazy.fsx_backups.get(&fs.file_system_id),
+                    &self.fsx_siblings(|r: &crate::aws::services::fsx::FsxDataRepo| {
+                        r.file_system_id == fs.file_system_id
+                    }),
                 );
             }
             if let Some(vol) = resource
@@ -27418,6 +27429,13 @@ impl App {
                     vol,
                     crate::aws::services::fsx::FsxVolumeDetailSection::from_index(self.detail_section_idx),
                     self.lazy.fsx_volume_detail.get(&vol.volume_id),
+                    &{
+                        let mut snaps = self.fsx_siblings(|s: &crate::aws::services::fsx::FsxSnapshot| {
+                            s.volume_id == vol.volume_id
+                        });
+                        snaps.sort_by_key(|s| std::cmp::Reverse(s.created_secs));
+                        snaps
+                    },
                 );
             }
             if let Some(svm) = resource
@@ -27427,7 +27445,31 @@ impl App {
                 return crate::ui::widgets::details_pane::fsx_svm_section_lines(
                     svm,
                     crate::aws::services::fsx::FsxSvmDetailSection::from_index(self.detail_section_idx),
-                    &self.fsx_svm_sibling_volumes(&svm.svm_id),
+                    &{
+                        let mut vols = self.fsx_siblings(|v: &crate::aws::services::fsx::FsxVolume| {
+                            v.svm_id == svm.svm_id
+                        });
+                        vols.sort_by(|a, b| a.name.cmp(&b.name));
+                        vols
+                    },
+                );
+            }
+            if let Some(snap) = resource
+                .as_any()
+                .downcast_ref::<crate::aws::services::fsx::FsxSnapshot>()
+            {
+                return crate::ui::widgets::details_pane::fsx_snapshot_section_lines(
+                    snap,
+                    crate::aws::services::fsx::FsxSnapshotDetailSection::from_index(self.detail_section_idx),
+                );
+            }
+            if let Some(repo) = resource
+                .as_any()
+                .downcast_ref::<crate::aws::services::fsx::FsxDataRepo>()
+            {
+                return crate::ui::widgets::details_pane::fsx_data_repo_section_lines(
+                    repo,
+                    crate::aws::services::fsx::FsxDataRepoDetailSection::from_index(self.detail_section_idx),
                 );
             }
             if let Some(vpc) = resource

@@ -45,6 +45,7 @@ pub fn fsx_section_lines(
     section: FsxDetailSection,
     volumes: Option<&crate::lazy::Lazy<Vec<crate::aws::services::fsx::FsxVolume>>>,
     backups: Option<&crate::lazy::Lazy<Vec<crate::aws::services::fsx::FsxBackup>>>,
+    repos: &[&crate::aws::services::fsx::FsxDataRepo],
 ) -> Vec<(String, String)> {
     let opt = |k: &str, v: &str, rows: &mut Vec<(String, String)>| {
         if !v.is_empty() {
@@ -80,6 +81,16 @@ pub fn fsx_section_lines(
             rows.push(("Created".to_string(), fs.creation_time.clone()));
             rows.extend(fsx_endpoint_rows(fs));
             rows.extend(fsx_action_rows("Updates in Progress", fs.admin_actions.iter().filter(|a| a.in_flight())));
+            if !repos.is_empty() {
+                rows.push((String::new(), String::new()));
+                rows.push((format!("Data Repositories ({})", repos.len()), String::new()));
+                for r in repos.iter().take(FSX_GROUP_CAP) {
+                    rows.push(fsx_data_repo_row(r));
+                }
+                if repos.len() > FSX_GROUP_CAP {
+                    rows.push((String::new(), format!("· {} more — Data Repositories tab (5)", repos.len() - FSX_GROUP_CAP)));
+                }
+            }
             rows
         }
         FsxDetailSection::Network => {
@@ -121,6 +132,7 @@ pub fn fsx_volume_section_lines(
     vol: &crate::aws::services::fsx::FsxVolume,
     section: FsxVolumeDetailSection,
     detail: Option<&crate::lazy::Lazy<crate::aws::services::fsx::FsxVolumeSnapshot>>,
+    snapshots: &[&crate::aws::services::fsx::FsxSnapshot],
 ) -> Vec<(String, String)> {
     use crate::aws::services::efs::fmt_bytes;
 
@@ -197,6 +209,17 @@ pub fn fsx_volume_section_lines(
                 String::new(),
             ));
             rows
+        }
+        FsxVolumeDetailSection::Snapshots => {
+            if snapshots.is_empty() {
+                let why = if vol.volume_type == "ONTAP" {
+                    "ONTAP snapshots are kept inside ONTAP; FSx's API doesn't list them"
+                } else {
+                    "No snapshots of this volume"
+                };
+                return vec![(String::new(), why.to_string())];
+            }
+            snapshots.iter().map(|s| fsx_snapshot_row(s)).collect()
         }
         FsxVolumeDetailSection::Tags => tag_rows(&vol.tags),
     }
@@ -483,5 +506,118 @@ pub(super) fn render_fsx_svm_split(
         name,
         &svm.file_system_id,
         &descriptor_tabs(app, &crate::aws::services::fsx::FSX_SVM_SECTIONS),
+    );
+}
+
+// ── FSx snapshot and data repository panes ─────────────────────────────────────
+
+/// A volume's snapshot as one row: name, then id · created · lifecycle (the
+/// id makes `⏎` jump to it).
+fn fsx_snapshot_row(s: &crate::aws::services::fsx::FsxSnapshot) -> (String, String) {
+    let name = if s.name.is_empty() { s.snapshot_id.clone() } else { s.name.clone() };
+    (name, format!("{} · {} · {}", s.snapshot_id, s.creation_time, s.lifecycle))
+}
+
+/// A data repository as one row: the file system path, then where it
+/// links and its id.
+fn fsx_data_repo_row(r: &crate::aws::services::fsx::FsxDataRepo) -> (String, String) {
+    let mut v = format!("{} · {}", r.repository_path, r.association_id);
+    if r.lifecycle != "AVAILABLE" {
+        v.push_str(&format!(" · {}", r.lifecycle));
+    }
+    (r.local_path.clone(), v)
+}
+
+pub fn fsx_snapshot_section_lines(
+    snap: &crate::aws::services::fsx::FsxSnapshot,
+    section: FsxSnapshotDetailSection,
+) -> Vec<(String, String)> {
+    match section {
+        FsxSnapshotDetailSection::Overview => {
+            let mut rows = vec![
+                ("Snapshot ID".to_string(), snap.snapshot_id.clone()),
+                ("Name".to_string(), snap.name.clone()),
+                ("ARN".to_string(), snap.arn.clone()),
+                ("Volume".to_string(), snap.volume_id.clone()),
+                ("Lifecycle".to_string(), snap.lifecycle.clone()),
+                ("Created".to_string(), snap.creation_time.clone()),
+            ];
+            if !snap.transition_reason.is_empty() {
+                rows.push(("Last Transition".to_string(), format!("⚠ {}", snap.transition_reason)));
+            }
+            rows.extend(fsx_action_rows("Updates", snap.admin_actions.iter()));
+            rows
+        }
+        FsxSnapshotDetailSection::Tags => tag_rows(&snap.tags),
+    }
+}
+
+pub fn fsx_data_repo_section_lines(
+    repo: &crate::aws::services::fsx::FsxDataRepo,
+    section: FsxDataRepoDetailSection,
+) -> Vec<(String, String)> {
+    match section {
+        FsxDataRepoDetailSection::Overview => {
+            let mut rows = vec![("Association ID".to_string(), repo.association_id.clone())];
+            if !repo.arn.is_empty() {
+                rows.push(("ARN".to_string(), repo.arn.clone()));
+            }
+            if !repo.file_system_id.is_empty() {
+                rows.push(("File System".to_string(), repo.file_system_id.clone()));
+            }
+            if !repo.file_cache_id.is_empty() {
+                rows.push(("File Cache".to_string(), repo.file_cache_id.clone()));
+            }
+            rows.push(("Lifecycle".to_string(), repo.lifecycle.clone()));
+            if !repo.failure.is_empty() {
+                rows.push(("Failure".to_string(), format!("✗ {}", repo.failure)));
+            }
+            rows.push(("Path".to_string(), repo.local_path.clone()));
+            rows.push(("Repository".to_string(), repo.repository_path.clone()));
+            if !repo.creation_time.is_empty() {
+                rows.push(("Created".to_string(), repo.creation_time.clone()));
+            }
+            if !repo.config_rows.is_empty() {
+                rows.push((String::new(), String::new()));
+                rows.extend(repo.config_rows.iter().cloned());
+            }
+            rows
+        }
+        FsxDataRepoDetailSection::Tags => tag_rows(&repo.tags),
+    }
+}
+
+pub(super) fn render_fsx_snapshot_split(
+    app: &App,
+    snap: &crate::aws::services::fsx::FsxSnapshot,
+    area: Rect,
+    frame: &mut Frame,
+) {
+    let name = if snap.name.is_empty() { &snap.snapshot_id } else { &snap.name };
+    render_simple_split(
+        app,
+        area,
+        frame,
+        "FSx Snapshot",
+        name,
+        &snap.volume_id,
+        &descriptor_tabs(app, &crate::aws::services::fsx::FSX_SNAPSHOT_SECTIONS),
+    );
+}
+
+pub(super) fn render_fsx_data_repo_split(
+    app: &App,
+    repo: &crate::aws::services::fsx::FsxDataRepo,
+    area: Rect,
+    frame: &mut Frame,
+) {
+    render_simple_split(
+        app,
+        area,
+        frame,
+        "FSx Data Repository",
+        &repo.link(),
+        &repo.association_id,
+        &descriptor_tabs(app, &crate::aws::services::fsx::FSX_DATA_REPO_SECTIONS),
     );
 }

@@ -721,11 +721,18 @@ the service you're touching.
     TTL); the other three are lazy `ListAgentActionGroups` /
     `ListAgentAliases` / `ListAgentKnowledgeBases` (sub-lists needing a version
     use `DRAFT`). `trigger_agent_section_load` dispatches per section.
-- **FSx** (`@fsx`) — sub-tabs File Systems/Volumes/SVMs; volumes are first-class
+- **FSx** (`@fsx`) — sub-tabs File Systems/Volumes/SVMs/Snapshots/Data Repositories; volumes are first-class
   (fuzzy-searchable, own detail pane, own `m`). ONTAP SVMs are a third list
   phase (`DescribeStorageVirtualMachines`; a failure is a load warning, since
   an account without ONTAP just gets none); an SVM's Volumes section filters
-  the Volumes tab's rows by `svm_id` (no fetch). `svm-` and `fsvol-` ids jump
+  the Volumes tab's rows by `svm_id` (no fetch). Snapshots
+  (`DescribeSnapshots`) are **OpenZFS only**: ONTAP keeps its snapshots
+  inside ONTAP, so an ONTAP volume's Snapshots section says so rather than
+  "none". Data repository associations (`DescribeDataRepositoryAssociations`)
+  are Lustre's and File Cache's S3 / NFS links; a Lustre file system's
+  Overview previews its own. Both are list phases with a load warning on
+  failure, and the volume / file system sections filter those rows
+  (`App::fsx_siblings`). `svm-`, `fsvol-`, `fsvolsnap-` and `dra-` ids jump
   from anywhere; `fs-` only from inside FSx, because EFS ids look the same. Storage metric **names +
   dimensions differ per FS type**. `m` is the spec view with **one table
   per type** (`aws::metrics::FSX_*`, written from each user guide's metric
