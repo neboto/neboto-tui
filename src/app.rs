@@ -2357,6 +2357,10 @@ pub struct App {
 
     // UI state
     pub search_query: String,
+    /// The query `update_search` last filtered with. A rebuild whose query
+    /// differs is a new search and lands on the top match; any other
+    /// rebuild keeps the highlighted row.
+    applied_search_query: String,
     pub search_active: bool,
     pub is_service_switch_query: bool,
     pub search_needs_update: bool, // Flag to defer search processing
@@ -3477,6 +3481,7 @@ impl App {
             mouse_geom: Cell::new(MouseGeometry::default()),
             click_regions: RefCell::new(Vec::new()),
             search_query: String::new(),
+            applied_search_query: String::new(),
             search_active: false,
             is_service_switch_query: false,
             search_needs_update: false,
@@ -9862,12 +9867,18 @@ impl App {
         // swaps all funnel through here.
         self.clear_list_visual();
 
-        // When the filter is rebuilt for a reason other than live search typing
-        // (noise toggle, sub-tab status filter, streaming append), keep the
-        // highlighted row if it survives the new filter instead of snapping to
-        // the top. While the user is actively typing a search, the best fuzzy
-        // match should win — don't preserve.
-        let prev_selected_id = if self.search_active {
+        // When the filter is rebuilt for a reason other than a new search
+        // (noise toggle, sub-tab status filter, streaming append, Esc
+        // clearing the query), keep the highlighted row if it survives the
+        // new filter instead of snapping to the top. While typing, or when
+        // the query changed since the last filter, the best fuzzy match
+        // wins. Asking `search_active` alone missed a query typed and
+        // submitted with ⏎ inside the debounce: the filter ran after search
+        // mode closed and kept the old row, by then somewhere below the top.
+        let new_search = self.search_query != self.applied_search_query
+            && !self.search_query.is_empty();
+        self.applied_search_query = self.search_query.clone();
+        let prev_selected_id = if self.search_active || new_search {
             None
         } else {
             self.get_selected_resource_id()
