@@ -486,3 +486,55 @@ async fn the_detail_filter_edits_in_the_middle_too() {
     assert!(app.detail_search_active);
     assert!(app.details_focused);
 }
+
+// ── Which row a search highlights ────────────────────────────────────────
+
+fn selected_id(app: &App) -> Option<String> {
+    app.get_selected_resource().map(|r| r.id().to_string())
+}
+
+/// Type a filter and press ⏎ before the 150 ms debounce fires: the filter
+/// then runs with search mode already closed. It used to read that as a
+/// background rebuild and keep the old highlighted row (now somewhere down
+/// the matches) instead of the top match.
+#[tokio::test]
+async fn enter_before_the_debounce_still_highlights_the_top_match() {
+    let (mut app, tx, _rx) = test_app().await;
+    // i-0acc matches `0cc` too, just worse, so it survives the filter.
+    ec2_rows(&mut app, &["i-0acc", "i-0bbb", "i-0ccc"]);
+    app.update_search();
+    assert_eq!(selected_id(&app).as_deref(), Some("i-0acc"));
+
+    press(&mut app, &tx, KeyCode::Char('/')).await;
+    type_str(&mut app, &tx, "0cc").await;
+    press(&mut app, &tx, KeyCode::Enter).await;
+    assert!(!app.search_active);
+    // What process_pending_search does once the debounce has passed.
+    app.update_search();
+
+    assert_eq!(app.selected_index, Some(0), "the top row");
+    assert_eq!(selected_id(&app).as_deref(), Some("i-0ccc"), "is the best match");
+}
+
+/// A rebuild that isn't a new query (Esc clearing it, a reload, a watch
+/// refresh) keeps the row you're on.
+#[tokio::test]
+async fn esc_after_a_search_stays_on_the_row_it_found() {
+    let (mut app, tx, _rx) = test_app().await;
+    ec2_rows(&mut app, &["i-0acc", "i-0bbb", "i-0ccc"]);
+    app.update_search();
+
+    press(&mut app, &tx, KeyCode::Char('/')).await;
+    type_str(&mut app, &tx, "0cc").await;
+    app.update_search();
+    assert_eq!(selected_id(&app).as_deref(), Some("i-0ccc"));
+
+    press(&mut app, &tx, KeyCode::Esc).await;
+    app.update_search();
+    assert_eq!(app.filtered_resources.len(), 3, "the filter is gone");
+    assert_eq!(selected_id(&app).as_deref(), Some("i-0ccc"), "still on what the search found");
+
+    // And a plain rebuild with nothing typed keeps it too.
+    app.update_search();
+    assert_eq!(selected_id(&app).as_deref(), Some("i-0ccc"));
+}
