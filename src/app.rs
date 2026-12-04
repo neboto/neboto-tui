@@ -365,7 +365,7 @@ macro_rules! sub_tab_table {
             SecurityHub => securityhub_view: SecurityHubView [Overview, Findings, Controls, Standards, Insights, Automations, Integrations, Configuration, Accounts],
             Cognito => cognito_view: CognitoView [UserPools, IdentityPools, Users],
             Inspector => inspector_view: InspectorView [Findings, Resources, Coverage],
-            Fsx => fsx_view: FsxView [FileSystems, Volumes],
+            Fsx => fsx_view: FsxView [FileSystems, Volumes, Svms],
             S3Tables => s3tables_view: S3TablesView [Buckets, Tables],
             Bedrock => bedrock_view: BedrockView [FoundationModels, InferenceProfiles, Guardrails, KnowledgeBases, Agents, Prompts, Flows, CustomModels, ImportedModels],
             AgentCore => agentcore_view: AgentCoreView [Runtimes, Gateways, Memory, Identity, Tools, Policy, Evaluation, Registry, Harness, Payments],
@@ -1976,13 +1976,15 @@ impl CognitoView {
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum FsxView {
     FileSystems,
-    Volumes}
+    Volumes,
+    Svms}
 
 impl FsxView {
     pub fn resource_type_filter(&self) -> &'static str {
         match self {
             FsxView::FileSystems => "FSx File System",
-            FsxView::Volumes => "FSx Volume"}
+            FsxView::Volumes => "FSx Volume",
+            FsxView::Svms => "FSx SVM"}
     }
 }
 
@@ -7344,10 +7346,17 @@ impl App {
                     self.trigger_fsx_volume_detail_load(event_tx);
                     return Ok(());
                 }
+                KeyCode::Char('3') => {
+                    self.fsx_view = FsxView::Svms;
+                    self.update_search();
+                    return Ok(());
+                }
                 KeyCode::Tab | KeyCode::BackTab => {
-                    self.fsx_view = match self.fsx_view {
-                        FsxView::FileSystems => FsxView::Volumes,
-                        FsxView::Volumes => FsxView::FileSystems};
+                    let back = key.code == KeyCode::BackTab;
+                    self.fsx_view = match (self.fsx_view, back) {
+                        (FsxView::FileSystems, false) | (FsxView::Svms, true) => FsxView::Volumes,
+                        (FsxView::Volumes, false) | (FsxView::FileSystems, true) => FsxView::Svms,
+                        (FsxView::Svms, false) | (FsxView::Volumes, true) => FsxView::FileSystems};
                     self.update_search();
                     self.trigger_fsx_volume_detail_load(event_tx);
                     return Ok(());
@@ -15675,6 +15684,22 @@ impl App {
     /// A repo's images for its Images section: the Images tab's rows already
     /// in the list (the list load fetches them), newest first — no fetch of
     /// its own, the VPC-subnets pattern.
+    /// An SVM's volumes for its Volumes section: the Volumes tab's rows
+    /// already in the list with this `svm_id`, by name — no fetch of its own.
+    pub(crate) fn fsx_svm_sibling_volumes(
+        &self,
+        svm_id: &str,
+    ) -> Vec<&crate::aws::services::fsx::FsxVolume> {
+        let mut vols: Vec<&crate::aws::services::fsx::FsxVolume> = self
+            .resources
+            .iter()
+            .filter_map(|r| r.as_any().downcast_ref::<crate::aws::services::fsx::FsxVolume>())
+            .filter(|v| v.svm_id == svm_id)
+            .collect();
+        vols.sort_by(|a, b| a.name.cmp(&b.name));
+        vols
+    }
+
     pub(crate) fn ecr_repo_sibling_images(
         &self,
         repo_name: &str,
@@ -27393,6 +27418,16 @@ impl App {
                     vol,
                     crate::aws::services::fsx::FsxVolumeDetailSection::from_index(self.detail_section_idx),
                     self.lazy.fsx_volume_detail.get(&vol.volume_id),
+                );
+            }
+            if let Some(svm) = resource
+                .as_any()
+                .downcast_ref::<crate::aws::services::fsx::FsxSvm>()
+            {
+                return crate::ui::widgets::details_pane::fsx_svm_section_lines(
+                    svm,
+                    crate::aws::services::fsx::FsxSvmDetailSection::from_index(self.detail_section_idx),
+                    &self.fsx_svm_sibling_volumes(&svm.svm_id),
                 );
             }
             if let Some(vpc) = resource
