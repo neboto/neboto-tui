@@ -49,29 +49,37 @@ impl AwsService for FsxService {
         service_type: ServiceType,
     ) -> Result<()> {
         let mut total = 0usize;
-        let mut paginator = self.client.describe_file_systems().into_paginator().send();
+        let send = |batch: Vec<Box<dyn Resource>>, total: &mut usize| {
+            *total += batch.len();
+            if !batch.is_empty() {
+                let _ = event_tx.send(Event::ResourcesPartiallyLoaded {
+                    service: service_type,
+                    resources: batch,
+                    progress: LoadProgress {
+                        loaded_count: *total,
+                        total_count: None,
+                        status_message: None,
+                    },
+                });
+            }
+        };
+        let warn = |what: &str, msg: String| {
+            let _ = event_tx.send(Event::ResourceLoadWarning {
+                service: service_type,
+                warning: format!("{}: {}", what, msg),
+            });
+        };
 
+        let mut paginator = self.client.describe_file_systems().into_paginator().send();
         while let Some(result) = paginator.next().await {
             match result {
-                Ok(page) => {
-                    let batch: Vec<Box<dyn Resource>> = page
-                        .file_systems()
+                Ok(page) => send(
+                    page.file_systems()
                         .iter()
                         .map(|fs| Box::new(FsxFileSystem::from_sdk(fs)) as Box<dyn Resource>)
-                        .collect();
-                    total += batch.len();
-                    if !batch.is_empty() {
-                        let _ = event_tx.send(Event::ResourcesPartiallyLoaded {
-                            service: service_type,
-                            resources: batch,
-                            progress: LoadProgress {
-                                loaded_count: total,
-                                total_count: None,
-                                status_message: None,
-                            },
-                        });
-                    }
-                }
+                        .collect(),
+                    &mut total,
+                ),
                 Err(e) => {
                     let _ = event_tx.send(Event::ResourceLoadError {
                         service: service_type,
@@ -80,7 +88,7 @@ impl AwsService for FsxService {
                             crate::error::sdk_error_message(&e)
                         ),
                     });
-                    break;
+                    return Ok(());
                 }
             }
         }
@@ -90,33 +98,23 @@ impl AwsService for FsxService {
         let mut vol_paginator = self.client.describe_volumes().into_paginator().send();
         while let Some(result) = vol_paginator.next().await {
             match result {
-                Ok(page) => {
-                    let batch: Vec<Box<dyn Resource>> = page
-                        .volumes()
+                Ok(page) => send(
+                    page.volumes()
                         .iter()
                         .map(|v| Box::new(FsxVolume::from_sdk(v)) as Box<dyn Resource>)
-                        .collect();
-                    total += batch.len();
-                    if !batch.is_empty() {
-                        let _ = event_tx.send(Event::ResourcesPartiallyLoaded {
-                            service: service_type,
-                            resources: batch,
-                            progress: LoadProgress {
-                                loaded_count: total,
-                                total_count: None,
-                                status_message: None,
-                            },
-                        });
-                    }
-                }
+                        .collect(),
+                    &mut total,
+                ),
                 // Volumes are best-effort — don't fail the whole FSx load.
                 Err(_) => break,
             }
         }
 
-        // ONTAP storage virtual machines for the SVMs sub-tab. An account
-        // without ONTAP gets an empty list, not an error, so a failure here
-        // is worth a warning (usually a missing IAM action).
+        // The phases below list nothing in an account without that engine
+        // (an empty list, not an error), so a failure is worth a warning:
+        // usually a missing IAM action.
+
+        // ONTAP storage virtual machines for the SVMs sub-tab.
         let mut svm_paginator = self
             .client
             .describe_storage_virtual_machines()
@@ -124,33 +122,56 @@ impl AwsService for FsxService {
             .send();
         while let Some(result) = svm_paginator.next().await {
             match result {
-                Ok(page) => {
-                    let batch: Vec<Box<dyn Resource>> = page
-                        .storage_virtual_machines()
+                Ok(page) => send(
+                    page.storage_virtual_machines()
                         .iter()
                         .map(|s| Box::new(FsxSvm::from_sdk(s)) as Box<dyn Resource>)
-                        .collect();
-                    total += batch.len();
-                    if !batch.is_empty() {
-                        let _ = event_tx.send(Event::ResourcesPartiallyLoaded {
-                            service: service_type,
-                            resources: batch,
-                            progress: LoadProgress {
-                                loaded_count: total,
-                                total_count: None,
-                                status_message: None,
-                            },
-                        });
-                    }
-                }
+                        .collect(),
+                    &mut total,
+                ),
                 Err(e) => {
-                    let _ = event_tx.send(Event::ResourceLoadWarning {
-                        service: service_type,
-                        warning: format!(
-                            "SVMs: {}",
-                            crate::error::sdk_error_message(&e)
-                        ),
-                    });
+                    warn("SVMs", crate::error::sdk_error_message(&e));
+                    break;
+                }
+            }
+        }
+
+        // OpenZFS volume snapshots for the Snapshots sub-tab.
+        let mut snap_paginator = self.client.describe_snapshots().into_paginator().send();
+        while let Some(result) = snap_paginator.next().await {
+            match result {
+                Ok(page) => send(
+                    page.snapshots()
+                        .iter()
+                        .map(|s| Box::new(FsxSnapshot::from_sdk(s)) as Box<dyn Resource>)
+                        .collect(),
+                    &mut total,
+                ),
+                Err(e) => {
+                    warn("Snapshots", crate::error::sdk_error_message(&e));
+                    break;
+                }
+            }
+        }
+
+        // Lustre (and File Cache) data repository associations: the S3 or
+        // NFS paths linked into the file system.
+        let mut dra_paginator = self
+            .client
+            .describe_data_repository_associations()
+            .into_paginator()
+            .send();
+        while let Some(result) = dra_paginator.next().await {
+            match result {
+                Ok(page) => send(
+                    page.associations()
+                        .iter()
+                        .map(|a| Box::new(FsxDataRepo::from_sdk(a)) as Box<dyn Resource>)
+                        .collect(),
+                    &mut total,
+                ),
+                Err(e) => {
+                    warn("Data repositories", crate::error::sdk_error_message(&e));
                     break;
                 }
             }
@@ -887,6 +908,292 @@ impl Resource for FsxSvm {
 
 
 // ═══════════════════════════════════════════════════════════════════════════════
+// Snapshots (OpenZFS)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+/// An OpenZFS volume snapshot (`DescribeSnapshots` is OpenZFS-only; ONTAP
+/// snapshots live inside ONTAP and never reach this API).
+#[derive(Debug, Clone)]
+pub struct FsxSnapshot {
+    pub snapshot_id: String,
+    pub name: String,
+    pub arn: String,
+    pub volume_id: String,
+    pub lifecycle: String,
+    pub creation_time: String,
+    /// For newest-first ordering in a volume's Snapshots section.
+    pub created_secs: i64,
+    pub transition_reason: String,
+    pub admin_actions: Vec<FsxAdminAction>,
+    pub tags: HashMap<String, String>,
+}
+
+impl FsxSnapshot {
+    fn from_sdk(s: &aws_sdk_fsx::types::Snapshot) -> Self {
+        Self {
+            snapshot_id: s.snapshot_id().unwrap_or_default().to_string(),
+            name: s.name().unwrap_or_default().to_string(),
+            arn: s.resource_arn().unwrap_or_default().to_string(),
+            volume_id: s.volume_id().unwrap_or_default().to_string(),
+            lifecycle: s.lifecycle().map(|l| l.as_str().to_string()).unwrap_or_default(),
+            creation_time: s.creation_time().map(fmt_time).unwrap_or_default(),
+            created_secs: s.creation_time().map(|d| d.secs()).unwrap_or(0),
+            transition_reason: s
+                .lifecycle_transition_reason()
+                .and_then(|r| r.message())
+                .unwrap_or_default()
+                .to_string(),
+            admin_actions: s.administrative_actions().iter().map(FsxAdminAction::from_sdk).collect(),
+            tags: s
+                .tags()
+                .iter()
+                .filter_map(|t| Some((t.key()?.to_string(), t.value().unwrap_or_default().to_string())))
+                .collect(),
+        }
+    }
+}
+
+crate::sections! {
+    pub enum FsxSnapshotDetailSection,
+    pub static FSX_SNAPSHOT_SECTIONS = [
+        Overview "Overview",
+        Tags "Tags",
+    ]
+}
+
+impl Resource for FsxSnapshot {
+    fn detail_sections(&self) -> Option<&'static crate::sections::SectionDescriptor> {
+        Some(&FSX_SNAPSHOT_SECTIONS)
+    }
+    fn cli_command(&self) -> Option<String> {
+        Some(format!(
+            "aws fsx describe-snapshots --snapshot-ids {}",
+            crate::aws::resource::shell_quote(self.id())
+        ))
+    }
+    fn id(&self) -> &str {
+        &self.snapshot_id
+    }
+    fn name(&self) -> &str {
+        if self.name.is_empty() {
+            &self.snapshot_id
+        } else {
+            &self.name
+        }
+    }
+    fn resource_type(&self) -> &str {
+        "FSx Snapshot"
+    }
+    fn state(&self) -> ResourceState {
+        match self.lifecycle.as_str() {
+            "AVAILABLE" => ResourceState::Available,
+            "CREATING" | "PENDING" => ResourceState::Creating,
+            "DELETING" => ResourceState::Deleting,
+            other => ResourceState::Unknown(other.to_string()),
+        }
+    }
+    fn state_label(&self) -> String {
+        native_state_label(&self.lifecycle, || self.state())
+    }
+    fn tags(&self) -> &HashMap<String, String> {
+        &self.tags
+    }
+    fn search_text(&self) -> String {
+        format!("{} {} {}", self.name, self.snapshot_id, self.volume_id)
+    }
+    fn details(&self) -> Vec<(String, String)> {
+        vec![
+            ("Snapshot ID".to_string(), self.snapshot_id.clone()),
+            ("Name".to_string(), self.name.clone()),
+            ("Volume".to_string(), self.volume_id.clone()),
+            ("Lifecycle".to_string(), self.lifecycle.clone()),
+            ("Created".to_string(), self.creation_time.clone()),
+        ]
+    }
+    fn console_url(&self, region: &str) -> Option<String> {
+        Some(format!(
+            "https://{}.console.aws.amazon.com/fsx/home?region={}#snapshot-details/{}",
+            region, region, self.snapshot_id
+        ))
+    }
+    fn clone_box(&self) -> Box<dyn Resource> {
+        Box::new(self.clone())
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// Data repository associations (Lustre, File Cache)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+/// A link between a path in a Lustre file system (or File Cache) and an S3
+/// prefix or NFS export, with what syncs automatically each way.
+#[derive(Debug, Clone)]
+pub struct FsxDataRepo {
+    pub association_id: String,
+    pub arn: String,
+    pub file_system_id: String,
+    pub file_cache_id: String,
+    pub lifecycle: String,
+    pub failure: String,
+    /// The path inside the file system (`/ns1`), or the cache's path.
+    pub local_path: String,
+    /// `s3://bucket/prefix` or `nfs://host/path`.
+    pub repository_path: String,
+    pub creation_time: String,
+    /// Sync, chunk size, subdirectories, NFS version: built at ingestion.
+    pub config_rows: Vec<(String, String)>,
+    pub tags: HashMap<String, String>,
+}
+
+fn event_list(events: &[aws_sdk_fsx::types::EventType]) -> String {
+    let v: Vec<&str> = events.iter().map(|e| e.as_str()).collect();
+    if v.is_empty() {
+        "off".to_string()
+    } else {
+        v.join(", ")
+    }
+}
+
+impl FsxDataRepo {
+    fn from_sdk(a: &aws_sdk_fsx::types::DataRepositoryAssociation) -> Self {
+        let mut cfg = Rows::default();
+        let mut sync = Rows::default();
+        if let Some(s3) = a.s3() {
+            sync.kv("Auto Import", s3.auto_import_policy().map(|p| event_list(p.events())).unwrap_or_else(|| "off".to_string()));
+            sync.kv("Auto Export", s3.auto_export_policy().map(|p| event_list(p.events())).unwrap_or_else(|| "off".to_string()));
+        }
+        if let Some(n) = a.nfs() {
+            sync.kv("Auto Export", n.auto_export_policy().map(|p| event_list(p.events())).unwrap_or_else(|| "off".to_string()));
+        }
+        cfg.group("Sync", sync);
+
+        let mut more = Rows::default();
+        more.kv("Import Metadata on Create", on_off(a.batch_import_meta_data_on_create()));
+        more.kv("Chunk Size", a.imported_file_chunk_size().map(|c| format!("{} MiB", c)).unwrap_or_default());
+        more.kv("Subdirectories", a.data_repository_subdirectories().join(", "));
+        if let Some(n) = a.nfs() {
+            more.kv("NFS Version", n.version().map(|v| v.as_str().to_string()).unwrap_or_default());
+            more.kv("DNS Servers", n.dns_ips().join(", "));
+        }
+        cfg.group("Settings", more);
+
+        Self {
+            association_id: a.association_id().unwrap_or_default().to_string(),
+            arn: a.resource_arn().unwrap_or_default().to_string(),
+            file_system_id: a.file_system_id().unwrap_or_default().to_string(),
+            file_cache_id: a.file_cache_id().unwrap_or_default().to_string(),
+            lifecycle: a.lifecycle().map(|l| l.as_str().to_string()).unwrap_or_default(),
+            failure: a
+                .failure_details()
+                .and_then(|f| f.message())
+                .unwrap_or_default()
+                .to_string(),
+            local_path: a
+                .file_system_path()
+                .or(a.file_cache_path())
+                .unwrap_or_default()
+                .to_string(),
+            repository_path: a.data_repository_path().unwrap_or_default().to_string(),
+            creation_time: a.creation_time().map(fmt_time).unwrap_or_default(),
+            config_rows: cfg.0,
+            tags: a
+                .tags()
+                .iter()
+                .filter_map(|t| Some((t.key()?.to_string(), t.value().unwrap_or_default().to_string())))
+                .collect(),
+        }
+    }
+
+    /// `/ns1 → s3://bucket/prefix`: the one line that says what it links.
+    pub fn link(&self) -> String {
+        format!("{} → {}", self.local_path, self.repository_path)
+    }
+}
+
+crate::sections! {
+    pub enum FsxDataRepoDetailSection,
+    pub static FSX_DATA_REPO_SECTIONS = [
+        Overview "Overview",
+        Tags "Tags",
+    ]
+}
+
+impl Resource for FsxDataRepo {
+    fn detail_sections(&self) -> Option<&'static crate::sections::SectionDescriptor> {
+        Some(&FSX_DATA_REPO_SECTIONS)
+    }
+    fn cli_command(&self) -> Option<String> {
+        Some(format!(
+            "aws fsx describe-data-repository-associations --association-ids {}",
+            crate::aws::resource::shell_quote(self.id())
+        ))
+    }
+    fn id(&self) -> &str {
+        &self.association_id
+    }
+    fn name(&self) -> &str {
+        if self.local_path.is_empty() {
+            &self.association_id
+        } else {
+            &self.local_path
+        }
+    }
+    fn list_summary(&self) -> Option<String> {
+        (!self.repository_path.is_empty()).then(|| self.repository_path.clone())
+    }
+    fn resource_type(&self) -> &str {
+        "FSx Data Repository"
+    }
+    fn state(&self) -> ResourceState {
+        match self.lifecycle.as_str() {
+            "AVAILABLE" => ResourceState::Available,
+            "CREATING" => ResourceState::Creating,
+            "UPDATING" => ResourceState::Pending,
+            "DELETING" => ResourceState::Deleting,
+            "FAILED" | "MISCONFIGURED" => ResourceState::Unavailable,
+            other => ResourceState::Unknown(other.to_string()),
+        }
+    }
+    fn state_label(&self) -> String {
+        native_state_label(&self.lifecycle, || self.state())
+    }
+    fn tags(&self) -> &HashMap<String, String> {
+        &self.tags
+    }
+    fn search_text(&self) -> String {
+        format!(
+            "{} {} {} {} {}",
+            self.association_id, self.local_path, self.repository_path, self.file_system_id, self.file_cache_id
+        )
+    }
+    fn details(&self) -> Vec<(String, String)> {
+        vec![
+            ("Association ID".to_string(), self.association_id.clone()),
+            ("File System Path".to_string(), self.local_path.clone()),
+            ("Repository".to_string(), self.repository_path.clone()),
+            ("Lifecycle".to_string(), self.lifecycle.clone()),
+        ]
+    }
+    fn console_url(&self, region: &str) -> Option<String> {
+        let fs = if self.file_system_id.is_empty() { &self.file_cache_id } else { &self.file_system_id };
+        Some(format!(
+            "https://{}.console.aws.amazon.com/fsx/home?region={}#file-system-details/{}",
+            region, region, fs
+        ))
+    }
+    fn clone_box(&self) -> Box<dyn Resource> {
+        Box::new(self.clone())
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+
+// ═══════════════════════════════════════════════════════════════════════════════
 // Volumes (ONTAP / OpenZFS) — lazy section
 // ═══════════════════════════════════════════════════════════════════════════════
 
@@ -1160,6 +1467,7 @@ crate::sections! {
         // section) and again on Live, which renders it — both idempotent.
         Overview "Overview" => crate::app::App::trigger_fsx_volume_detail_load,
         Live "Live" => crate::app::App::trigger_fsx_volume_detail_load,
+        Snapshots "Snapshots",
         Tags "Tags",
     ]
 }
@@ -2388,5 +2696,45 @@ mod metrics_tests {
         assert_eq!(row(&svm.ad_rows, "Domain"), Some("corp.example.com"));
         assert!(svm.search_text().contains("10.0.1.20"), "an NFS IP finds its SVM");
         assert_eq!(svm.state(), ResourceState::Available);
+    }
+
+    #[test]
+    fn a_data_repository_says_what_syncs_each_way() {
+        use aws_sdk_fsx::types::*;
+        let a = DataRepositoryAssociation::builder()
+            .association_id("dra-1")
+            .file_system_id("fs-3")
+            .lifecycle(DataRepositoryLifecycle::Available)
+            .file_system_path("/ns1")
+            .data_repository_path("s3://lake/raw")
+            .s3(
+                S3DataRepositoryConfiguration::builder()
+                    .auto_import_policy(AutoImportPolicy::builder().events(EventType::New).events(EventType::Changed).build())
+                    .build(),
+            )
+            .imported_file_chunk_size(1024)
+            .build();
+        let r = FsxDataRepo::from_sdk(&a);
+        assert_eq!(r.link(), "/ns1 → s3://lake/raw");
+        assert_eq!(row(&r.config_rows, "Auto Import"), Some("NEW, CHANGED"));
+        assert_eq!(row(&r.config_rows, "Auto Export"), Some("off"), "no policy reads as off, not blank");
+        assert_eq!(row(&r.config_rows, "Chunk Size"), Some("1024 MiB"));
+        assert_eq!(r.list_summary().as_deref(), Some("s3://lake/raw"));
+    }
+
+    #[test]
+    fn a_snapshot_keeps_its_volume_and_time() {
+        use aws_sdk_fsx::types::*;
+        let s = Snapshot::builder()
+            .snapshot_id("fsvolsnap-1")
+            .name("nightly")
+            .volume_id("fsvol-1")
+            .lifecycle(SnapshotLifecycle::Available)
+            .creation_time(aws_smithy_types::DateTime::from_secs(1_700_000_000))
+            .build();
+        let snap = FsxSnapshot::from_sdk(&s);
+        assert_eq!(snap.volume_id, "fsvol-1");
+        assert_eq!(snap.created_secs, 1_700_000_000);
+        assert_eq!(snap.state(), ResourceState::Available);
     }
 }
