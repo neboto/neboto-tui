@@ -136,6 +136,8 @@ pub struct FsxFileSystem {
     pub arn: String,
     pub fs_name: String,
     pub file_system_type: String,
+    /// Lustre's version (`2.15`); empty for the other types.
+    pub type_version: String,
     pub lifecycle: String,
     pub storage_capacity_gib: i32,
     pub storage_type: String,
@@ -146,49 +148,159 @@ pub struct FsxFileSystem {
     pub kms_key_id: String,
     pub creation_time: String,
     pub failure_details: String,
-    pub config: FsxConfig,
+    pub deployment_type: String,
+    /// Provisioned throughput in MB/s; 0 when the type sizes it per TiB
+    /// (Lustre persistent) or doesn't say.
+    pub throughput_mbps: i32,
+    /// How clients and admins reach it: DNS names and IPs, per type (ONTAP
+    /// management / intercluster, Windows' remote admin endpoint and
+    /// aliases, Lustre's mount target). Shown on the Overview and Network.
+    pub endpoint_rows: Vec<(String, String)>,
+    /// Network type, preferred subnet, route tables, endpoint IP ranges.
+    pub network_rows: Vec<(String, String)>,
+    /// The Configuration section, built at ingestion per type (the
+    /// GuardDuty `*_rows` precedent): the four configurations share almost
+    /// nothing, and every field is display-only.
+    pub config_rows: Vec<(String, String)>,
+    /// Updates AWS is applying or has applied (`AdministrativeActions`).
+    pub admin_actions: Vec<FsxAdminAction>,
     pub tags: HashMap<String, String>,
 }
 
+/// One `AdministrativeAction`: a throughput, storage or alias change and
+/// how far it has got.
 #[derive(Debug, Clone)]
-pub enum FsxConfig {
-    Windows(FsxWindowsConfig),
-    Lustre(FsxLustreConfig),
-    Ontap(FsxOntapConfig),
-    OpenZfs(FsxOpenZfsConfig),
-    Unknown,
+pub struct FsxAdminAction {
+    pub kind: String,
+    pub status: String,
+    pub progress: Option<i32>,
+    pub requested: String,
+    pub message: String,
 }
 
-#[derive(Debug, Clone)]
-pub struct FsxWindowsConfig {
-    pub deployment_type: String,
-    pub active_directory_id: String,
-    pub preferred_file_server_ip: String,
-    pub throughput_capacity_mbps: i32,
-    pub automatic_backup_retention_days: i32,
+impl FsxAdminAction {
+    fn from_sdk(a: &aws_sdk_fsx::types::AdministrativeAction) -> Self {
+        Self {
+            kind: a
+                .administrative_action_type()
+                .map(|t| t.as_str().to_string())
+                .unwrap_or_default(),
+            status: a.status().map(|s| s.as_str().to_string()).unwrap_or_default(),
+            progress: a.progress_percent(),
+            requested: a.request_time().map(fmt_time).unwrap_or_default(),
+            message: a
+                .failure_details()
+                .and_then(|f| f.message())
+                .or(a.message())
+                .unwrap_or_default()
+                .to_string(),
+        }
+    }
+
+    /// Still being applied: AWS lists finished ones too.
+    pub fn in_flight(&self) -> bool {
+        !matches!(self.status.as_str(), "COMPLETED" | "FAILED" | "CANCELLED")
+    }
+
+    /// The value column: `IN_PROGRESS 42%`, `✗ FAILED: reason`.
+    pub fn summary(&self) -> String {
+        let mut s = match self.status.as_str() {
+            "FAILED" => format!("✗ {}", self.status),
+            _ => self.status.clone(),
+        };
+        if let Some(p) = self.progress.filter(|_| self.in_flight()) {
+            s.push_str(&format!(" {}%", p));
+        }
+        if !self.requested.is_empty() {
+            s.push_str(&format!(" · requested {}", self.requested));
+        }
+        if !self.message.is_empty() {
+            s.push_str(&format!(": {}", self.message));
+        }
+        s
+    }
 }
 
-#[derive(Debug, Clone)]
-pub struct FsxLustreConfig {
-    pub deployment_type: String,
-    pub per_unit_storage_throughput: i32,
-    pub mount_name: String,
-    pub data_repo_count: usize,
+fn fmt_time(d: &aws_smithy_types::DateTime) -> String {
+    d.fmt(aws_smithy_types::date_time::Format::DateTime)
+        .unwrap_or_default()
 }
 
-#[derive(Debug, Clone)]
-pub struct FsxOntapConfig {
-    pub deployment_type: String,
-    pub endpoint_ip_address_range: String,
-    pub throughput_capacity_mbps: i32,
+/// `d:HH:MM` (1 = Monday) → `Sun 05:00 UTC`; anything else as given.
+fn fmt_weekly_window(s: &str) -> String {
+    const DAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+    match s.split_once(':') {
+        Some((d, hm)) => match d.parse::<usize>() {
+            Ok(n) if (1..=7).contains(&n) => format!("{} {} UTC", DAYS[n - 1], hm),
+            _ => s.to_string(),
+        },
+        None => s.to_string(),
+    }
 }
 
-#[derive(Debug, Clone)]
-pub struct FsxOpenZfsConfig {
-    pub deployment_type: String,
-    pub throughput_capacity_mbps: i32,
-    pub root_volume_id: String,
-    pub copy_tags_to_backups: bool,
+fn on_off(b: Option<bool>) -> String {
+    match b {
+        Some(true) => "on".to_string(),
+        Some(false) => "off".to_string(),
+        None => String::new(),
+    }
+}
+
+fn disk_iops(c: Option<&aws_sdk_fsx::types::DiskIopsConfiguration>) -> String {
+    let Some(c) = c else { return String::new() };
+    match (c.iops(), c.mode()) {
+        (Some(i), Some(m)) => format!("{} ({})", i, m.as_str()),
+        (Some(i), None) => i.to_string(),
+        (None, Some(m)) => m.as_str().to_string(),
+        (None, None) => String::new(),
+    }
+}
+
+/// Collects rows into titled groups, dropping empty values and groups
+/// that end up with nothing in them.
+#[derive(Default)]
+struct Rows(Vec<(String, String)>);
+
+impl Rows {
+    fn kv(&mut self, k: &str, v: impl Into<String>) {
+        let v = v.into();
+        if !v.is_empty() {
+            self.0.push((k.to_string(), v));
+        }
+    }
+    fn group(&mut self, title: &str, body: Rows) {
+        if body.0.is_empty() {
+            return;
+        }
+        if !self.0.is_empty() {
+            self.0.push((String::new(), String::new()));
+        }
+        self.0.push((title.to_string(), String::new()));
+        self.0.extend(body.0);
+    }
+}
+
+fn backup_group(retention: Option<i32>, start: Option<&str>, copy_tags: Option<bool>) -> Rows {
+    let mut r = Rows::default();
+    r.kv(
+        "Automatic Backups",
+        match retention {
+            Some(0) => "off".to_string(),
+            Some(d) => format!("kept {} days", d),
+            None => String::new(),
+        },
+    );
+    if retention != Some(0) {
+        r.kv("Daily Start", start.map(|s| format!("{} UTC", s)).unwrap_or_default());
+    }
+    r.kv("Copy Tags to Backups", on_off(copy_tags));
+    r
+}
+
+fn endpoint_rows(r: &mut Rows, label: &str, e: Option<&aws_sdk_fsx::types::FileSystemEndpoint>) {
+    let Some(e) = e else { return };
+    r.kv(&format!("{} DNS", label), e.dns_name().unwrap_or_default());
+    r.kv(&format!("{} IPs", label), e.ip_addresses().join(", "));
 }
 
 impl FsxFileSystem {
@@ -203,61 +315,230 @@ impl FsxFileSystem {
             .get("Name")
             .cloned()
             .unwrap_or_else(|| fs.file_system_id().unwrap_or_default().to_string());
+        let dns_name = fs.dns_name().unwrap_or_default().to_string();
 
-        let config = if let Some(w) = fs.windows_configuration() {
-            FsxConfig::Windows(FsxWindowsConfig {
-                deployment_type: w
-                    .deployment_type()
-                    .map(|d| d.as_str().to_string())
-                    .unwrap_or_default(),
-                active_directory_id: w
-                    .active_directory_id()
-                    .unwrap_or_default()
-                    .to_string(),
-                preferred_file_server_ip: w
-                    .preferred_file_server_ip()
-                    .unwrap_or_default()
-                    .to_string(),
-                throughput_capacity_mbps: w.throughput_capacity().unwrap_or(0),
-                automatic_backup_retention_days: w
-                    .automatic_backup_retention_days()
-                    .unwrap_or(0),
-            })
+        let mut endpoints = Rows::default();
+        let mut network = Rows::default();
+        let mut config = Rows::default();
+        let mut deployment_type = String::new();
+        let mut throughput_mbps = 0;
+
+        network.kv(
+            "Network Type",
+            fs.network_type().map(|n| n.as_str().to_string()).unwrap_or_default(),
+        );
+
+        if let Some(w) = fs.windows_configuration() {
+            deployment_type = w.deployment_type().map(|d| d.as_str().to_string()).unwrap_or_default();
+            throughput_mbps = w.throughput_capacity().unwrap_or(0);
+
+            endpoints.kv("DNS Name", dns_name.clone());
+            endpoints.kv("Preferred File Server IP", w.preferred_file_server_ip().unwrap_or_default());
+            endpoints.kv("Remote Admin Endpoint", w.remote_administration_endpoint().unwrap_or_default());
+            for a in w.aliases() {
+                let name = a.name().unwrap_or_default();
+                let value = match a.lifecycle().map(|l| l.as_str()) {
+                    Some("AVAILABLE") | None => name.to_string(),
+                    Some(l) => format!("{} ({})", name, l),
+                };
+                endpoints.kv("Alias", value);
+            }
+            network.kv("Preferred Subnet", w.preferred_subnet_id().unwrap_or_default());
+
+            let mut perf = Rows::default();
+            perf.kv("Deployment Type", deployment_type.clone());
+            perf.kv("Throughput", w.throughput_capacity().map(|t| format!("{} MB/s", t)).unwrap_or_default());
+            perf.kv("SSD IOPS", disk_iops(w.disk_iops_configuration()));
+            config.group("Windows File Server", perf);
+
+            let mut ad = Rows::default();
+            ad.kv("AWS Managed AD", w.active_directory_id().unwrap_or_default());
+            if let Some(s) = w.self_managed_active_directory_configuration() {
+                ad.kv("Domain", s.domain_name().unwrap_or_default());
+                ad.kv("DNS Servers", s.dns_ips().join(", "));
+                ad.kv("OU", s.organizational_unit_distinguished_name().unwrap_or_default());
+                ad.kv("Admins Group", s.file_system_administrators_group().unwrap_or_default());
+                ad.kv("Service Account", s.user_name().unwrap_or_default());
+                // A Secrets Manager reference: shown, never resolved.
+                ad.kv("Service Account Secret", s.domain_join_service_account_secret().unwrap_or_default());
+            }
+            config.group("Active Directory", ad);
+
+            let mut audit = Rows::default();
+            if let Some(a) = w.audit_log_configuration() {
+                audit.kv("File Access", a.file_access_audit_log_level().map(|l| l.as_str().to_string()).unwrap_or_default());
+                audit.kv("Share Access", a.file_share_access_audit_log_level().map(|l| l.as_str().to_string()).unwrap_or_default());
+                audit.kv("Destination", a.audit_log_destination().unwrap_or_default());
+            }
+            if let Some(f) = w.fsrm_configuration() {
+                audit.kv("FSRM", on_off(f.fsrm_service_enabled()));
+                audit.kv("FSRM Event Log", f.event_log_destination().unwrap_or_default());
+            }
+            config.group("Auditing", audit);
+
+            config.group(
+                "Backups",
+                backup_group(w.automatic_backup_retention_days(), w.daily_automatic_backup_start_time(), w.copy_tags_to_backups()),
+            );
+            let mut maint = Rows::default();
+            maint.kv("Weekly Window", w.weekly_maintenance_start_time().map(fmt_weekly_window).unwrap_or_default());
+            let ops: Vec<&str> = w.maintenance_operations_in_progress().iter().map(|o| o.as_str()).collect();
+            maint.kv("In Progress", ops.join(", "));
+            config.group("Maintenance", maint);
         } else if let Some(l) = fs.lustre_configuration() {
-            FsxConfig::Lustre(FsxLustreConfig {
-                deployment_type: l
-                    .deployment_type()
-                    .map(|d| d.as_str().to_string())
-                    .unwrap_or_default(),
-                per_unit_storage_throughput: l.per_unit_storage_throughput().unwrap_or(0),
-                mount_name: l.mount_name().unwrap_or_default().to_string(),
-                data_repo_count: l.data_repository_configuration().map(|_| 1).unwrap_or(0),
-            })
+            deployment_type = l.deployment_type().map(|d| d.as_str().to_string()).unwrap_or_default();
+            throughput_mbps = l.throughput_capacity().unwrap_or(0);
+            let mount = l.mount_name().unwrap_or_default();
+
+            endpoints.kv("DNS Name", dns_name.clone());
+            endpoints.kv("Mount Name", mount);
+            if !dns_name.is_empty() && !mount.is_empty() {
+                endpoints.kv("Mount Target", format!("{}@tcp:/{}", dns_name, mount));
+            }
+
+            let mut perf = Rows::default();
+            perf.kv("Deployment Type", deployment_type.clone());
+            perf.kv(
+                "Throughput",
+                match (l.per_unit_storage_throughput(), l.throughput_capacity()) {
+                    (Some(p), _) if p > 0 => format!("{} MB/s/TiB", p),
+                    (_, Some(t)) if t > 0 => format!("{} MB/s", t),
+                    _ => String::new(),
+                },
+            );
+            if let Some(m) = l.metadata_configuration() {
+                perf.kv(
+                    "Metadata IOPS",
+                    match (m.iops(), m.mode()) {
+                        (Some(i), Some(mode)) => format!("{} ({})", i, mode.as_str()),
+                        (None, Some(mode)) => mode.as_str().to_string(),
+                        (Some(i), None) => i.to_string(),
+                        _ => String::new(),
+                    },
+                );
+            }
+            perf.kv("Compression", l.data_compression_type().map(|c| c.as_str().to_string()).unwrap_or_default());
+            perf.kv("Drive Cache", l.drive_cache_type().map(|c| c.as_str().to_string()).unwrap_or_default());
+            if let Some(c) = l.data_read_cache_configuration() {
+                perf.kv(
+                    "Read Cache",
+                    match (c.sizing_mode(), c.size_gib()) {
+                        (Some(m), Some(g)) => format!("{} GiB ({})", g, m.as_str()),
+                        (Some(m), None) => m.as_str().to_string(),
+                        (None, Some(g)) => format!("{} GiB", g),
+                        _ => String::new(),
+                    },
+                );
+            }
+            perf.kv("EFA", on_off(l.efa_enabled()));
+            config.group("Lustre", perf);
+
+            let mut access = Rows::default();
+            if let Some(r) = l.root_squash_configuration() {
+                access.kv("Root Squash", r.root_squash().unwrap_or_default());
+                access.kv("No-Squash NIDs", r.no_squash_nids().join(", "));
+            }
+            if let Some(lg) = l.log_configuration() {
+                access.kv("Logging", lg.level().map(|v| v.as_str().to_string()).unwrap_or_default());
+                access.kv("Log Destination", lg.destination().unwrap_or_default());
+            }
+            config.group("Access & Logging", access);
+
+            // The pre-2.12 S3 link on the file system itself. Newer file
+            // systems use data repository associations, a separate API.
+            if let Some(d) = l.data_repository_configuration() {
+                let mut repo = Rows::default();
+                repo.kv("Import Path", d.import_path().unwrap_or_default());
+                repo.kv("Export Path", d.export_path().unwrap_or_default());
+                repo.kv("Auto Import", d.auto_import_policy().map(|p| p.as_str().to_string()).unwrap_or_default());
+                repo.kv("Chunk Size", d.imported_file_chunk_size().map(|c| format!("{} MiB", c)).unwrap_or_default());
+                repo.kv("Lifecycle", d.lifecycle().map(|v| v.as_str().to_string()).unwrap_or_default());
+                repo.kv(
+                    "Failure",
+                    d.failure_details().and_then(|f| f.message()).map(|m| format!("✗ {}", m)).unwrap_or_default(),
+                );
+                config.group("Data Repository (S3)", repo);
+            }
+
+            config.group(
+                "Backups",
+                backup_group(l.automatic_backup_retention_days(), l.daily_automatic_backup_start_time(), l.copy_tags_to_backups()),
+            );
+            let mut maint = Rows::default();
+            maint.kv("Weekly Window", l.weekly_maintenance_start_time().map(fmt_weekly_window).unwrap_or_default());
+            config.group("Maintenance", maint);
         } else if let Some(o) = fs.ontap_configuration() {
-            FsxConfig::Ontap(FsxOntapConfig {
-                deployment_type: o
-                    .deployment_type()
-                    .map(|d| d.as_str().to_string())
-                    .unwrap_or_default(),
-                endpoint_ip_address_range: o
-                    .endpoint_ip_address_range()
-                    .unwrap_or_default()
-                    .to_string(),
-                throughput_capacity_mbps: o.throughput_capacity().unwrap_or(0),
-            })
+            deployment_type = o.deployment_type().map(|d| d.as_str().to_string()).unwrap_or_default();
+            throughput_mbps = o.throughput_capacity().unwrap_or(0);
+
+            let eps = o.endpoints();
+            endpoint_rows(&mut endpoints, "Management", eps.and_then(|e| e.management()));
+            endpoint_rows(&mut endpoints, "Intercluster", eps.and_then(|e| e.intercluster()));
+
+            network.kv("Preferred Subnet", o.preferred_subnet_id().unwrap_or_default());
+            network.kv("Endpoint IP Range", o.endpoint_ip_address_range().unwrap_or_default());
+            network.kv("Route Tables", o.route_table_ids().join(", "));
+
+            // `fsx_admin_password` is never read: AWS doesn't return it,
+            // and it would be a secret if it did.
+            let mut perf = Rows::default();
+            perf.kv("Deployment Type", deployment_type.clone());
+            perf.kv("Throughput", o.throughput_capacity().map(|t| format!("{} MB/s", t)).unwrap_or_default());
+            perf.kv("HA Pairs", o.ha_pairs().map(|h| h.to_string()).unwrap_or_default());
+            perf.kv(
+                "Throughput per HA Pair",
+                o.throughput_capacity_per_ha_pair().map(|t| format!("{} MB/s", t)).unwrap_or_default(),
+            );
+            perf.kv("SSD IOPS", disk_iops(o.disk_iops_configuration()));
+            config.group("ONTAP", perf);
+
+            config.group(
+                "Backups",
+                backup_group(o.automatic_backup_retention_days(), o.daily_automatic_backup_start_time(), None),
+            );
+            let mut maint = Rows::default();
+            maint.kv("Weekly Window", o.weekly_maintenance_start_time().map(fmt_weekly_window).unwrap_or_default());
+            config.group("Maintenance", maint);
         } else if let Some(z) = fs.open_zfs_configuration() {
-            FsxConfig::OpenZfs(FsxOpenZfsConfig {
-                deployment_type: z
-                    .deployment_type()
-                    .map(|d| d.as_str().to_string())
-                    .unwrap_or_default(),
-                throughput_capacity_mbps: z.throughput_capacity().unwrap_or(0),
-                root_volume_id: z.root_volume_id().unwrap_or_default().to_string(),
-                copy_tags_to_backups: z.copy_tags_to_backups().unwrap_or(false),
-            })
+            deployment_type = z.deployment_type().map(|d| d.as_str().to_string()).unwrap_or_default();
+            throughput_mbps = z.throughput_capacity().unwrap_or(0);
+
+            endpoints.kv("DNS Name", dns_name.clone());
+            endpoints.kv("Endpoint IP", z.endpoint_ip_address().unwrap_or_default());
+
+            network.kv("Preferred Subnet", z.preferred_subnet_id().unwrap_or_default());
+            network.kv("Endpoint IP Range", z.endpoint_ip_address_range().unwrap_or_default());
+            network.kv("Route Tables", z.route_table_ids().join(", "));
+
+            let mut perf = Rows::default();
+            perf.kv("Deployment Type", deployment_type.clone());
+            perf.kv("Throughput", z.throughput_capacity().map(|t| format!("{} MB/s", t)).unwrap_or_default());
+            perf.kv("SSD IOPS", disk_iops(z.disk_iops_configuration()));
+            if let Some(c) = z.read_cache_configuration() {
+                perf.kv(
+                    "Read Cache",
+                    match (c.sizing_mode(), c.size_gib()) {
+                        (Some(m), Some(g)) => format!("{} GiB ({})", g, m.as_str()),
+                        (Some(m), None) => m.as_str().to_string(),
+                        (None, Some(g)) => format!("{} GiB", g),
+                        _ => String::new(),
+                    },
+                );
+            }
+            perf.kv("Root Volume", z.root_volume_id().unwrap_or_default());
+            perf.kv("Copy Tags to Volumes", on_off(z.copy_tags_to_volumes()));
+            config.group("OpenZFS", perf);
+
+            config.group(
+                "Backups",
+                backup_group(z.automatic_backup_retention_days(), z.daily_automatic_backup_start_time(), z.copy_tags_to_backups()),
+            );
+            let mut maint = Rows::default();
+            maint.kv("Weekly Window", z.weekly_maintenance_start_time().map(fmt_weekly_window).unwrap_or_default());
+            config.group("Maintenance", maint);
         } else {
-            FsxConfig::Unknown
-        };
+            endpoints.kv("DNS Name", dns_name.clone());
+        }
 
         Self {
             file_system_id: fs.file_system_id().unwrap_or_default().to_string(),
@@ -267,6 +548,7 @@ impl FsxFileSystem {
                 .file_system_type()
                 .map(|t| t.as_str().to_string())
                 .unwrap_or_default(),
+            type_version: fs.file_system_type_version().unwrap_or_default().to_string(),
             lifecycle: fs
                 .lifecycle()
                 .map(|l| l.as_str().to_string())
@@ -276,7 +558,7 @@ impl FsxFileSystem {
                 .storage_type()
                 .map(|s| s.as_str().to_string())
                 .unwrap_or_default(),
-            dns_name: fs.dns_name().unwrap_or_default().to_string(),
+            dns_name,
             vpc_id: fs.vpc_id().unwrap_or_default().to_string(),
             subnet_ids: fs.subnet_ids().iter().map(|s| s.to_string()).collect(),
             network_interface_ids: fs
@@ -285,29 +567,19 @@ impl FsxFileSystem {
                 .map(|s| s.to_string())
                 .collect(),
             kms_key_id: fs.kms_key_id().unwrap_or_default().to_string(),
-            creation_time: fs
-                .creation_time()
-                .map(|d| {
-                    d.fmt(aws_smithy_types::date_time::Format::DateTime)
-                        .unwrap_or_default()
-                })
-                .unwrap_or_default(),
+            creation_time: fs.creation_time().map(fmt_time).unwrap_or_default(),
             failure_details: fs
                 .failure_details()
                 .and_then(|f| f.message())
                 .unwrap_or_default()
                 .to_string(),
-            config,
+            deployment_type,
+            throughput_mbps,
+            endpoint_rows: endpoints.0,
+            network_rows: network.0,
+            config_rows: config.0,
+            admin_actions: fs.administrative_actions().iter().map(FsxAdminAction::from_sdk).collect(),
             tags,
-        }
-    }
-
-    pub fn throughput_mbps(&self) -> i32 {
-        match &self.config {
-            FsxConfig::Windows(w) => w.throughput_capacity_mbps,
-            FsxConfig::Ontap(o) => o.throughput_capacity_mbps,
-            FsxConfig::OpenZfs(z) => z.throughput_capacity_mbps,
-            _ => 0,
         }
     }
 }
@@ -363,11 +635,18 @@ impl Resource for FsxFileSystem {
         &self.tags
     }
     fn search_text(&self) -> String {
-        format!(
+        // Endpoint DNS names and IPs too, so a management or file-server IP
+        // from a ticket finds its file system.
+        let mut s = format!(
             "{} {} {} {} {} {}",
             self.file_system_id, self.fs_name, self.file_system_type,
             self.dns_name, self.vpc_id, self.storage_type
-        )
+        );
+        for (_, v) in &self.endpoint_rows {
+            s.push(' ');
+            s.push_str(v);
+        }
+        s
     }
     fn details(&self) -> Vec<(String, String)> {
         vec![
@@ -375,6 +654,7 @@ impl Resource for FsxFileSystem {
             ("Name".to_string(), self.fs_name.clone()),
             ("Type".to_string(), self.file_system_type.clone()),
             ("Lifecycle".to_string(), self.lifecycle.clone()),
+            ("Deployment Type".to_string(), self.deployment_type.clone()),
             ("Storage Capacity".to_string(), format!("{} GiB", self.storage_capacity_gib)),
             ("Storage Type".to_string(), self.storage_type.clone()),
             ("DNS Name".to_string(), self.dns_name.clone()),
@@ -413,12 +693,171 @@ pub struct FsxVolume {
     pub path: String,
     /// ONTAP storage virtual machine id (empty for OpenZFS).
     pub svm_id: String,
-    /// Extra type-specific notes (tiering, storage efficiency, compression …).
+    /// Extra type-specific notes (tiering, storage efficiency, compression …),
+    /// one line each in the file system's Volumes section.
     pub notes: Vec<String>,
+    /// The volume pane's full configuration, built at ingestion: ONTAP's
+    /// style, tiering, SnapLock and aggregates, OpenZFS's NFS exports and
+    /// quotas, and any update in flight.
+    pub config_rows: Vec<(String, String)>,
     /// Live storage usage from CloudWatch (latest datapoint), if available.
     pub used_bytes: Option<i64>,
     pub utilization_pct: Option<f64>,
     pub tags: HashMap<String, String>,
+}
+
+/// Rows past this in one volume group get a `· N more` line.
+const VOLUME_GROUP_CAP: usize = 8;
+
+fn capped(r: &mut Rows, items: Vec<(String, String)>) {
+    let n = items.len();
+    for (k, v) in items.into_iter().take(VOLUME_GROUP_CAP) {
+        r.0.push((k, v));
+    }
+    if n > VOLUME_GROUP_CAP {
+        r.0.push((String::new(), format!("· {} more", n - VOLUME_GROUP_CAP)));
+    }
+}
+
+/// `30 DAYS`, `infinite`; empty when unset.
+fn fmt_period(kind: Option<&str>, value: Option<i32>) -> String {
+    match (kind, value) {
+        (Some("INFINITE"), _) => "infinite".to_string(),
+        (Some("UNSPECIFIED"), _) => "unspecified".to_string(),
+        (Some("NONE"), _) => "none".to_string(),
+        (Some(k), Some(v)) => format!("{} {}", v, k),
+        (Some(k), None) => k.to_string(),
+        (None, Some(v)) => v.to_string(),
+        (None, None) => String::new(),
+    }
+}
+
+fn volume_config_rows(v: &aws_sdk_fsx::types::Volume) -> Vec<(String, String)> {
+    let mut out = Rows::default();
+
+    let mut id = Rows::default();
+    id.kv("ARN", v.resource_arn().unwrap_or_default());
+    id.kv("Created", v.creation_time().map(fmt_time).unwrap_or_default());
+    id.kv(
+        "Last Transition",
+        v.lifecycle_transition_reason()
+            .and_then(|r| r.message())
+            .map(|m| format!("⚠ {}", m))
+            .unwrap_or_default(),
+    );
+    out.0.extend(id.0);
+
+    if let Some(o) = v.ontap_configuration() {
+        let mut g = Rows::default();
+        g.kv("Volume Style", o.volume_style().map(|s| s.as_str().to_string()).unwrap_or_default());
+        g.kv("ONTAP Type", o.ontap_volume_type().map(|s| s.as_str().to_string()).unwrap_or_default());
+        g.kv("Security Style", o.security_style().map(|s| s.as_str().to_string()).unwrap_or_default());
+        g.kv("Storage Efficiency", on_off(o.storage_efficiency_enabled()));
+        if let Some(t) = o.tiering_policy() {
+            let name = t.name().map(|n| n.as_str().to_string()).unwrap_or_default();
+            g.kv(
+                "Tiering Policy",
+                match t.cooling_period() {
+                    Some(d) if !name.is_empty() => format!("{}, cools after {} days", name, d),
+                    _ => name,
+                },
+            );
+        }
+        g.kv("Snapshot Policy", o.snapshot_policy().unwrap_or_default());
+        g.kv("Copy Tags to Backups", on_off(o.copy_tags_to_backups()));
+        if o.storage_virtual_machine_root() == Some(true) {
+            g.kv("SVM Root", "yes");
+        }
+        g.kv("FlexCache", o.flex_cache_endpoint_type().map(|s| s.as_str()).filter(|s| *s != "NONE").unwrap_or_default());
+        g.kv("UUID", o.uuid().unwrap_or_default());
+        out.group("ONTAP", g);
+
+        if let Some(a) = o.aggregate_configuration() {
+            let mut g = Rows::default();
+            g.kv("Aggregates", a.aggregates().join(", "));
+            g.kv("Constituents", a.total_constituents().map(|c| c.to_string()).unwrap_or_default());
+            out.group("Aggregates", g);
+        }
+
+        if let Some(s) = o.snaplock_configuration() {
+            let period = |p: Option<&aws_sdk_fsx::types::RetentionPeriod>| {
+                p.map(|p| fmt_period(p.r#type().map(|t| t.as_str()), p.value())).unwrap_or_default()
+            };
+            let mut g = Rows::default();
+            g.kv("Type", s.snaplock_type().map(|t| t.as_str().to_string()).unwrap_or_default());
+            if let Some(r) = s.retention_period() {
+                g.kv("Default Retention", period(r.default_retention()));
+                g.kv("Minimum Retention", period(r.minimum_retention()));
+                g.kv("Maximum Retention", period(r.maximum_retention()));
+            }
+            g.kv(
+                "Autocommit",
+                s.autocommit_period()
+                    .map(|p| fmt_period(p.r#type().map(|t| t.as_str()), p.value()))
+                    .unwrap_or_default(),
+            );
+            g.kv("Privileged Delete", s.privileged_delete().map(|p| p.as_str().to_string()).unwrap_or_default());
+            g.kv("Audit Log Volume", on_off(s.audit_log_volume()));
+            g.kv("Append Mode", on_off(s.volume_append_mode_enabled()));
+            out.group("SnapLock", g);
+        }
+    } else if let Some(z) = v.open_zfs_configuration() {
+        let gib = |g: Option<i32>| g.filter(|g| *g > 0).map(|g| format!("{} GiB", g)).unwrap_or_default();
+        let mut g = Rows::default();
+        g.kv("Parent Volume", z.parent_volume_id().unwrap_or_default());
+        g.kv("Quota", gib(z.storage_capacity_quota_gib()));
+        g.kv("Reservation", gib(z.storage_capacity_reservation_gib()));
+        g.kv("Record Size", z.record_size_kib().map(|k| format!("{} KiB", k)).unwrap_or_default());
+        g.kv("Compression", z.data_compression_type().map(|c| c.as_str().to_string()).unwrap_or_default());
+        g.kv("Read Only", on_off(z.read_only()));
+        g.kv("Copy Tags to Snapshots", on_off(z.copy_tags_to_snapshots()));
+        if let Some(o) = z.origin_snapshot() {
+            g.kv("Origin Snapshot", o.snapshot_arn().unwrap_or_default());
+            g.kv("Copy Strategy", o.copy_strategy().map(|c| c.as_str().to_string()).unwrap_or_default());
+        }
+        out.group("OpenZFS", g);
+
+        // Who can mount it: each client spec with its export options.
+        let exports: Vec<(String, String)> = z
+            .nfs_exports()
+            .iter()
+            .flat_map(|e| e.client_configurations())
+            .map(|c| (c.clients().unwrap_or("—").to_string(), c.options().join(",")))
+            .collect();
+        let mut g = Rows::default();
+        capped(&mut g, exports);
+        out.group("NFS Exports", g);
+
+        let quotas: Vec<(String, String)> = z
+            .user_and_group_quotas()
+            .iter()
+            .map(|q| {
+                (
+                    format!(
+                        "{} {}",
+                        q.r#type().map(|t| t.as_str()).unwrap_or("?"),
+                        q.id().map(|i| i.to_string()).unwrap_or_default()
+                    ),
+                    q.storage_capacity_quota_gib().map(|g| format!("{} GiB", g)).unwrap_or_else(|| "—".to_string()),
+                )
+            })
+            .collect();
+        let mut g = Rows::default();
+        capped(&mut g, quotas);
+        out.group("User & Group Quotas", g);
+    }
+
+    let actions: Vec<(String, String)> = v
+        .administrative_actions()
+        .iter()
+        .map(FsxAdminAction::from_sdk)
+        .map(|a| (a.kind.clone(), a.summary()))
+        .collect();
+    let mut g = Rows::default();
+    capped(&mut g, actions);
+    out.group("Updates", g);
+
+    out.0
 }
 
 impl FsxVolume {
@@ -441,6 +880,7 @@ impl FsxVolume {
         let mut path = String::new();
         let mut svm_id = String::new();
         let mut notes: Vec<String> = Vec::new();
+        let config_rows = volume_config_rows(v);
 
         if let Some(o) = v.ontap_configuration() {
             size_bytes = o
@@ -495,6 +935,7 @@ impl FsxVolume {
             path,
             svm_id,
             notes,
+            config_rows,
             used_bytes: None,
             utilization_pct: None,
             tags,
@@ -1525,5 +1966,181 @@ mod metrics_tests {
         let quiet = b.volumes_table(&HashMap::new(), &HashMap::new());
         let (header, _) = quiet.text(80, 10);
         assert!(header.contains("Read") && header.contains("Write"), "a quiet table still says what it counts: {header}");
+    }
+
+    // ── Ingestion: what the pane shows from DescribeFileSystems / Volumes ──
+
+    fn row<'a>(rows: &'a [(String, String)], key: &str) -> Option<&'a str> {
+        rows.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str())
+    }
+
+    #[test]
+    fn ontap_shows_its_management_and_intercluster_endpoints() {
+        use aws_sdk_fsx::types::*;
+        let ep = |dns: &str, ips: &[&str]| {
+            let mut b = FileSystemEndpoint::builder().dns_name(dns);
+            for ip in ips {
+                b = b.ip_addresses(*ip);
+            }
+            b.build()
+        };
+        let fs = FileSystem::builder()
+            .file_system_id("fs-1")
+            .file_system_type(FileSystemType::Ontap)
+            .ontap_configuration(
+                OntapFileSystemConfiguration::builder()
+                    .deployment_type(OntapDeploymentType::MultiAz1)
+                    .throughput_capacity(512)
+                    .ha_pairs(1)
+                    .endpoints(
+                        FileSystemEndpoints::builder()
+                            .management(ep("management.fs-1.fsx.aws", &["10.0.1.5"]))
+                            .intercluster(ep("intercluster.fs-1.fsx.aws", &["10.0.1.6", "10.0.2.6"]))
+                            .build(),
+                    )
+                    .route_table_ids("rtb-1")
+                    .weekly_maintenance_start_time("7:05:00")
+                    .automatic_backup_retention_days(0)
+                    .build(),
+            )
+            .administrative_actions(
+                AdministrativeAction::builder()
+                    .administrative_action_type(AdministrativeActionType::ThroughputOptimization)
+                    .status(Status::InProgress)
+                    .progress_percent(40)
+                    .build(),
+            )
+            .build();
+        let f = FsxFileSystem::from_sdk(&fs);
+        assert_eq!(row(&f.endpoint_rows, "Management IPs"), Some("10.0.1.5"));
+        assert_eq!(row(&f.endpoint_rows, "Intercluster IPs"), Some("10.0.1.6, 10.0.2.6"));
+        assert_eq!(f.throughput_mbps, 512);
+        assert_eq!(row(&f.network_rows, "Route Tables"), Some("rtb-1"));
+        assert_eq!(row(&f.config_rows, "Weekly Window"), Some("Sun 05:00 UTC"));
+        assert_eq!(row(&f.config_rows, "Automatic Backups"), Some("off"));
+        assert_eq!(row(&f.config_rows, "Daily Start"), None, "no start time when backups are off");
+        assert!(f.search_text().contains("10.0.1.5"), "a management IP finds its file system");
+        assert!(f.admin_actions[0].in_flight());
+        assert!(f.admin_actions[0].summary().starts_with("IN_PROGRESS 40%"));
+    }
+
+    #[test]
+    fn windows_shows_self_managed_ad_and_never_drops_the_secret_reference() {
+        use aws_sdk_fsx::types::*;
+        let fs = FileSystem::builder()
+            .file_system_id("fs-2")
+            .file_system_type(FileSystemType::Windows)
+            .dns_name("amznfsx.corp.example.com")
+            .windows_configuration(
+                WindowsFileSystemConfiguration::builder()
+                    .preferred_file_server_ip("10.0.1.9")
+                    .remote_administration_endpoint("amznfsxadmin.corp.example.com")
+                    .aliases(Alias::builder().name("files.corp.example.com").lifecycle(AliasLifecycle::Available).build())
+                    .self_managed_active_directory_configuration(
+                        SelfManagedActiveDirectoryAttributes::builder()
+                            .domain_name("corp.example.com")
+                            .dns_ips("10.0.0.10")
+                            .dns_ips("10.0.0.11")
+                            .user_name("svc-fsx")
+                            .domain_join_service_account_secret("arn:aws:secretsmanager:us-east-1:123456789012:secret:fsx-join")
+                            .build(),
+                    )
+                    .automatic_backup_retention_days(7)
+                    .daily_automatic_backup_start_time("03:00")
+                    .build(),
+            )
+            .build();
+        let f = FsxFileSystem::from_sdk(&fs);
+        assert_eq!(row(&f.endpoint_rows, "Remote Admin Endpoint"), Some("amznfsxadmin.corp.example.com"));
+        assert_eq!(row(&f.endpoint_rows, "Alias"), Some("files.corp.example.com"));
+        assert_eq!(row(&f.config_rows, "DNS Servers"), Some("10.0.0.10, 10.0.0.11"));
+        assert_eq!(row(&f.config_rows, "Service Account"), Some("svc-fsx"));
+        assert!(row(&f.config_rows, "Service Account Secret").unwrap().starts_with("arn:aws:secretsmanager:"));
+        assert_eq!(row(&f.config_rows, "Automatic Backups"), Some("kept 7 days"));
+        assert_eq!(row(&f.config_rows, "Daily Start"), Some("03:00 UTC"));
+    }
+
+    #[test]
+    fn lustre_gives_its_mount_target() {
+        use aws_sdk_fsx::types::*;
+        let fs = FileSystem::builder()
+            .file_system_id("fs-3")
+            .file_system_type(FileSystemType::Lustre)
+            .file_system_type_version("2.15")
+            .dns_name("fs-3.fsx.us-east-1.amazonaws.com")
+            .lustre_configuration(
+                LustreFileSystemConfiguration::builder()
+                    .mount_name("abcdefgh")
+                    .per_unit_storage_throughput(250)
+                    .build(),
+            )
+            .build();
+        let f = FsxFileSystem::from_sdk(&fs);
+        assert_eq!(row(&f.endpoint_rows, "Mount Target"), Some("fs-3.fsx.us-east-1.amazonaws.com@tcp:/abcdefgh"));
+        assert_eq!(row(&f.config_rows, "Throughput"), Some("250 MB/s/TiB"));
+        assert_eq!(f.type_version, "2.15");
+        assert!(!f.config_rows.iter().any(|(k, _)| k == "Data Repository (S3)"), "no legacy S3 link, no group");
+    }
+
+    #[test]
+    fn an_openzfs_volume_lists_who_can_mount_it() {
+        use aws_sdk_fsx::types::*;
+        let v = Volume::builder()
+            .volume_id("fsvol-1")
+            .volume_type(VolumeType::Openzfs)
+            .open_zfs_configuration(
+                OpenZfsVolumeConfiguration::builder()
+                    .volume_path("/fsx/data")
+                    .record_size_kib(128)
+                    .nfs_exports(
+                        OpenZfsNfsExport::builder()
+                            .client_configurations(
+                                OpenZfsClientConfiguration::builder()
+                                    .clients("10.0.0.0/16")
+                                    .options("rw")
+                                    .options("crossmnt")
+                                    .build(),
+                            )
+                            .build(),
+                    )
+                    .build(),
+            )
+            .build();
+        let vol = FsxVolume::from_sdk(&v);
+        assert_eq!(row(&vol.config_rows, "10.0.0.0/16"), Some("rw,crossmnt"));
+        assert_eq!(row(&vol.config_rows, "Record Size"), Some("128 KiB"));
+        assert!(!vol.config_rows.iter().any(|(k, _)| k == "User & Group Quotas"), "no quotas, no group");
+    }
+
+    #[test]
+    fn an_ontap_volume_shows_tiering_and_snaplock() {
+        use aws_sdk_fsx::types::*;
+        let v = Volume::builder()
+            .volume_id("fsvol-2")
+            .volume_type(VolumeType::Ontap)
+            .ontap_configuration(
+                OntapVolumeConfiguration::builder()
+                    .volume_style(VolumeStyle::Flexgroup)
+                    .tiering_policy(TieringPolicy::builder().name(TieringPolicyName::Auto).cooling_period(31).build())
+                    .snaplock_configuration(
+                        SnaplockConfiguration::builder()
+                            .snaplock_type(SnaplockType::Compliance)
+                            .retention_period(
+                                SnaplockRetentionPeriod::builder()
+                                    .default_retention(RetentionPeriod::builder().r#type(RetentionPeriodType::Days).value(30).build())
+                                    .minimum_retention(RetentionPeriod::builder().r#type(RetentionPeriodType::Days).value(1).build())
+                                    .maximum_retention(RetentionPeriod::builder().r#type(RetentionPeriodType::Infinite).build())
+                                    .build(),
+                            )
+                            .build(),
+                    )
+                    .build(),
+            )
+            .build();
+        let vol = FsxVolume::from_sdk(&v);
+        assert_eq!(row(&vol.config_rows, "Volume Style"), Some("FLEXGROUP"));
+        assert_eq!(row(&vol.config_rows, "Tiering Policy"), Some("AUTO, cools after 31 days"));
+        assert_eq!(row(&vol.config_rows, "Default Retention"), Some("30 DAYS"));
+        assert_eq!(row(&vol.config_rows, "Maximum Retention"), Some("infinite"));
     }
 }
