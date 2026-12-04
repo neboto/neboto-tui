@@ -881,6 +881,10 @@
       "Overview",
       "Members"
     ],
+    "FSx Data Repository": [
+      "Overview",
+      "Tags"
+    ],
     "FSx File System": [
       "Overview",
       "Volumes",
@@ -894,9 +898,14 @@
       "Volumes",
       "Tags"
     ],
+    "FSx Snapshot": [
+      "Overview",
+      "Tags"
+    ],
     "FSx Volume": [
       "Overview",
       "Live",
+      "Snapshots",
       "Tags"
     ],
     "Firehose Delivery Stream": [
