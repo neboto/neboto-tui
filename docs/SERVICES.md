@@ -694,9 +694,9 @@ the service you're touching.
   `bedrock-agent`); load is error-tolerant per resource type. Foundation
   Models / Inference Profiles, plus **Prompts / Flows / Custom Models / Imported
   Models** (sub-tabs 6–9, plain streaming lists off `List*` summaries), are flat
-  `details()`. Of tabs 6–9, only Custom Models earns a split pane
-  (`GetCustomModel` adds hyperparameters and training/validation metrics,
-  #99). Prompts, Flows and Imported Models stay flat deliberately. Foundation Models + Inference Profiles support `m` metrics
+  `details()`, deliberately: a Custom Models split pane (`GetCustomModel`'s
+  hyperparameters and training metrics) was closed not-planned in #99,
+  since custom models are rare and the summary covers them. Foundation Models + Inference Profiles support `m` metrics
   (`AWS/Bedrock`, dim `ModelId` = the model/profile id;
   the `BEDROCK_MODEL` spec table in `src/aws/metrics.rs`). The three list APIs that return only thin
   summaries — **Guardrails**, **Knowledge Bases**, **Agents** — deepen via lazy
@@ -854,7 +854,11 @@ the service you're touching.
   (AWS-API depth) only** — live Kubernetes workloads (pods/nodes via the cluster
   API server) are deliberately out of scope. Add-on "update-available" costs one
   `DescribeAddonVersions` per add-on; Insights (`UPGRADE_READINESS`) is the
-  headline. `t` tails `/aws/eks/<name>/cluster`.
+  headline. `t` tails `/aws/eks/<name>/cluster`. Pod Identity:
+  `ListPodIdentityAssociations` has **no role** — its `owner_arn` is the
+  add-on that owns the association, and it was once shown as the Role. The
+  role (and a cross-account `target_role_arn`) needs one
+  `DescribePodIdentityAssociation` per association (`buffered(8)`).
 - **DynamoDB item browser** (`o`, `i` until v0.15; `ddb_item_browser.rs`; the language is
   `dynamodb/query.rs`) — one query line, compiled per keystroke into a Query
   or a Scan; the plan line under it shows which and why. Things the API
