@@ -66,6 +66,8 @@ pub fn ddb_table_section_lines(
     table: &DdbTable,
     section: DdbTableDetailSection,
     ttl: Option<&crate::lazy::Lazy<(bool, Option<String>)>>,
+    pitr: Option<&crate::lazy::Lazy<crate::aws::services::dynamodb::DdbPitr>>,
+    backups: Option<&crate::lazy::Lazy<Vec<crate::aws::services::dynamodb::DdbBackup>>>,
     tags: Option<&crate::lazy::Lazy<std::collections::HashMap<String, String>>>,
 ) -> Vec<(String, String)> {
     match section {
@@ -109,6 +111,20 @@ pub fn ddb_table_section_lines(
                 }
             };
             rows.push(("TTL".to_string(), ttl_text));
+            let pitr_text = match pitr {
+                None | Some(crate::lazy::Lazy::Loading) => "…".to_string(),
+                Some(crate::lazy::Lazy::Error(e)) => format!("⚠ {}", e),
+                Some(crate::lazy::Lazy::Loaded(p)) => pitr_summary(p),
+            };
+            rows.push(("PITR".to_string(), pitr_text));
+            if !table.replicas.is_empty() {
+                rows.push((String::new(), String::new()));
+                rows.push((format!("Global table replicas ({})", table.replicas.len()), String::new()));
+                for r in &table.replicas {
+                    rows.push((format!("  {}", r.region), replica_summary(r)));
+                }
+                rows.push((String::new(), String::new()));
+            }
             if let Some(c) = &table.created {
                 rows.push(("Created".to_string(), c.clone()));
             }
@@ -187,6 +203,82 @@ pub fn ddb_table_section_lines(
             }
             rows
         }
+        DdbTableDetailSection::Backups => {
+            let mut rows = Vec::new();
+            rows.push(("Point-in-time recovery".to_string(), String::new()));
+            match pitr {
+                None | Some(crate::lazy::Lazy::Loading) => {
+                    rows.push(("Status".to_string(), "Loading…".to_string()))
+                }
+                Some(crate::lazy::Lazy::Error(e)) => rows.extend(error_rows(e)),
+                Some(crate::lazy::Lazy::Loaded(p)) => {
+                    rows.push((
+                        "Status".to_string(),
+                        if p.status.is_empty() { "—".to_string() } else { p.status.clone() },
+                    ));
+                    if p.enabled {
+                        if let Some(d) = p.retention_days {
+                            rows.push(("Retention".to_string(), format!("{} days", d)));
+                        }
+                        rows.push((
+                            "Earliest restorable".to_string(),
+                            p.earliest.clone().unwrap_or_else(|| "—".to_string()),
+                        ));
+                        rows.push((
+                            "Latest restorable".to_string(),
+                            p.latest.clone().unwrap_or_else(|| "—".to_string()),
+                        ));
+                    }
+                }
+            }
+            rows.push((String::new(), String::new()));
+            match backups {
+                None | Some(crate::lazy::Lazy::Loading) => {
+                    rows.push(("Backups".to_string(), String::new()));
+                    rows.push(("".to_string(), "Loading…".to_string()));
+                }
+                Some(crate::lazy::Lazy::Error(e)) => {
+                    rows.push(("Backups".to_string(), String::new()));
+                    rows.extend(error_rows(e));
+                }
+                Some(crate::lazy::Lazy::Loaded(list)) => {
+                    rows.push((format!("Backups ({})", list.len()), String::new()));
+                    if list.is_empty() {
+                        rows.push(("".to_string(), "No on-demand backups".to_string()));
+                    }
+                    for b in list {
+                        rows.push((b.name.clone(), String::new()));
+                        rows.push((
+                            "Status".to_string(),
+                            if b.kind.is_empty() {
+                                b.status.clone()
+                            } else {
+                                format!("{}  ·  {}", b.status, b.kind)
+                            },
+                        ));
+                        if let Some(sz) = b.size_bytes {
+                            rows.push(("Size".to_string(), fmt_bytes(sz)));
+                        }
+                        if let Some(c) = &b.created {
+                            rows.push(("Created".to_string(), c.clone()));
+                        }
+                        if let Some(x) = &b.expires {
+                            rows.push(("Expires".to_string(), x.clone()));
+                        }
+                    }
+                    if list.len() >= crate::aws::services::dynamodb::DDB_BACKUP_CAP {
+                        rows.push((
+                            "".to_string(),
+                            format!(
+                                "· newest {} shown",
+                                crate::aws::services::dynamodb::DDB_BACKUP_CAP
+                            ),
+                        ));
+                    }
+                }
+            }
+            rows
+        }
         DdbTableDetailSection::Tags => match tags {
             None | Some(crate::lazy::Lazy::Loading) => {
                 vec![("".to_string(), "Loading tags…".to_string())]
@@ -194,5 +286,122 @@ pub fn ddb_table_section_lines(
             Some(crate::lazy::Lazy::Error(e)) => error_rows(e),
             Some(crate::lazy::Lazy::Loaded(t)) => tag_rows(t),
         },
+    }
+}
+
+/// One line for the Overview's PITR row.
+fn pitr_summary(p: &crate::aws::services::dynamodb::DdbPitr) -> String {
+    if !p.enabled {
+        return "⚠ disabled".to_string();
+    }
+    match &p.latest {
+        Some(l) => format!("enabled  ·  latest restorable {}", l),
+        None => "enabled".to_string(),
+    }
+}
+
+fn replica_summary(r: &crate::aws::services::dynamodb::DdbReplica) -> String {
+    let mut s = if r.status.is_empty() { "—".to_string() } else { r.status.clone() };
+    if !r.table_class.is_empty() {
+        s.push_str(&format!("  ·  {}", r.table_class));
+    }
+    if !r.detail.is_empty() {
+        s.push_str(&format!("  ·  {}", r.detail));
+    }
+    s
+}
+
+#[cfg(test)]
+mod ddb_pitr_tests {
+    use super::*;
+    use crate::aws::services::dynamodb::{DdbBackup, DdbPitr, DdbReplica, DdbTable};
+    use crate::lazy::Lazy;
+
+    fn pitr_on() -> DdbPitr {
+        DdbPitr {
+            enabled: true,
+            status: "ENABLED".into(),
+            retention_days: Some(35),
+            earliest: Some("2026-11-01 00:00:00".into()),
+            latest: Some("2026-12-07 10:00:00".into()),
+        }
+    }
+
+    fn rows(
+        t: &DdbTable,
+        s: DdbTableDetailSection,
+        p: Option<&Lazy<DdbPitr>>,
+        b: Option<&Lazy<Vec<DdbBackup>>>,
+    ) -> Vec<(String, String)> {
+        ddb_table_section_lines(t, s, None, p, b, None)
+    }
+
+    fn val<'a>(r: &'a [(String, String)], k: &str) -> Option<&'a str> {
+        r.iter().find(|(a, _)| a == k).map(|(_, v)| v.as_str())
+    }
+
+    #[test]
+    fn overview_warns_when_pitr_is_off_and_shows_replicas() {
+        let mut t = DdbTable::test_table("t");
+        t.replicas = vec![DdbReplica {
+            region: "eu-west-1".into(),
+            status: "ACTIVE".into(),
+            detail: String::new(),
+            table_class: "STANDARD".into(),
+        }];
+        let off = Lazy::Loaded(DdbPitr {
+            enabled: false,
+            status: "DISABLED".into(),
+            retention_days: None,
+            earliest: None,
+            latest: None,
+        });
+        let r = rows(&t, DdbTableDetailSection::Overview, Some(&off), None);
+        assert_eq!(val(&r, "PITR"), Some("⚠ disabled"));
+        assert_eq!(val(&r, "  eu-west-1"), Some("ACTIVE  ·  STANDARD"));
+    }
+
+    #[test]
+    fn overview_pitr_row_covers_loading_and_error() {
+        let t = DdbTable::test_table("t");
+        let r = rows(&t, DdbTableDetailSection::Overview, None, None);
+        assert_eq!(val(&r, "PITR"), Some("…"));
+        let e: Lazy<DdbPitr> = Lazy::Error("denied".into());
+        let r = rows(&t, DdbTableDetailSection::Overview, Some(&e), None);
+        assert_eq!(val(&r, "PITR"), Some("⚠ denied"));
+    }
+
+    #[test]
+    fn backups_section_shows_the_window_and_each_backup() {
+        let t = DdbTable::test_table("t");
+        let p = Lazy::Loaded(pitr_on());
+        let b = Lazy::Loaded(vec![DdbBackup {
+            name: "nightly".into(),
+            kind: "USER".into(),
+            status: "AVAILABLE".into(),
+            size_bytes: Some(2048),
+            created: Some("2026-12-01 00:00:00".into()),
+            expires: None,
+            created_secs: 1,
+        }]);
+        let r = rows(&t, DdbTableDetailSection::Backups, Some(&p), Some(&b));
+        assert_eq!(val(&r, "Retention"), Some("35 days"));
+        assert_eq!(val(&r, "Latest restorable"), Some("2026-12-07 10:00:00"));
+        assert!(r.iter().any(|(k, v)| k == "nightly" && v.is_empty()));
+        assert!(r.iter().any(|(k, v)| k == "Status" && v == "AVAILABLE  ·  USER"));
+    }
+
+    #[test]
+    fn backups_section_covers_loading_error_and_empty() {
+        let t = DdbTable::test_table("t");
+        let r = rows(&t, DdbTableDetailSection::Backups, None, None);
+        assert!(r.iter().any(|(_, v)| v == "Loading…"));
+        let e: Lazy<Vec<DdbBackup>> = Lazy::Error("denied".into());
+        let r = rows(&t, DdbTableDetailSection::Backups, None, Some(&e));
+        // error_rows puts the message in the key: `("  ⚠ denied", "")`.
+        assert!(r.iter().any(|(k, _)| k.contains("⚠ denied")));
+        let none: Lazy<Vec<DdbBackup>> = Lazy::Loaded(Vec::new());
+        let r = rows(&t, DdbTableDetailSection::Backups, None, Some(&none));
+        assert!(r.iter().any(|(_, v)| v == "No on-demand backups"));
     }
 }

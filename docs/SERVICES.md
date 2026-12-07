@@ -872,6 +872,12 @@ the service you're touching.
   add-on that owns the association, and it was once shown as the Role. The
   role (and a cross-account `target_role_arn`) needs one
   `DescribePodIdentityAssociation` per association (`buffered(8)`).
+- **DynamoDB PITR, replicas, backups** (#403) — global-table replicas come
+  from `DescribeTable`'s `Replicas` (no extra call, Overview group). PITR is
+  `DescribeContinuousBackups` on the Overview's hook (shared with TTL); the
+  Backups section adds `ListBackups` (newest 50, `LastEvaluatedBackupArn`
+  paging). `ListGlobalTables` is skipped: it is the legacy 2017 API and
+  v2 tables show up in `Replicas` anyway.
 - **DynamoDB item browser** (`o`, `i` until v0.15; `ddb_item_browser.rs`; the language is
   `dynamodb/query.rs`) — one query line, compiled per keystroke into a Query
   or a Scan; the plan line under it shows which and why. Things the API
