@@ -27224,6 +27224,7 @@ impl App {
                     self.lazy.lambda_esms.get(&func.function_arn),
                     self.lazy.lambda_eb_rules.get(&func.function_arn),
                     self.lazy.lambda_concurrency.get(&func.function_arn),
+                    self.lazy.lambda_access.get(&func.function_arn),
                     self.lambda_code_downloading.as_deref() == Some(func.function_name.as_str()),
                     self.selected_optimizer_state(),
                     self.co_enrollment.as_ref(),
@@ -31054,6 +31055,31 @@ impl App {
     pub(crate) fn trigger_lambda_overview_enter(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
         self.trigger_lambda_concurrency_load(event_tx);
         self.trigger_lambda_code_load(event_tx);
+        // The Overview flags a public function URL, so it needs the access fetch.
+        self.trigger_lambda_access_load(event_tx);
+    }
+
+    /// Access section: function URLs, resource policy, runtime / recursion /
+    /// code-signing settings, keyed by function ARN.
+    pub(crate) fn trigger_lambda_access_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        use crate::aws::services::lambda::LambdaFunction;
+        let (arn, name) = match self
+            .get_selected_resource()
+            .and_then(|r| r.as_any().downcast_ref::<LambdaFunction>())
+        {
+            Some(f) => (f.function_arn.clone(), f.function_name.clone()),
+            None => return};
+        let client = self.aws_clients.lambda_client();
+        self.trigger_lazy(
+            |app| &mut app.lazy.lambda_access,
+            arn,
+            event_tx,
+            async move {
+                crate::aws::services::lambda::fetch_lambda_access(client, name)
+                    .await
+                    .map_err(crate::error::Error::message)
+            },
+        );
     }
 
     pub(crate) fn trigger_lambda_concurrency_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
