@@ -1,4 +1,5 @@
 use super::*;
+use crate::aws::services::eks::EksPodIdentity;
 
 // ── EKS cluster split pane ─────────────────────────────────────────────────────
 
@@ -373,7 +374,7 @@ pub fn eks_cluster_section_lines(
                             "  Service Account".to_string(),
                             format!("{}/{}", pi.namespace, pi.service_account),
                         ));
-                        rows.push(("    Role".to_string(), pi.role_arn.clone()));
+                        rows.extend(eks_pod_identity_rows(pi));
                         rows.push((String::new(), String::new()));
                     }
                 }
@@ -439,5 +440,61 @@ pub(super) fn version_drift(child: &str, cluster: &str) -> String {
         format!("{}  ⚠ behind cluster ({})", child, cluster)
     } else {
         child.to_string()
+    }
+}
+
+/// A pod identity association's rows under its `Service Account` row. A
+/// missing role reads `—`: the describe call for it failed.
+fn eks_pod_identity_rows(pi: &EksPodIdentity) -> Vec<(String, String)> {
+    let or_dash = |v: &str| if v.is_empty() { "—".to_string() } else { v.to_string() };
+    let mut rows = vec![("    Role".to_string(), or_dash(&pi.role_arn))];
+    if !pi.target_role_arn.is_empty() {
+        rows.push(("    Target Role".to_string(), pi.target_role_arn.clone()));
+    }
+    if !pi.owner_arn.is_empty() {
+        rows.push(("    Owned By".to_string(), pi.owner_arn.clone()));
+    }
+    rows
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aws_sdk_eks::types::{PodIdentityAssociation, PodIdentityAssociationSummary};
+
+    fn summary() -> PodIdentityAssociationSummary {
+        PodIdentityAssociationSummary::builder()
+            .namespace("kube-system")
+            .service_account("ebs-csi")
+            .association_id("a-1")
+            .owner_arn("arn:aws:eks:us-east-1:111:addon/c/aws-ebs-csi-driver/x")
+            .build()
+    }
+
+    #[test]
+    fn pod_identity_role_comes_from_the_describe_not_the_owner() {
+        let full = PodIdentityAssociation::builder()
+            .role_arn("arn:aws:iam::111:role/ebs")
+            .target_role_arn("arn:aws:iam::222:role/x")
+            .build();
+        let pi = EksPodIdentity::from_sdk(&summary(), Some(&full));
+        assert_eq!(
+            eks_pod_identity_rows(&pi),
+            vec![
+                ("    Role".into(), "arn:aws:iam::111:role/ebs".into()),
+                ("    Target Role".into(), "arn:aws:iam::222:role/x".into()),
+                (
+                    "    Owned By".into(),
+                    "arn:aws:eks:us-east-1:111:addon/c/aws-ebs-csi-driver/x".into()
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_failed_describe_shows_no_role_rather_than_the_owner() {
+        let pi = EksPodIdentity::from_sdk(&summary(), None);
+        assert_eq!(pi.role_arn, "");
+        assert_eq!(eks_pod_identity_rows(&pi)[0], ("    Role".into(), "—".into()));
     }
 }

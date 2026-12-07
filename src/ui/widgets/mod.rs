@@ -72,6 +72,7 @@ pub mod s3_tabs;
 pub mod s3tables_tabs;
 pub mod search_bar;
 pub mod ses_tabs;
+pub mod lambda_download_menu;
 pub mod ssm_session_modal;
 pub mod trail_lens;
 pub mod refs_lens;

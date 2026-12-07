@@ -198,6 +198,7 @@ enum Modal {
     CostKey,
     SsmMenu,
     SsmInput,
+    LambdaDownload,
     CtFilter,
     JumpList,
     Bookmarks,
@@ -219,6 +220,9 @@ pub struct PopupHits {
     /// its rect, and each drawn line with its index.
     pub body: Option<Rect>,
     pub body_rows: Vec<(usize, Rect)>,
+    /// The whole rect the `m` charts drew in: a left click outside it
+    /// closes them and then acts as it would with them shut.
+    pub charts: Option<Rect>,
 }
 
 impl PopupHits {
@@ -361,7 +365,7 @@ macro_rules! sub_tab_table {
             SecurityHub => securityhub_view: SecurityHubView [Overview, Findings, Controls, Standards, Insights, Automations, Integrations, Configuration, Accounts],
             Cognito => cognito_view: CognitoView [UserPools, IdentityPools, Users],
             Inspector => inspector_view: InspectorView [Findings, Resources, Coverage],
-            Fsx => fsx_view: FsxView [FileSystems, Volumes],
+            Fsx => fsx_view: FsxView [FileSystems, Volumes, Svms, Snapshots, DataRepos],
             S3Tables => s3tables_view: S3TablesView [Buckets, Tables],
             Bedrock => bedrock_view: BedrockView [FoundationModels, InferenceProfiles, Guardrails, KnowledgeBases, Agents, Prompts, Flows, CustomModels, ImportedModels],
             AgentCore => agentcore_view: AgentCoreView [Runtimes, Gateways, Memory, Identity, Tools, Policy, Evaluation, Registry, Harness, Payments],
@@ -1972,13 +1976,28 @@ impl CognitoView {
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum FsxView {
     FileSystems,
-    Volumes}
+    Volumes,
+    Svms,
+    Snapshots,
+    DataRepos}
 
 impl FsxView {
+    /// Tab order: digit `n` is `ALL[n - 1]`.
+    pub const ALL: [FsxView; 5] = [
+        FsxView::FileSystems,
+        FsxView::Volumes,
+        FsxView::Svms,
+        FsxView::Snapshots,
+        FsxView::DataRepos,
+    ];
+
     pub fn resource_type_filter(&self) -> &'static str {
         match self {
             FsxView::FileSystems => "FSx File System",
-            FsxView::Volumes => "FSx Volume"}
+            FsxView::Volumes => "FSx Volume",
+            FsxView::Svms => "FSx SVM",
+            FsxView::Snapshots => "FSx Snapshot",
+            FsxView::DataRepos => "FSx Data Repository"}
     }
 }
 
@@ -2351,6 +2370,10 @@ pub struct App {
 
     // UI state
     pub search_query: String,
+    /// The query `update_search` last filtered with. A rebuild whose query
+    /// differs is a new search and lands on the top match; any other
+    /// rebuild keeps the highlighted row.
+    applied_search_query: String,
     pub search_active: bool,
     pub is_service_switch_query: bool,
     pub search_needs_update: bool, // Flag to defer search processing
@@ -2392,6 +2415,10 @@ pub struct App {
     /// Bumped on every profile/region/role switch: an `@audit` source load
     /// (`r` in `@audit`) from before the switch is dropped on arrival.
     pub audit_generation: u64,
+    /// The `@audit` source loads and facts fetch in flight, aborted on a
+    /// profile/region/role switch so they stop calling AWS with the old
+    /// account's credentials (the generation only drops their results).
+    pub(crate) audit_tasks: Vec<tokio::task::AbortHandle>,
     /// Config `regions` (#92), in order: the `R` picker lists them first and
     /// counts the current service in each.
     pub configured_regions: Vec<Region>,
@@ -2540,6 +2567,11 @@ pub struct App {
     /// Which formats and where `X` / `Ctrl-X` / the deep export write
     /// (config `export_formats` / `export_dir`).
     pub export_options: crate::export::ExportOptions,
+    /// Config `download_dir` (`~/` expanded): where `d` saves Lambda code,
+    /// invoice PDFs and S3 objects. `None` keeps each one's default.
+    pub download_dir: Option<std::path::PathBuf>,
+    /// The `d` download menu on a Lambda function, while it's open.
+    pub lambda_download: Option<crate::ui::widgets::lambda_download_menu::LambdaDownloadMenu>,
     /// The concatenated all-section body when flat view is active, rebuilt
     /// each frame by `flat_detail_tick`. `get_detail_lines` returns this when
     /// `flat_cache_key` matches the current selection, so scroll / copy /
@@ -2561,6 +2593,9 @@ pub struct App {
     /// Content stashed by an async fetch (e.g. a single IAM policy document)
     /// for `open_in_editor()` to pick up once `editor_requested` is handled.
     pub pending_editor_content: Option<(String, String)>, // (content, suffix)
+    /// A file or folder on disk for `open_in_editor()` to open as it is (the
+    /// downloaded Lambda handler), rather than content in a temp file.
+    pub pending_editor_path: Option<std::path::PathBuf>,
     pub layout_mode: LayoutMode,
 
     // S3-specific view state
@@ -3459,6 +3494,7 @@ impl App {
             mouse_geom: Cell::new(MouseGeometry::default()),
             click_regions: RefCell::new(Vec::new()),
             search_query: String::new(),
+            applied_search_query: String::new(),
             search_active: false,
             is_service_switch_query: false,
             search_needs_update: false,
@@ -3476,6 +3512,7 @@ impl App {
             loading_started: false,
             load_generation: Arc::new(AtomicU64::new(0)),
             audit_generation: 0,
+            audit_tasks: Vec::new(),
             configured_regions: config.configured_regions().0.unwrap_or_default(),
             region_fanout: HashMap::new(),
             region_fanout_generation: 0,
@@ -3552,6 +3589,8 @@ impl App {
                 formats: crate::export::ExportFormats::from_config(config.export_formats.as_deref()).0,
                 dir: config.export_dir.as_deref().map(crate::export::expand_home),
             },
+            download_dir: config.download_dir.as_deref().map(crate::export::expand_home),
+            lambda_download: None,
             flat_detail_cache: Vec::new(),
             flat_section_offsets: Vec::new(),
             flat_cache_key: None,
@@ -3559,6 +3598,7 @@ impl App {
             flat_section_idx: 0,
             editor_requested: false,
             pending_editor_content: None,
+            pending_editor_path: None,
             layout_mode: LayoutMode::Split,
             s3_other_region_count: 0,
             pending_g: false,
@@ -3942,8 +3982,8 @@ impl App {
                     self.log_tail.capped = capped;
                     self.log_tail.error = None;
                     self.log_tail.lines = lines;
-                    self.log_tail.scroll = 0;
-                    self.log_tail.follow = true;
+                    self.log_tail.expanded = None;
+                    self.log_tail.resume();
                 }
             }
             Event::TrailLensLoaded { generation, events, cut } => {
@@ -4180,15 +4220,36 @@ impl App {
                     self.lambda_code_downloading = None;
                 }
                 match result {
-                    Ok((path, files)) => {
+                    Ok(done) => {
+                        let path = done.path.to_string_lossy().to_string();
                         // copy_to_clipboard sets its own message; overwrite it
-                        // with the richer extract summary afterwards.
+                        // with the richer summary afterwards.
                         self.copy_to_clipboard(&path, "path");
-                        self.success_message = Some(format!(
-                            "Extracted {files} file{} to {path} (path copied)",
-                            if files == 1 { "" } else { "s" }
-                        ));
+                        let mut msg = if done.path.extension().is_some_and(|e| e == "zip") {
+                            format!("Saved the package ({}) to {path} (path copied)", crate::ui::widgets::details_pane::fmt_bytes(done.bytes as i64))
+                        } else {
+                            let files = format!("{} file{}", done.files, if done.files == 1 { "" } else { "s" });
+                            let tried = done.layers + done.layer_errors.len();
+                            let layers = match tried {
+                                0 => String::new(),
+                                _ if done.layer_errors.is_empty() => {
+                                    format!(" + {tried} layer{}", if tried == 1 { "" } else { "s" })
+                                }
+                                _ => format!(" + {} of {tried} layers", done.layers),
+                            };
+                            format!("Extracted {files}{layers} to {path} (path copied)")
+                        };
+                        // A layer from another account can deny the fetch;
+                        // say which, rather than a count that doesn't add up.
+                        if !done.layer_errors.is_empty() {
+                            msg.push_str(&format!(" · ⚠ {}", done.layer_errors.join("; ")));
+                        }
+                        self.success_message = Some(msg);
                         self.success_message_time = Some(Instant::now());
+                        if let Some(open) = done.open {
+                            self.pending_editor_path = Some(open);
+                            self.editor_requested = true;
+                        }
                     }
                     Err(e) => {
                         self.error_message = Some(format!("Download failed: {e}"));
@@ -4431,6 +4492,13 @@ impl App {
     }
 
     /// Back from the detail pane to the list (`h` / `←` / `Esc`).
+    /// Shut the `m` charts (what `Esc` does from them).
+    fn close_metrics_in_pane(&mut self) {
+        self.metrics_in_pane = None;
+        self.spec_metrics = None;
+        self.chart_timeline = None;
+    }
+
     fn leave_detail_pane(&mut self) {
         self.clear_detail_visual();
         self.detail_search_active = false;
@@ -4966,10 +5034,28 @@ impl App {
             return Ok(());
         }
 
+        // The Lambda download menu intercepts all keys while open.
+        if self.lambda_download.is_some() {
+            self.handle_lambda_download_key(key, event_tx);
+            return Ok(());
+        }
+
         // `|` splits out from every in-pane view (they take every other
         // key), except while one is taking text — a filter can hold a `|`.
         if key.code == KeyCode::Char('|') && self.in_pane_view_open() && !self.in_pane_view_typing() {
             self.split_out();
+            return Ok(());
+        }
+
+        // `Ctrl-Y` copies a `neboto open` link to here from either pane and
+        // every in-pane view, unless something is taking text.
+        if key.code == KeyCode::Char('y')
+            && key.modifiers == KeyModifiers::CONTROL
+            && !self.search_active
+            && !self.detail_search_active
+            && !self.in_pane_view_typing()
+        {
+            self.copy_open_link();
             return Ok(());
         }
 
@@ -5016,6 +5102,34 @@ impl App {
         // Universal: Esc/m/q close, Z toggles full-width. Each kind keeps its
         // own controls (time range, refresh, lambda scroll).
         if let Some(kind) = self.metrics_in_pane {
+            // History works over the charts, as from the detail pane: the
+            // place being left is recorded with them open (`park_here` keeps
+            // the lens) and `jump_to_location` shuts them, so ⌫ then Ctrl-F
+            // comes back to the charts. `h` / `←` close them and move to the
+            // list. Not while the metric picker is open — it owns the keys.
+            let picker_open = self.spec_metrics.as_ref().is_some_and(|m| m.picker.is_some());
+            if !picker_open {
+                match (key.code, key.modifiers) {
+                    (KeyCode::Char('o'), KeyModifiers::CONTROL) | (KeyCode::Backspace, KeyModifiers::NONE) => {
+                        self.nav_back(event_tx);
+                        return Ok(());
+                    }
+                    (KeyCode::Char('f'), KeyModifiers::CONTROL) => {
+                        self.nav_forward(event_tx);
+                        return Ok(());
+                    }
+                    (KeyCode::Char('`'), KeyModifiers::NONE) => {
+                        self.toggle_jump_list();
+                        return Ok(());
+                    }
+                    (KeyCode::Char('h') | KeyCode::Left, KeyModifiers::NONE) => {
+                        self.close_metrics_in_pane();
+                        self.leave_detail_pane();
+                        return Ok(());
+                    }
+                    _ => {}
+                }
+            }
             match key.code {
                 // Esc unwinds the dashboard's own depth first — zoom, then the
                 // widget cursor — so it never closes the pane out from under
@@ -5051,9 +5165,7 @@ impl App {
                     return Ok(());
                 }
                 KeyCode::Esc | KeyCode::Char('m') | KeyCode::Char('q') => {
-                    self.metrics_in_pane = None;
-                    self.spec_metrics = None;
-                    self.chart_timeline = None;
+                    self.close_metrics_in_pane();
                     return Ok(());
                 }
                 // The markers' legend offers `W`: the timeline behind them
@@ -5332,6 +5444,20 @@ impl App {
             }
         }
 
+        // `d` on a Lambda function, from either pane and any section: the
+        // download menu. Bare `d` only (Ctrl-d scrolls), and not the second
+        // key of a detail-pane `gd`.
+        if key.code == KeyCode::Char('d')
+            && key.modifiers == KeyModifiers::NONE
+            && !(self.details_focused && self.pending_g)
+            && !self.search_active
+            && !self.detail_search_active
+            && (self.is_selected_lambda_function() || self.is_selected_lambda_layer())
+        {
+            self.open_lambda_download_menu(event_tx);
+            return Ok(());
+        }
+
         // If we're in details panel focus mode, handle details navigation
         if self.details_focused {
             // `gd`/`gg` chord: capture whether `g` was the previous key, then
@@ -5415,20 +5541,6 @@ impl App {
                         }
                     }
                 }
-            }
-
-            // `d` on the Lambda Code section downloads the deployment package.
-            // (Bare `d`, not Ctrl-d — that's the half-page-scroll bind below,
-            // and without this guard it never fires while parked on Code.)
-            if self.is_selected_lambda_function()
-                && key.code == KeyCode::Char('d')
-                && key.modifiers == KeyModifiers::NONE
-                && crate::aws::services::lambda::LambdaDetailSection::from_index(
-                    self.detail_section_idx,
-                ) == crate::aws::services::lambda::LambdaDetailSection::Code
-            {
-                self.trigger_lambda_code_download(event_tx);
-                return Ok(());
             }
 
             // `d` on an invoice's detail pane downloads its PDF.
@@ -5593,7 +5705,7 @@ impl App {
                 }
                 // "What references this?" — a walk of the warm caches.
                 KeyCode::Char('U') => {
-                    self.open_refs_lens();
+                    self.open_refs_lens(event_tx);
                 }
                 // Effective security-group rules across every attached group.
                 KeyCode::Char('N') => {
@@ -7252,10 +7364,16 @@ impl App {
                     self.trigger_fsx_volume_detail_load(event_tx);
                     return Ok(());
                 }
+                KeyCode::Char(c @ '3'..='5') => {
+                    self.fsx_view = FsxView::ALL[(c as u8 - b'1') as usize];
+                    self.update_search();
+                    return Ok(());
+                }
                 KeyCode::Tab | KeyCode::BackTab => {
-                    self.fsx_view = match self.fsx_view {
-                        FsxView::FileSystems => FsxView::Volumes,
-                        FsxView::Volumes => FsxView::FileSystems};
+                    let n = FsxView::ALL.len();
+                    let i = FsxView::ALL.iter().position(|v| *v == self.fsx_view).unwrap_or(0);
+                    let step = if key.code == KeyCode::BackTab { n - 1 } else { 1 };
+                    self.fsx_view = FsxView::ALL[(i + step) % n];
                     self.update_search();
                     self.trigger_fsx_volume_detail_load(event_tx);
                     return Ok(());
@@ -8609,7 +8727,7 @@ impl App {
                 self.open_trail_lens(event_tx);
             }
             (KeyCode::Char('U'), KeyModifiers::SHIFT) => {
-                self.open_refs_lens();
+                self.open_refs_lens(event_tx);
             }
             (KeyCode::Char('N'), KeyModifiers::SHIFT) => {
                 self.open_access_lens(event_tx);
@@ -9320,15 +9438,17 @@ impl App {
         }
         self.audit_loading = missing.clone();
         let generation = self.audit_generation;
+        self.audit_tasks.retain(|t| !t.is_finished());
         for svc in missing {
             let service = Arc::clone(&self.services[&svc]);
             let tx = event_tx.clone();
-            tokio::spawn(async move {
+            let task = tokio::spawn(async move {
                 let result = crate::headless::list_all(service, svc)
                     .await
                     .map_err(|f| f.message().to_string());
                 let _ = tx.send(Event::AuditSourceLoaded { generation, service: svc, result });
             });
+            self.audit_tasks.push(task.abort_handle());
         }
         self.rerun_audit(); // the pending checks now read "loading…"
         self.audit_progress_message();
@@ -9341,10 +9461,12 @@ impl App {
         let targets = crate::audit::FactTargets::from_input(&self.audit_input());
         let fetch = crate::audit::fetch_facts(&self.aws_clients, targets);
         let (generation, tx) = (self.audit_generation, event_tx.clone());
-        tokio::spawn(async move {
+        let task = tokio::spawn(async move {
             let facts = Box::new(fetch.await);
             let _ = tx.send(Event::AuditFactsLoaded { generation, facts });
         });
+        self.audit_tasks.retain(|t| !t.is_finished());
+        self.audit_tasks.push(task.abort_handle());
         self.audit_facts_loading = true;
         self.rerun_audit(); // fact checks now read "loading…"
         self.audit_progress_message();
@@ -9535,6 +9657,9 @@ impl App {
     /// old account or region.
     fn drop_audit_loads(&mut self) {
         self.audit_generation += 1;
+        for task in self.audit_tasks.drain(..) {
+            task.abort();
+        }
         self.audit_loading.clear();
         self.audit_load_failures.clear();
         self.audit_facts = None;
@@ -9754,12 +9879,18 @@ impl App {
         // swaps all funnel through here.
         self.clear_list_visual();
 
-        // When the filter is rebuilt for a reason other than live search typing
-        // (noise toggle, sub-tab status filter, streaming append), keep the
-        // highlighted row if it survives the new filter instead of snapping to
-        // the top. While the user is actively typing a search, the best fuzzy
-        // match should win — don't preserve.
-        let prev_selected_id = if self.search_active {
+        // When the filter is rebuilt for a reason other than a new search
+        // (noise toggle, sub-tab status filter, streaming append, Esc
+        // clearing the query), keep the highlighted row if it survives the
+        // new filter instead of snapping to the top. While typing, or when
+        // the query changed since the last filter, the best fuzzy match
+        // wins. Asking `search_active` alone missed a query typed and
+        // submitted with ⏎ inside the debounce: the filter ran after search
+        // mode closed and kept the old row, by then somewhere below the top.
+        let new_search = self.search_query != self.applied_search_query
+            && !self.search_query.is_empty();
+        self.applied_search_query = self.search_query.clone();
+        let prev_selected_id = if self.search_active || new_search {
             None
         } else {
             self.get_selected_resource_id()
@@ -10501,14 +10632,14 @@ impl App {
         // No clipboard (an SSH session) isn't an error here: the toast
         // carries the command either way.
         let error_before = self.error_message.clone();
-        self.copy_to_clipboard(uc::UPGRADE_COMMAND, "the upgrade command");
+        self.copy_to_clipboard(uc::upgrade_command(), "the upgrade command");
         let copied = self.error_message == error_before;
         self.error_message = error_before;
         self.success_message = Some(format!(
             "neboto v{latest} is out (you have v{}) — {} `{}` · notes: {}",
             uc::current_version(),
             if copied { "copied the upgrade command" } else { "upgrade with" },
-            uc::UPGRADE_COMMAND,
+            uc::upgrade_command(),
             uc::RELEASES_URL,
         ));
         self.success_message_time = Some(Instant::now());
@@ -10586,12 +10717,22 @@ impl App {
             ServiceType::Lambda,
             Arc::new(lambda::LambdaService::new(aws_clients)),
         );
-        services.insert(ServiceType::RDS, Arc::new(rds::RdsService::new(aws_clients)));
+        // Instances, clusters and snapshots carry their tags in the list;
+        // proxies and the three group kinds don't (#228).
+        const RDS_TAG_TYPES: &[&str] = &["rds:db-proxy", "rds:pg", "rds:cluster-pg", "rds:og", "rds:subgrp"];
+        services.insert(
+            ServiceType::RDS,
+            ListTimeTags::wrap(Arc::new(rds::RdsService::new(aws_clients)), aws_clients, RDS_TAG_TYPES),
+        );
         // DocumentDB and Neptune are the RDS API under one engine each.
         for family in [rds::RdsFamily::DocDb, rds::RdsFamily::Neptune] {
             services.insert(
                 family.service_type(),
-                Arc::new(rds::RdsService::for_family(aws_clients, family)),
+                ListTimeTags::wrap(
+                    Arc::new(rds::RdsService::for_family(aws_clients, family)),
+                    aws_clients,
+                    RDS_TAG_TYPES,
+                ),
             );
         }
         services.insert(ServiceType::Acm, Arc::new(acm::AcmService::new(aws_clients)));
@@ -10747,6 +10888,10 @@ impl App {
         services.insert(
             ServiceType::Mq,
             Arc::new(crate::aws::services::mq::MqService::new(aws_clients)),
+        );
+        services.insert(
+            ServiceType::Synthetics,
+            Arc::new(crate::aws::services::synthetics::SyntheticsService::new(aws_clients)),
         );
         services.insert(
             ServiceType::ApiPortal,
@@ -15562,6 +15707,18 @@ impl App {
     /// A repo's images for its Images section: the Images tab's rows already
     /// in the list (the list load fetches them), newest first — no fetch of
     /// its own, the VPC-subnets pattern.
+    /// FSx rows of type `T` already in the list that `keep` accepts: an
+    /// SVM's volumes, a volume's snapshots, a Lustre file system's data
+    /// repositories. Every FSx tab loads in the one list load, so these
+    /// sections need no fetch of their own (the VPC-subnets pattern).
+    pub(crate) fn fsx_siblings<T: 'static>(&self, keep: impl Fn(&T) -> bool) -> Vec<&T> {
+        self.resources
+            .iter()
+            .filter_map(|r| r.as_any().downcast_ref::<T>())
+            .filter(|t| keep(t))
+            .collect()
+    }
+
     pub(crate) fn ecr_repo_sibling_images(
         &self,
         repo_name: &str,
@@ -17504,6 +17661,9 @@ impl App {
         // An Amazon MQ broker's general (else audit) log group.
         let mq_broker_log = self.selected_mq_broker_log();
 
+        // A Synthetics canary logs through its Lambda function.
+        let syn_canary_log = self.selected_syn_canary_log();
+
         // A DMS task's group/stream are derived from its instance + ARN.
         let dms_task_log = self.selected_dms_task_log();
 
@@ -17736,6 +17896,13 @@ impl App {
                         streams: Vec::new()},
                     format!("DataSync task {}", name),
                 )
+            } else if let Some((group, name)) = syn_canary_log {
+                (
+                    Src::Group {
+                        group,
+                        streams: Vec::new()},
+                    format!("Canary {}", name),
+                )
             } else if let Some((group, name)) = mq_broker_log {
                 (
                     Src::Group {
@@ -17917,7 +18084,7 @@ impl App {
 
         self.log_tail = crate::ui::widgets::log_tail::LogTailState::open(title);
         self.log_tail.wrap = self.log_wrap;
-        self.details_focused = true;
+        self.focus_details_for_view(event_tx);
 
         // Record the group up-front where we know it synchronously (log groups /
         // EKS control plane) so the tail's `s` can flip to search without a
@@ -18109,8 +18276,7 @@ impl App {
 
         // Clear the buffer and re-follow so the reloaded window reads cleanly.
         self.log_tail.lines.clear();
-        self.log_tail.scroll = 0;
-        self.log_tail.follow = true;
+        self.log_tail.resume();
 
         let now_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -18248,7 +18414,7 @@ impl App {
         if let Some(pattern) = metric_pattern {
             self.log_tail.query = pattern;
         }
-        self.details_focused = true;
+        self.focus_details_for_view(event_tx);
         self.run_log_search(event_tx);
     }
 
@@ -18327,7 +18493,7 @@ impl App {
             .map(|s| (s.range, s.include_reads))
             .unwrap_or_default();
 
-        self.details_focused = true;
+        self.focus_details_for_view(event_tx);
         self.chart_timeline = None;
         self.trail_in_pane = Some(crate::ui::widgets::trail_lens::TrailLensState::open(
             title,
@@ -18787,7 +18953,7 @@ impl App {
     /// warm cache (plus the on-screen list when its cache has lapsed) for
     /// resources that mention this one. Zero API — coverage is reported,
     /// never extended by fetching.
-    fn open_refs_lens(&mut self) {
+    fn open_refs_lens(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
         let (title, keys) = match self.get_selected_resource() {
             Some(r) => (
                 r.name().to_string(),
@@ -18803,7 +18969,7 @@ impl App {
             return;
         }
         let mut st = crate::ui::widgets::refs_lens::RefsLensState::open(title, keys);
-        self.details_focused = true;
+        self.focus_details_for_view(event_tx);
         self.scan_refs_lens(&mut st);
         self.refs_in_pane = Some(st);
     }
@@ -19000,7 +19166,7 @@ impl App {
         st.add_groups(self.cached_security_groups(&st.sg_ids));
         st.add_nacls(self.cached_network_acls(&st.subnet_ids));
         let (missing, missing_subnets) = (st.missing(), st.missing_subnets());
-        self.details_focused = true;
+        self.focus_details_for_view(event_tx);
         self.access_in_pane = Some(st);
         if !missing.is_empty() || !missing_subnets.is_empty() {
             self.trigger_access_lens_fetch(event_tx, missing, missing_subnets);
@@ -19504,45 +19670,6 @@ impl App {
             return;
         }
 
-        // Search-mode key map (one-shot historical search).
-        if self.log_tail.mode == LogPaneMode::Search {
-            let viewport = 20usize;
-            match key.code {
-                KeyCode::Esc | KeyCode::Char('q') => self.close_log_tail(),
-                KeyCode::Char('/') | KeyCode::Char('i') => self.log_tail.query_active = true,
-                KeyCode::Enter => self.run_log_search(event_tx),
-                KeyCode::Tab | KeyCode::Char('T') => {
-                    self.log_tail.range = self.log_tail.range.cycle();
-                    self.run_log_search(event_tx);
-                }
-                KeyCode::Char('j') | KeyCode::Down => self.log_tail.scroll_down(1, viewport),
-                KeyCode::Char('k') | KeyCode::Up => self.log_tail.scroll_up(1),
-                KeyCode::Char('d') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                    self.log_tail.scroll_down(10, viewport)
-                }
-                KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                    self.log_tail.scroll_up(10)
-                }
-                KeyCode::PageDown => self.log_tail.scroll_down(viewport, viewport),
-                KeyCode::PageUp => self.log_tail.scroll_up(viewport),
-                KeyCode::Char('g') => self.log_tail.goto_top(),
-                KeyCode::Char('G') => self.log_tail.goto_bottom(),
-                KeyCode::Char('y') => self.copy_log_tail_buffer(),
-                KeyCode::Char('e') => self.edit_log_tail_buffer(),
-                KeyCode::Char('w') => {
-                    self.log_tail.wrap = !self.log_tail.wrap;
-                    self.log_wrap = self.log_tail.wrap;
-                }
-                KeyCode::Char('Z') => {
-                    self.layout_mode = match self.layout_mode {
-                        LayoutMode::DetailsOnly => LayoutMode::Split,
-                        _ => LayoutMode::DetailsOnly};
-                }
-                _ => {}
-            }
-            return;
-        }
-
         // Filter input mode captures typing.
         if self.log_tail.filter_active {
             match key.code {
@@ -19560,29 +19687,92 @@ impl App {
             return;
         }
 
-        let viewport = 20usize; // approximate; scroll clamps against real len
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let rows = self.log_tail.view_rows.get().max(1);
+
+        // `⏎` opened one event in full: the keys scroll it.
+        if self.log_tail.expanded.is_some() {
+            let st = &mut self.log_tail;
+            match key.code {
+                KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q') => st.expanded = None,
+                KeyCode::Char('j') | KeyCode::Down => st.expand_scroll_by(1),
+                KeyCode::Char('k') | KeyCode::Up => st.expand_scroll_by(-1),
+                KeyCode::Char('d') if ctrl => st.expand_scroll_by(rows as isize / 2),
+                KeyCode::Char('u') if ctrl => st.expand_scroll_by(-(rows as isize) / 2),
+                KeyCode::PageDown => st.expand_scroll_by(rows as isize),
+                KeyCode::PageUp => st.expand_scroll_by(-(rows as isize)),
+                KeyCode::Char('g') => st.expand_scroll = 0,
+                KeyCode::Char('G') => st.expand_scroll = st.expand_max.get(),
+                KeyCode::Char('y') => {
+                    let text = st.expanded.as_ref().map(|e| e.copy.clone()).unwrap_or_default();
+                    self.copy_to_clipboard(&text, "log event");
+                    self.log_tail.message = Some("copied event".to_string());
+                }
+                KeyCode::Char('Z') => self.toggle_log_tail_width(),
+                _ => {}
+            }
+            return;
+        }
+
+        // Keys both modes share: the cursor, mark, open, copy, wrap, width.
+        match key.code {
+            KeyCode::Char('j') | KeyCode::Down => return self.log_tail.move_by(1),
+            KeyCode::Char('k') | KeyCode::Up => return self.log_tail.move_by(-1),
+            KeyCode::Char('d') if ctrl => return self.log_tail.page(1, rows / 2),
+            KeyCode::Char('u') if ctrl => return self.log_tail.page(-1, rows / 2),
+            KeyCode::PageDown => return self.log_tail.page(1, rows),
+            KeyCode::PageUp => return self.log_tail.page(-1, rows),
+            KeyCode::Char('g') => return self.log_tail.goto_top(),
+            KeyCode::Char('G') => return self.log_tail.goto_bottom(),
+            KeyCode::Char('V') => return self.log_tail.toggle_mark(),
+            KeyCode::Enter => return self.log_tail.expand_selected(),
+            // `Esc` peels one thing at a time: a marked range (as everywhere
+            // `V` works), then the `/` filter, then the pane itself.
+            KeyCode::Esc if self.log_tail.anchor.is_some() => {
+                self.log_tail.anchor = None;
+                return;
+            }
+            KeyCode::Esc if !self.log_tail.filter.is_empty() => {
+                self.log_tail.filter.clear();
+                return;
+            }
+            KeyCode::Char('y') => return self.copy_log_tail_selection(),
+            KeyCode::Char('Y') => return self.copy_log_tail_buffer(),
+            // Open the current (filtered) buffer in $EDITOR to grep/save/etc.
+            KeyCode::Char('e') => return self.edit_log_tail_buffer(),
+            // Wrap long lines instead of clipping at the pane edge. Sticky for
+            // the session (config `log_wrap` sets the startup default).
+            KeyCode::Char('w') => {
+                self.log_tail.wrap = !self.log_tail.wrap;
+                self.log_wrap = self.log_tail.wrap;
+                return;
+            }
+            KeyCode::Char('Z') => return self.toggle_log_tail_width(),
+            _ => {}
+        }
+
+        // Search-mode key map (one-shot historical search).
+        if self.log_tail.mode == LogPaneMode::Search {
+            match key.code {
+                KeyCode::Esc | KeyCode::Char('q') => self.close_log_tail(),
+                KeyCode::Char('/') | KeyCode::Char('i') => self.log_tail.query_active = true,
+                KeyCode::Char('r') => self.run_log_search(event_tx),
+                KeyCode::Tab | KeyCode::Char('T') => {
+                    self.log_tail.range = self.log_tail.range.cycle();
+                    self.run_log_search(event_tx);
+                }
+                _ => {}
+            }
+            return;
+        }
+
         match key.code {
             KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('t') => self.close_log_tail(),
-            KeyCode::Char('j') | KeyCode::Down => self.log_tail.scroll_down(1, viewport),
-            KeyCode::Char('k') | KeyCode::Up => self.log_tail.scroll_up(1),
-            KeyCode::Char('d') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                self.log_tail.scroll_down(10, viewport)
-            }
-            KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                self.log_tail.scroll_up(10)
-            }
-            KeyCode::PageDown => self.log_tail.scroll_down(viewport, viewport),
-            KeyCode::PageUp => self.log_tail.scroll_up(viewport),
-            KeyCode::Char('g') => self.log_tail.goto_top(),
-            KeyCode::Char('G') => self.log_tail.goto_bottom(),
             KeyCode::Char('f') => {
                 if self.log_tail.follow {
-                    // Pause: freeze at the position actually on screen —
-                    // `scroll` is stale while follow computes the top itself.
-                    self.log_tail.follow = false;
-                    self.log_tail.scroll = self.log_tail.render_top.get();
+                    self.log_tail.pause();
                 } else {
-                    self.log_tail.goto_bottom();
+                    self.log_tail.resume();
                 }
             }
             // Narrow / widen the lookback window and re-seed (console-style).
@@ -19600,10 +19790,8 @@ impl App {
                     self.reseed_log_tail(event_tx);
                 }
             }
-            KeyCode::Char('/') => {
-                self.log_tail.filter_active = true;
-                self.log_tail.filter.clear();
-            }
+            // Reopen the filter where it was, to refine it (`Esc` there clears).
+            KeyCode::Char('/') => self.log_tail.filter_active = true,
             // Flip the live tail into search mode on the same group (when known).
             KeyCode::Char('s') => {
                 if self.log_tail.group.is_empty() {
@@ -19628,55 +19816,50 @@ impl App {
             }
             KeyCode::Char('c') => {
                 self.log_tail.lines.clear();
-                self.log_tail.scroll = 0;
-                self.log_tail.follow = true;
-            }
-            KeyCode::Char('y') => self.copy_log_tail_buffer(),
-            // Open the current (filtered) buffer in $EDITOR to grep/save/etc.
-            KeyCode::Char('e') => self.edit_log_tail_buffer(),
-            // Wrap long lines instead of clipping at the pane edge. Sticky for
-            // the session (config `log_wrap` sets the startup default).
-            KeyCode::Char('w') => {
-                self.log_tail.wrap = !self.log_tail.wrap;
-                self.log_wrap = self.log_tail.wrap;
-            }
-            KeyCode::Char('Z') => {
-                self.layout_mode = match self.layout_mode {
-                    LayoutMode::DetailsOnly => LayoutMode::Split,
-                    _ => LayoutMode::DetailsOnly};
+                self.log_tail.resume();
             }
             _ => {}
         }
     }
 
+    fn toggle_log_tail_width(&mut self) {
+        self.layout_mode = match self.layout_mode {
+            LayoutMode::DetailsOnly => LayoutMode::Split,
+            _ => LayoutMode::DetailsOnly,
+        };
+    }
+
     /// The current (in-buffer filtered) log lines as plain text, for copy/editor.
     fn log_tail_buffer_text(&self) -> String {
+        let dated = self.log_tail.dated();
         self.log_tail
             .filtered()
             .iter()
-            .map(|&i| {
-                let l = &self.log_tail.lines[i];
-                // Mirror the pane: a continuation row carries only its text, so
-                // a copied stack trace keeps its own indentation.
-                if l.continuation {
-                    l.message.clone()
-                } else if l.stream.is_empty() {
-                    format!("{} {}", l.ts, l.message)
-                } else {
-                    format!("{} [{}] {}", l.ts, l.stream, l.message)
-                }
-            })
+            .map(|&i| crate::ui::widgets::log_tail::plain_line(&self.log_tail.lines[i], dated))
             .collect::<Vec<_>>()
             .join("\n")
     }
 
+    /// `y`: the event under the cursor, or the `V` range.
+    fn copy_log_tail_selection(&mut self) {
+        match self.log_tail.selection_text() {
+            None => self.log_tail.message = Some("nothing to copy".to_string()),
+            Some((text, n)) => {
+                self.copy_to_clipboard(&text, "log events");
+                self.log_tail.message =
+                    Some(if n == 1 { "copied event".to_string() } else { format!("copied {n} events") });
+            }
+        }
+    }
+
+    /// `Y`: everything the filter shows.
     fn copy_log_tail_buffer(&mut self) {
         let text = self.log_tail_buffer_text();
         if text.is_empty() {
             self.log_tail.message = Some("nothing to copy".to_string());
         } else {
             self.copy_to_clipboard(&text, "log lines");
-            self.log_tail.message = Some("copied".to_string());
+            self.log_tail.message = Some("copied all".to_string());
         }
     }
 
@@ -19805,6 +19988,7 @@ impl App {
         let version = version.map(str::to_string);
         self.s3_object_browser.message = Some(format!("Downloading {}…", basename(&key)));
         let client = self.aws_clients.s3_client();
+        let dir = self.download_dir.clone();
         let tx = event_tx.clone();
         tokio::spawn(async move {
             let result = match crate::aws::services::s3::download_s3_object(
@@ -19815,7 +19999,7 @@ impl App {
             )
             .await
             {
-                Ok(bytes) => write_download(&key, &bytes).map_err(|e| e.to_string()),
+                Ok(bytes) => write_download(dir.as_deref(), &key, &bytes).map_err(|e| e.to_string()),
                 Err(e) => Err(e.message())};
             let _ = tx.send(Event::S3ObjectDownloaded { key, result });
         });
@@ -20994,6 +21178,18 @@ impl App {
                     self.filtered_resources
                         .iter()
                         .position(|&ri| self.resources.get(ri).is_some_and(|r| r.name() == id))
+                })
+                // Last, an ARN that names neither: a row whose search text
+                // carries it as a word (an RDS proxy's ARN holds its
+                // resource id, `db-proxy:prx-…`, while `id()` is its name).
+                .or_else(|| {
+                    id.starts_with("arn:").then(|| {
+                        self.filtered_resources.iter().position(|&ri| {
+                            self.resources
+                                .get(ri)
+                                .is_some_and(|r| r.search_text().split_whitespace().any(|w| w == id))
+                        })
+                    })?
                 });
             match found {
                 Some(idx) => {
@@ -21852,7 +22048,7 @@ impl App {
                 }
             }
             NavLens::Refs { row } => {
-                self.open_refs_lens();
+                self.open_refs_lens(event_tx);
                 if let (Some(st), Some(id)) = (self.refs_in_pane.as_mut(), row) {
                     if let Some(i) = st.rows.iter().position(|r| r.id == id) {
                         st.selected = i;
@@ -22016,6 +22212,9 @@ impl App {
         }
         self.suppress_nav_record = true;
         self.jump_list_visible = false;
+        // Charts belong to the place being left; a place saved with them
+        // open reopens them through its lens once its row resolves.
+        self.close_metrics_in_pane();
         self.details_focused = false;
         self.details_selected_index = None;
         self.search_active = false;
@@ -22419,6 +22618,7 @@ impl App {
             || self.cost_key_picker.visible
             || self.ct_filter_modal.visible
             || self.ssm_session_modal.visible
+            || self.lambda_download.is_some()
             || self.jump_list_visible
             || self.bookmarks_visible
             || self.message_history_visible
@@ -22678,6 +22878,8 @@ impl App {
             Some("event filter")
         } else if self.ssm_session_modal.visible {
             Some("session")
+        } else if self.lambda_download.is_some() {
+            Some("download")
         } else if self.jump_list_visible {
             Some("jump list")
         } else if self.bookmarks_visible {
@@ -23394,7 +23596,7 @@ impl App {
         // The same rows under `@docdb` / `@neptune` stay in that service
         // (their lists hold the same ids, under their own sub-tabs).
         let (rds, tab) = match key.trim_start() {
-            "Cluster" | "Source Cluster" | "Replication Source" => (RdsView::Clusters, 0),
+            "Cluster" | "Source Cluster" | "Replication Source" | "Tracked Cluster" => (RdsView::Clusters, 0),
             "Writer" | "Reader" | "Source DB" | "Replica Source" | "Read Replica" | "Target DB" => {
                 (RdsView::Instances, 1)
             }
@@ -24323,6 +24525,56 @@ impl App {
     /// `|`: open another neboto in a pane beside this one, at this place
     /// (`crate::split`). With no host that can split, the command is copied
     /// instead, so it can be pasted into a pane opened by hand.
+    /// `Ctrl-Y`: copy a `neboto open …` command for the selected resource —
+    /// its section, or its charts at their range and metric — to paste to a
+    /// teammate or another terminal (`open::Link`). Like `C`, the profile is
+    /// left out while an org role is assumed: no flag reproduces that
+    /// session, so the toast says the link opens in the base account.
+    pub(crate) fn copy_open_link(&mut self) {
+        let Some(service) = self.current_service.filter(|s| !s.is_virtual()) else {
+            self.error_message = Some("Nothing to link here — select a resource".to_string());
+            return;
+        };
+        let Some(id) = self.get_selected_resource().map(|r| r.id().to_string()) else {
+            self.error_message = Some("No resource selected".to_string());
+            return;
+        };
+        let charts = match self.metrics_in_pane {
+            Some(MetricsKind::Spec) => self.spec_metrics.as_ref().map(|m| m.range),
+            Some(MetricsKind::CwDashboard) => Some(self.cw_dashboard_metrics_time_range),
+            _ => None,
+        };
+        let (metric, only) = match self.current_nav_lens() {
+            Some(NavLens::Metrics { metric, only, .. }) => (metric, only),
+            _ => (None, false),
+        };
+        let section = (self.details_focused && self.detail_section_idx > 0)
+            .then(|| self.active_detail_section_name())
+            .flatten();
+        let assumed = self.aws_clients.current_assumed_role().is_some();
+        let profile = if assumed { None } else { self.aws_clients.nav_profile().map(str::to_string) };
+        let link = crate::open::Link {
+            service: service.prefix().trim_start_matches('@'),
+            id: &id,
+            section: section.as_deref(),
+            charts,
+            metric: metric.as_deref(),
+            only,
+            full: self.layout_mode == LayoutMode::DetailsOnly,
+            region: self.current_region.as_str(),
+            profile: profile.as_deref(),
+            endpoint: self.aws_clients.current_endpoint(),
+            demo: crate::demo::enabled(),
+        }
+        .command();
+        let label = if assumed {
+            "neboto open link (opens in your base account — the assumed role isn't in it)".to_string()
+        } else {
+            format!("neboto open link to {id}")
+        };
+        self.copy_to_clipboard(&link, &label);
+    }
+
     fn split_out(&mut self) {
         let mut loc = self.current_location();
         // In the object browser: the object, as its bookmark records it.
@@ -24623,6 +24875,7 @@ impl App {
         self.selected_dms_metrics_target().is_some()
             || self.selected_datasync_task().is_some()
             || self.selected_mq_broker().is_some()
+            || self.selected_syn_canary().is_some()
             || self.is_selected_ec2_instance()
             || self.is_selected_ebs_volume()
             || self.is_selected_lambda_function()
@@ -24729,6 +24982,7 @@ impl App {
         self.selected_dms_task_log().is_some()
             || self.selected_datasync_task_log().is_some()
             || self.selected_mq_broker_log().is_some()
+            || self.selected_syn_canary_log().is_some()
             || self.is_selected_cw_log_group()
             // Runtime application logs + spans, gateway and memory vended logs.
             || self.is_selected_agentcore_tailable()
@@ -24785,11 +25039,11 @@ impl App {
     }
 
     fn current_info_card(&self) -> Option<usize> {
-        let service = self.current_service.filter(|s| !s.is_virtual())?;
+        // `@all` is a view over every service, so no one card is about it.
         if self.all_search_mode {
             return None;
         }
-        crate::cards::for_place(service, &self.current_jump_view())
+        crate::cards::for_place(self.current_service?, &self.current_jump_view())
     }
 
     fn open_info_card(&mut self) {
@@ -24801,8 +25055,6 @@ impl App {
                 self.info_card = Some(crate::cards::InfoCardState::new(card));
                 return;
             }
-            // `i` opened these browsers until v0.15: say where they went.
-            None if self.supports_contents_browser() => "No info card for this tab yet · the browser moved to o",
             None => "No info card for this tab yet",
         };
         self.success_message = Some(msg.to_string());
@@ -25744,6 +25996,7 @@ impl App {
             || self.cost_key_picker.visible
             || self.ct_filter_modal.visible
             || self.ssm_session_modal.visible
+            || self.lambda_download.is_some()
             || self.ddb_browser.visible
             || self.memory_browser.visible
             || self.s3_object_browser.visible
@@ -26373,6 +26626,19 @@ impl App {
         self.success_message_time = Some(Instant::now());
     }
 
+    /// Focus the detail pane for an in-pane view (`t`, `f`, `m`, `W`, `U`,
+    /// `N`). Coming from the list, this also fires the default section's
+    /// on-enter hook, as focusing the pane does. Focus without the hook left
+    /// the pane behind the view focused but never fetched, so closing the
+    /// view showed a spinner for a fetch that never started (Lambda's
+    /// Overview Concurrency after `t` → `Esc`).
+    fn focus_details_for_view(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        if !self.details_focused {
+            self.reset_detail_section_to_default(event_tx);
+        }
+        self.details_focused = true;
+    }
+
     fn focus_details_panel(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
         if self.get_selected_resource().is_some() {
             self.details_focused = true;
@@ -26386,7 +26652,7 @@ impl App {
 
     /// Name of the split pane's currently active section, in walk!-snapshot
     /// order — the generic capture side of NavLocation's `detail_section`.
-    fn active_detail_section_name(&mut self) -> Option<String> {
+    pub(crate) fn active_detail_section_name(&mut self) -> Option<String> {
         let (sections, active) = self.detail_sections_snapshot_with_active();
         active.and_then(|i| sections.get(i).map(|(name, _)| name.clone()))
     }
@@ -27161,6 +27427,9 @@ impl App {
                     crate::aws::services::fsx::FsxDetailSection::from_index(self.detail_section_idx),
                     self.lazy.fsx_volumes.get(&fs.file_system_id),
                     self.lazy.fsx_backups.get(&fs.file_system_id),
+                    &self.fsx_siblings(|r: &crate::aws::services::fsx::FsxDataRepo| {
+                        r.file_system_id == fs.file_system_id
+                    }),
                 );
             }
             if let Some(vol) = resource
@@ -27171,6 +27440,47 @@ impl App {
                     vol,
                     crate::aws::services::fsx::FsxVolumeDetailSection::from_index(self.detail_section_idx),
                     self.lazy.fsx_volume_detail.get(&vol.volume_id),
+                    &{
+                        let mut snaps = self.fsx_siblings(|s: &crate::aws::services::fsx::FsxSnapshot| {
+                            s.volume_id == vol.volume_id
+                        });
+                        snaps.sort_by_key(|s| std::cmp::Reverse(s.created_secs));
+                        snaps
+                    },
+                );
+            }
+            if let Some(svm) = resource
+                .as_any()
+                .downcast_ref::<crate::aws::services::fsx::FsxSvm>()
+            {
+                return crate::ui::widgets::details_pane::fsx_svm_section_lines(
+                    svm,
+                    crate::aws::services::fsx::FsxSvmDetailSection::from_index(self.detail_section_idx),
+                    &{
+                        let mut vols = self.fsx_siblings(|v: &crate::aws::services::fsx::FsxVolume| {
+                            v.svm_id == svm.svm_id
+                        });
+                        vols.sort_by(|a, b| a.name.cmp(&b.name));
+                        vols
+                    },
+                );
+            }
+            if let Some(snap) = resource
+                .as_any()
+                .downcast_ref::<crate::aws::services::fsx::FsxSnapshot>()
+            {
+                return crate::ui::widgets::details_pane::fsx_snapshot_section_lines(
+                    snap,
+                    crate::aws::services::fsx::FsxSnapshotDetailSection::from_index(self.detail_section_idx),
+                );
+            }
+            if let Some(repo) = resource
+                .as_any()
+                .downcast_ref::<crate::aws::services::fsx::FsxDataRepo>()
+            {
+                return crate::ui::widgets::details_pane::fsx_data_repo_section_lines(
+                    repo,
+                    crate::aws::services::fsx::FsxDataRepoDetailSection::from_index(self.detail_section_idx),
                 );
             }
             if let Some(vpc) = resource
@@ -27965,6 +28275,16 @@ impl App {
                     return dp::apiportal_discovery_section_lines(
                         d,
                         ap::ApiDiscoveryDetailSection::from_index(self.detail_section_idx),
+                    );
+                }
+            }
+            {
+                use crate::aws::services::synthetics::{SynCanary, SynCanaryDetailSection};
+                if let Some(c) = resource.as_any().downcast_ref::<SynCanary>() {
+                    return crate::ui::widgets::details_pane::syn_canary_section_lines(
+                        c,
+                        SynCanaryDetailSection::from_index(self.detail_section_idx),
+                        self.lazy.synthetics_runs.get(&c.name),
                     );
                 }
             }
@@ -30118,6 +30438,12 @@ impl App {
     ///    shows (all sections, lazy data included) — not the thin `details()`
     ///    fallback.
     pub fn open_in_editor(&mut self) -> Result<()> {
+        if let Some(path) = self.pending_editor_path.take() {
+            if let Err(e) = crate::editor::spawn_editor_on_path(&path) {
+                self.error_message = Some(format!("Editor error: {}", e));
+            }
+            return Ok(());
+        }
         if let Some((content, suffix)) = self.pending_editor_content.take() {
             return self.spawn_editor_checked(&content, &suffix);
         }
@@ -30765,7 +31091,7 @@ impl App {
             arn,
             event_tx,
             async move {
-                crate::aws::services::lambda::fetch_lambda_code(client, name)
+                crate::aws::services::lambda::fetch_lambda_code(client, name, None)
                     .await
                     .map(Box::new)
                     .map_err(crate::error::Error::message)
@@ -30847,55 +31173,183 @@ impl App {
         );
     }
 
-    /// `d` on the Code section: download + unzip the deployment package to a
-    /// cache dir, then reveal the path (copied to clipboard). Re-fetches a fresh
-    /// presigned URL each time so it can't be expired.
-    fn trigger_lambda_code_download(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
-        use crate::aws::services::lambda::LambdaFunction;
-        let name = match self
-            .get_selected_resource()
-            .and_then(|r| r.as_any().downcast_ref::<LambdaFunction>())
-        {
-            Some(f) => f.function_name.clone(),
-            None => return};
-        if self.lambda_code_downloading.is_some() {
-            return; // a download is already in flight
-        }
-        // Timestamped subdir per download so prior extractions are kept as
-        // history (newest sorts last under ~/.cache/neboto/lambda/<fn>/).
-        let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
-        let dest = Self::lambda_code_cache_dir(&name).join(stamp);
-        self.lambda_code_downloading = Some(name.clone());
-        self.success_message = Some(format!("Downloading {name} package…"));
-        self.success_message_time = Some(Instant::now());
-        let client = self.aws_clients.lambda_client();
-        let tx = event_tx.clone();
-        tokio::spawn(async move {
-            let result =
-                crate::aws::services::lambda::download_and_extract_lambda_code(client, name.clone(), dest)
-                    .await
-                    .map(|(p, n)| (p.to_string_lossy().to_string(), n))
-                    .map_err(crate::error::Error::message);
-            let _ = tx.send(crate::event::Event::LambdaCodeDownloaded {
-                function_name: name,
-                result});
-        });
+    fn is_selected_lambda_layer(&self) -> bool {
+        self.get_selected_resource()
+            .and_then(|r| r.as_any().downcast_ref::<crate::aws::services::lambda::LambdaLayer>())
+            .is_some()
     }
 
-    /// Base cache dir for a function's downloads: `~/.cache/neboto/lambda/<fn>`
-    /// (honours `$XDG_CACHE_HOME`). Each download lands in a timestamped subdir.
-    fn lambda_code_cache_dir(function_name: &str) -> std::path::PathBuf {
-        let base = std::env::var_os("XDG_CACHE_HOME")
+    /// `d` on a Lambda function or layer: open the download menu and start
+    /// listing what the version line offers (a function's aliases and
+    /// versions, a layer's versions). The first entry works before they
+    /// arrive.
+    fn open_lambda_download_menu(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        use crate::aws::services::lambda::{LambdaFunction, LambdaLayer};
+        use crate::ui::widgets::lambda_download_menu::{DownloadTarget, LambdaDownloadMenu};
+        if self.lambda_code_downloading.is_some() {
+            self.success_message = Some("A Lambda download is already running".to_string());
+            self.success_message_time = Some(Instant::now());
+            return;
+        }
+        let Some(r) = self.get_selected_resource() else { return };
+        let target = if let Some(f) = r.as_any().downcast_ref::<LambdaFunction>() {
+            DownloadTarget::Function {
+                name: f.function_name.clone(),
+                arn: f.function_arn.clone(),
+                layer_count: f.layers.len(),
+            }
+        } else if let Some(l) = r.as_any().downcast_ref::<LambdaLayer>() {
+            DownloadTarget::Layer {
+                name: l.name.clone(),
+                arn: l.arn.clone(),
+                latest_version: l.latest_version,
+                latest_version_arn: l.latest_version_arn.clone(),
+            }
+        } else {
+            return;
+        };
+        match &target {
+            DownloadTarget::Function { name, arn, .. } => {
+                let client = self.aws_clients.lambda_client();
+                let fetch_name = name.clone();
+                self.trigger_lazy(
+                    |app| &mut app.lazy.lambda_qualifiers,
+                    arn.clone(),
+                    event_tx,
+                    async move {
+                        crate::aws::services::lambda::fetch_lambda_qualifiers(client, fetch_name)
+                            .await
+                            .map_err(crate::error::Error::message)
+                    },
+                );
+            }
+            // The Versions section's own fetch — shared, so opening one
+            // warms the other.
+            DownloadTarget::Layer { .. } => self.trigger_lambda_layer_versions_load(event_tx),
+        }
+        self.lambda_download = Some(LambdaDownloadMenu::new(target));
+    }
+
+    fn handle_lambda_download_key(&mut self, key: KeyEvent, event_tx: &mpsc::UnboundedSender<Event>) {
+        let Some(menu) = self.lambda_download.as_ref() else { return };
+        let options = crate::ui::widgets::lambda_download_menu::version_options(self, menu).0.len();
+        let Some(menu) = self.lambda_download.as_mut() else { return };
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('q') => self.lambda_download = None,
+            KeyCode::Down | KeyCode::Char('j') => menu.move_by(1),
+            KeyCode::Up | KeyCode::Char('k') => menu.move_by(-1),
+            KeyCode::Right | KeyCode::Char('l') | KeyCode::Tab => menu.cycle(1, options),
+            KeyCode::Left | KeyCode::Char('h') | KeyCode::BackTab => menu.cycle(-1, options),
+            KeyCode::Enter => {
+                let menu = self.lambda_download.take().expect("checked above");
+                self.start_lambda_download(menu, event_tx);
+            }
+            _ => {}
+        }
+    }
+
+    /// Download what the menu chose: a function into
+    /// `<download dir>/lambda/<account>/<region>/<function>/`, a layer into
+    /// `<download dir>/lambda-layers/<account>/<region>/<layer>/`, each as
+    /// `<timestamp>-<version>.zip` and (unless zip-only) its unzipped folder.
+    fn start_lambda_download(
+        &mut self,
+        menu: crate::ui::widgets::lambda_download_menu::LambdaDownloadMenu,
+        event_tx: &mpsc::UnboundedSender<Event>,
+    ) {
+        use crate::ui::widgets::lambda_download_menu::{version_options, DownloadTarget};
+        let (options, _) = version_options(self, &menu);
+        let Some(choice) = options.get(menu.qualifier).or(options.first()).cloned() else { return };
+        let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
+        let kind = menu.kind();
+        let client = self.aws_clients.lambda_client();
+        let tx = event_tx.clone();
+        let name = menu.name().to_string();
+        self.lambda_code_downloading = Some(name.clone());
+        let short = choice.label.split(" · ").next().unwrap_or(&choice.label);
+        self.success_message = Some(format!("Downloading {name} ({short})…"));
+        self.success_message_time = Some(Instant::now());
+        match menu.target {
+            DownloadTarget::Function { .. } => {
+                let qualifier = choice.value;
+                let entry = crate::aws::services::lambda::download_name(&stamp, qualifier.as_deref());
+                let dir = self.lambda_code_dir(&name);
+                tokio::spawn(async move {
+                    let result = crate::aws::services::lambda::download_lambda_code(
+                        client,
+                        name.clone(),
+                        qualifier,
+                        dir,
+                        entry,
+                        kind,
+                    )
+                    .await
+                    .map_err(crate::error::Error::message);
+                    let _ = tx.send(crate::event::Event::LambdaCodeDownloaded { function_name: name, result });
+                });
+            }
+            DownloadTarget::Layer { arn, .. } => {
+                let Some(version_arn) = choice.value else {
+                    self.lambda_code_downloading = None;
+                    return;
+                };
+                let version = crate::aws::services::lambda::split_layer_version_arn(&version_arn)
+                    .map(|(_, _, v)| format!("v{v}"));
+                let entry = crate::aws::services::lambda::download_name(&stamp, version.as_deref());
+                let account = crate::aws::services::lambda::arn_account(&arn)
+                    .map(str::to_string)
+                    .or_else(|| self.account_id.clone())
+                    .unwrap_or_else(|| "unknown-account".to_string());
+                let dir = self.lambda_layer_dir(&account, &name);
+                tokio::spawn(async move {
+                    let result = crate::aws::services::lambda::download_lambda_layer(client, version_arn, dir, entry, kind)
+                        .await
+                        .map_err(crate::error::Error::message);
+                    let _ = tx.send(crate::event::Event::LambdaCodeDownloaded { function_name: name, result });
+                });
+            }
+        }
+    }
+
+    /// One layer's downloads: `<base>/lambda-layers/<account>/<region>/<layer>`
+    /// — its own tree, so a layer can't land in a function's folder of the
+    /// same name.
+    pub(crate) fn lambda_layer_dir(&self, account: &str, layer_name: &str) -> std::path::PathBuf {
+        self.download_base_dir()
+            .join("lambda-layers")
+            .join(account)
+            .join(self.current_region.as_str())
+            .join(layer_name)
+    }
+
+    /// Where `d` saves things: config `download_dir`, else
+    /// `$XDG_CACHE_HOME/neboto` (`~/.cache/neboto`).
+    fn download_base_dir(&self) -> std::path::PathBuf {
+        if let Some(dir) = &self.download_dir {
+            return dir.clone();
+        }
+        std::env::var_os("XDG_CACHE_HOME")
             .map(std::path::PathBuf::from)
             .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".cache")))
-            .unwrap_or_else(std::env::temp_dir);
-        base.join("neboto").join("lambda").join(function_name)
+            .unwrap_or_else(std::env::temp_dir)
+            .join("neboto")
+    }
+
+    /// One function's downloads: `<base>/lambda/<account>/<region>/<function>`,
+    /// so the same name in dev and prod (or two regions) never share a folder.
+    pub(crate) fn lambda_code_dir(&self, function_name: &str) -> std::path::PathBuf {
+        let account = self.account_id.clone().unwrap_or_else(|| "unknown-account".to_string());
+        self.download_base_dir()
+            .join("lambda")
+            .join(account)
+            .join(self.current_region.as_str())
+            .join(function_name)
     }
 
     /// `d` on an invoice's detail pane: download the PDF via a fresh
-    /// presigned `GetInvoicePdf` URL to `~/.cache/neboto/invoices/<id>.pdf`,
-    /// then reveal the path (copied to clipboard) — mirrors Lambda's Code
-    /// download.
+    /// presigned `GetInvoicePdf` URL to `<download dir>/invoices/<id>.pdf`
+    /// (`download_base_dir`), then reveal the path (copied to clipboard) —
+    /// mirrors Lambda's code download.
     fn trigger_invoice_pdf_download(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
         use crate::aws::services::invoicing::Invoice;
         let invoice_id = match self
@@ -30908,7 +31362,7 @@ impl App {
         if self.invoice_pdf_downloading.is_some() {
             return; // a download is already in flight
         }
-        let dest = Self::invoice_pdf_cache_dir().join(format!("{}.pdf", invoice_id));
+        let dest = self.download_base_dir().join("invoices").join(format!("{}.pdf", invoice_id));
         self.invoice_pdf_downloading = Some(invoice_id.clone());
         self.success_message = Some(format!("Downloading invoice {invoice_id}…"));
         self.success_message_time = Some(Instant::now());
@@ -30921,15 +31375,6 @@ impl App {
                 .map_err(crate::error::Error::message);
             let _ = tx.send(crate::event::Event::InvoicePdfDownloaded { invoice_id, result });
         });
-    }
-
-    /// `~/.cache/neboto/invoices` (honours `$XDG_CACHE_HOME`).
-    fn invoice_pdf_cache_dir() -> std::path::PathBuf {
-        let base = std::env::var_os("XDG_CACHE_HOME")
-            .map(std::path::PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".cache")))
-            .unwrap_or_else(std::env::temp_dir);
-        base.join("neboto").join("invoices")
     }
 
     pub fn is_selected_rds_instance(&self) -> bool {
@@ -34248,6 +34693,11 @@ impl App {
                 hint: Some("DataSync publishes these only while an execution runs — widen the range to cover a run"),
                 ..target("DataSync task", "AWS/DataSync", dim("TaskId", t.task_id()), m::DATASYNC_TASK)
             }
+        } else if let Some(c) = is!(s::synthetics::SynCanary) {
+            MetricTarget {
+                hint: Some("Published once per run — a stopped canary draws nothing"),
+                ..target("Synthetics canary", "CloudWatchSynthetics", dim("CanaryName", &c.name), m::SYNTHETICS_CANARY)
+            }
         } else if let Some(b) = is!(s::mq::MqBroker) {
             let dims = dim("Broker", &b.metric_broker());
             if b.is_rabbit() {
@@ -34666,10 +35116,7 @@ impl App {
             // started — and `LazyMap`'s contains-guard means nothing ever
             // retries it. Worst on a type whose first section is lazy (a CW
             // dashboard's Widgets), where the whole pane sits there loading.
-            if !self.details_focused {
-                self.reset_detail_section_to_default(event_tx);
-            }
-            self.details_focused = true;
+            self.focus_details_for_view(event_tx);
             self.chart_timeline = None;
             self.seed_chart_markers(event_tx);
         }
@@ -34877,6 +35324,8 @@ impl App {
                 SsmModalStage::Menu => Modal::SsmMenu,
                 SsmModalStage::Input(_) => Modal::SsmInput,
             }
+        } else if self.lambda_download.is_some() {
+            Modal::LambdaDownload
         } else if self.info_card.is_some() {
             Modal::InfoCard
         } else if self.help_visible {
@@ -34903,6 +35352,7 @@ impl App {
             Modal::Quota => &mut self.quota_service_selector.selected_index,
             Modal::CostKey => &mut self.cost_key_picker.selected_index,
             Modal::SsmMenu => &mut self.ssm_session_modal.menu_index,
+            Modal::LambdaDownload => &mut self.lambda_download.as_mut()?.selected,
             Modal::JumpList => &mut self.jump_list_selected,
             Modal::Bookmarks => &mut self.bookmarks_selected,
             Modal::Macros => &mut self.macro_picker_selected,
@@ -35051,7 +35501,12 @@ impl App {
                     }
                 }
             }
-            PaneView::LogTail => return false,
+            PaneView::LogTail => {
+                if self.log_tail.expanded.is_some() {
+                    return false;
+                }
+                self.log_tail.select_event(idx);
+            }
         }
         true
     }
@@ -35078,6 +35533,15 @@ impl App {
         }
         let press = |code| KeyEvent::new(code, KeyModifiers::NONE);
         let (col, row) = (mouse.column, mouse.row);
+        // A click outside the charts (a list row, a tab) closes them and
+        // then does what it would with them shut: the caller carries on.
+        if view == PaneView::Metrics
+            && mouse.kind == MouseEventKind::Down(MouseButton::Left)
+            && self.popup_hits.borrow().charts.is_some_and(|a| !point_in(a, col, row))
+        {
+            self.close_metrics_in_pane();
+            return Ok(false);
+        }
         let (inside, hit) = {
             let hits = self.popup_hits.borrow();
             (
@@ -35626,6 +36090,36 @@ impl App {
 
     /// `(log group, title)` for `t` on a broker — `None` while CloudWatch
     /// logging is off.
+    fn selected_syn_canary(&self) -> Option<&crate::aws::services::synthetics::SynCanary> {
+        self.get_selected_resource()?
+            .as_any()
+            .downcast_ref::<crate::aws::services::synthetics::SynCanary>()
+    }
+
+    /// `(log group, canary)` for `t`: the Lambda function each run invokes.
+    fn selected_syn_canary_log(&self) -> Option<(String, String)> {
+        let c = self.selected_syn_canary()?;
+        Some((c.log_group()?, c.name.clone()))
+    }
+
+    /// A canary's recent runs — the Runs section and the Overview preview.
+    pub(crate) fn trigger_synthetics_runs_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        let Some(name) = self.selected_syn_canary().map(|c| c.name.clone()) else {
+            return;
+        };
+        let client = self.aws_clients.synthetics_client();
+        self.trigger_lazy(
+            |app| &mut app.lazy.synthetics_runs,
+            name.clone(),
+            event_tx,
+            async move {
+                crate::aws::services::synthetics::fetch_canary_runs(client, name)
+                    .await
+                    .map_err(|e| format!("Runs unavailable: {}", e))
+            },
+        );
+    }
+
     fn selected_mq_broker_log(&self) -> Option<(String, String)> {
         let b = self.selected_mq_broker()?;
         Some((b.log_group()?, b.name().to_string()))
@@ -36160,10 +36654,17 @@ fn pretty_json(s: &str) -> String {
 /// Write downloaded object bytes into the working directory using the object's
 /// basename. If that file already exists, a `-<epoch>` suffix is inserted before
 /// the extension to avoid clobbering. Returns the path written.
-fn write_download(key: &str, bytes: &[u8]) -> std::io::Result<std::path::PathBuf> {
+/// Save a downloaded S3 object as its basename in `dir` (config
+/// `download_dir`, created on demand) or, unset, the working directory —
+/// never over an existing file.
+fn write_download(dir: Option<&std::path::Path>, key: &str, bytes: &[u8]) -> std::io::Result<std::path::PathBuf> {
     let name = basename(key);
     let name = if name.is_empty() { "download".to_string() } else { name };
-    let mut path = std::path::PathBuf::from(&name);
+    let dir = dir.unwrap_or(std::path::Path::new(""));
+    if !dir.as_os_str().is_empty() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut path = dir.join(&name);
     if path.exists() {
         let secs = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -36172,7 +36673,7 @@ fn write_download(key: &str, bytes: &[u8]) -> std::io::Result<std::path::PathBuf
         let alt = match name.rsplit_once('.') {
             Some((stem, ext)) => format!("{}-{}.{}", stem, secs, ext),
             None => format!("{}-{}", name, secs)};
-        path = std::path::PathBuf::from(alt);
+        path = dir.join(alt);
     }
     std::fs::write(&path, bytes)?;
     Ok(path)

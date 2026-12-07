@@ -2,46 +2,101 @@ use super::*;
 
 // ── FSx File System split pane ─────────────────────────────────────────────────
 
+/// Rows past this in an FSx file-system group get a `· N more` line.
+const FSX_GROUP_CAP: usize = 8;
+
+/// The Endpoints group: how clients and admins reach the file system.
+/// Shared by the Overview and Network so the two can't drift.
+fn fsx_endpoint_rows(fs: &crate::aws::services::fsx::FsxFileSystem) -> Vec<(String, String)> {
+    let mut rows = Vec::new();
+    if fs.endpoint_rows.is_empty() {
+        return rows;
+    }
+    rows.push((String::new(), String::new()));
+    rows.push(("Endpoints".to_string(), String::new()));
+    rows.extend(fs.endpoint_rows.iter().cloned());
+    if fs.file_system_type == "ONTAP" {
+        rows.push((String::new(), "· NFS, SMB and iSCSI endpoints are on each SVM (sub-tab 3)".to_string()));
+    }
+    rows
+}
+
+/// An Updates group over `actions`, capped.
+fn fsx_action_rows<'a>(
+    title: &str,
+    actions: impl Iterator<Item = &'a crate::aws::services::fsx::FsxAdminAction>,
+) -> Vec<(String, String)> {
+    let all: Vec<_> = actions.collect();
+    if all.is_empty() {
+        return Vec::new();
+    }
+    let mut rows = vec![(String::new(), String::new()), (title.to_string(), String::new())];
+    for a in all.iter().take(FSX_GROUP_CAP) {
+        rows.push((a.kind.clone(), a.summary()));
+    }
+    if all.len() > FSX_GROUP_CAP {
+        rows.push((String::new(), format!("· {} more", all.len() - FSX_GROUP_CAP)));
+    }
+    rows
+}
+
 pub fn fsx_section_lines(
     fs: &crate::aws::services::fsx::FsxFileSystem,
     section: FsxDetailSection,
     volumes: Option<&crate::lazy::Lazy<Vec<crate::aws::services::fsx::FsxVolume>>>,
     backups: Option<&crate::lazy::Lazy<Vec<crate::aws::services::fsx::FsxBackup>>>,
+    repos: &[&crate::aws::services::fsx::FsxDataRepo],
 ) -> Vec<(String, String)> {
-    use crate::aws::services::fsx::FsxConfig;
+    let opt = |k: &str, v: &str, rows: &mut Vec<(String, String)>| {
+        if !v.is_empty() {
+            rows.push((k.to_string(), v.to_string()));
+        }
+    };
     match section {
         FsxDetailSection::Volumes => fsx_volumes_lines(volumes),
         FsxDetailSection::Backups => fsx_backups_lines(backups),
         FsxDetailSection::Overview => {
             let mut rows = vec![
                 ("File System ID".to_string(), fs.file_system_id.clone()),
+                ("Name".to_string(), fs.fs_name.clone()),
                 ("ARN".to_string(), fs.arn.clone()),
-                ("Type".to_string(), fs.file_system_type.clone()),
-                ("Lifecycle".to_string(), fs.lifecycle.clone()),
             ];
+            let ty = if fs.type_version.is_empty() {
+                fs.file_system_type.clone()
+            } else {
+                format!("{} {}", fs.file_system_type, fs.type_version)
+            };
+            rows.push(("Type".to_string(), ty));
+            rows.push(("Lifecycle".to_string(), fs.lifecycle.clone()));
             if !fs.failure_details.is_empty() {
-                rows.push(("Failure Reason".to_string(), fs.failure_details.clone()));
+                rows.push(("Failure Reason".to_string(), format!("✗ {}", fs.failure_details)));
             }
+            opt("Deployment Type", &fs.deployment_type, &mut rows);
             rows.push(("Storage Capacity".to_string(), format!("{} GiB", fs.storage_capacity_gib)));
             rows.push(("Storage Type".to_string(), fs.storage_type.clone()));
-            let tp = fs.throughput_mbps();
-            if tp > 0 {
-                rows.push(("Throughput".to_string(), format!("{} MB/s", tp)));
+            if fs.throughput_mbps > 0 {
+                rows.push(("Throughput".to_string(), format!("{} MB/s", fs.throughput_mbps)));
             }
-            if !fs.dns_name.is_empty() {
-                rows.push(("DNS Name".to_string(), fs.dns_name.clone()));
-            }
-            if !fs.kms_key_id.is_empty() {
-                rows.push(("KMS Key".to_string(), fs.kms_key_id.clone()));
-            }
+            opt("KMS Key", &fs.kms_key_id, &mut rows);
             rows.push(("Created".to_string(), fs.creation_time.clone()));
+            rows.extend(fsx_endpoint_rows(fs));
+            rows.extend(fsx_action_rows("Updates in Progress", fs.admin_actions.iter().filter(|a| a.in_flight())));
+            if !repos.is_empty() {
+                rows.push((String::new(), String::new()));
+                rows.push((format!("Data Repositories ({})", repos.len()), String::new()));
+                for r in repos.iter().take(FSX_GROUP_CAP) {
+                    rows.push(fsx_data_repo_row(r));
+                }
+                if repos.len() > FSX_GROUP_CAP {
+                    rows.push((String::new(), format!("· {} more — Data Repositories tab (5)", repos.len() - FSX_GROUP_CAP)));
+                }
+            }
             rows
         }
         FsxDetailSection::Network => {
             let mut rows = vec![];
-            if !fs.vpc_id.is_empty() {
-                rows.push(("VPC".to_string(), fs.vpc_id.clone()));
-            }
+            opt("VPC", &fs.vpc_id, &mut rows);
+            rows.extend(fs.network_rows.iter().cloned());
             if !fs.subnet_ids.is_empty() {
                 rows.push(("".to_string(), "".to_string()));
                 rows.push(("Subnets".to_string(), "".to_string()));
@@ -56,72 +111,16 @@ pub fn fsx_section_lines(
                     rows.push(("  ".to_string(), eni.clone()));
                 }
             }
-            // Type-specific network info
-            match &fs.config {
-                FsxConfig::Windows(w) => {
-                    if !w.preferred_file_server_ip.is_empty() {
-                        rows.push(("".to_string(), "".to_string()));
-                        rows.push(("Preferred File Server IP".to_string(), w.preferred_file_server_ip.clone()));
-                    }
-                }
-                FsxConfig::Ontap(o)
-                    if !o.endpoint_ip_address_range.is_empty() => {
-                        rows.push(("".to_string(), "".to_string()));
-                        rows.push(("Endpoint IP Range".to_string(), o.endpoint_ip_address_range.clone()));
-                    }
-                _ => {}
-            }
+            rows.extend(fsx_endpoint_rows(fs));
             rows
         }
         FsxDetailSection::Configuration => {
-            match &fs.config {
-                FsxConfig::Windows(w) => vec![
-                    ("Windows Configuration".to_string(), "".to_string()),
-                    ("".to_string(), "".to_string()),
-                    ("Deployment Type".to_string(), w.deployment_type.clone()),
-                    ("Throughput".to_string(), format!("{} MB/s", w.throughput_capacity_mbps)),
-                    ("Active Directory".to_string(), w.active_directory_id.clone()),
-                    ("Preferred Server IP".to_string(), w.preferred_file_server_ip.clone()),
-                    ("Backup Retention".to_string(), format!("{} days", w.automatic_backup_retention_days)),
-                ],
-                FsxConfig::Lustre(l) => {
-                    let mut rows = vec![
-                        ("Lustre Configuration".to_string(), "".to_string()),
-                        ("".to_string(), "".to_string()),
-                        ("Deployment Type".to_string(), l.deployment_type.clone()),
-                    ];
-                    if l.per_unit_storage_throughput > 0 {
-                        rows.push(("Per-Unit Throughput".to_string(), format!("{} MB/s/TiB", l.per_unit_storage_throughput)));
-                    }
-                    if !l.mount_name.is_empty() {
-                        rows.push(("Mount Name".to_string(), l.mount_name.clone()));
-                    }
-                    if l.data_repo_count > 0 {
-                        rows.push(("Data Repo Associations".to_string(), l.data_repo_count.to_string()));
-                    }
-                    rows
-                }
-                FsxConfig::Ontap(o) => vec![
-                    ("ONTAP Configuration".to_string(), "".to_string()),
-                    ("".to_string(), "".to_string()),
-                    ("Deployment Type".to_string(), o.deployment_type.clone()),
-                    ("Throughput".to_string(), format!("{} MB/s", o.throughput_capacity_mbps)),
-                    ("Endpoint IP Range".to_string(), o.endpoint_ip_address_range.clone()),
-                    ("".to_string(), "".to_string()),
-                    ("  See the Volumes section (2) for this file system's volumes".to_string(), "".to_string()),
-                ],
-                FsxConfig::OpenZfs(z) => vec![
-                    ("OpenZFS Configuration".to_string(), "".to_string()),
-                    ("".to_string(), "".to_string()),
-                    ("Deployment Type".to_string(), z.deployment_type.clone()),
-                    ("Throughput".to_string(), format!("{} MB/s", z.throughput_capacity_mbps)),
-                    ("Root Volume ID".to_string(), z.root_volume_id.clone()),
-                    ("Copy Tags to Backups".to_string(), if z.copy_tags_to_backups { "Yes" } else { "No" }.to_string()),
-                ],
-                FsxConfig::Unknown => vec![
-                    ("".to_string(), "Unknown file system type".to_string()),
-                ],
+            let mut rows = fs.config_rows.clone();
+            if rows.is_empty() {
+                rows.push((String::new(), "No configuration for this file system type".to_string()));
             }
+            rows.extend(fsx_action_rows("Updates", fs.admin_actions.iter()));
+            rows
         }
         FsxDetailSection::Tags => tag_rows(&fs.tags),
     }
@@ -133,6 +132,7 @@ pub fn fsx_volume_section_lines(
     vol: &crate::aws::services::fsx::FsxVolume,
     section: FsxVolumeDetailSection,
     detail: Option<&crate::lazy::Lazy<crate::aws::services::fsx::FsxVolumeSnapshot>>,
+    snapshots: &[&crate::aws::services::fsx::FsxSnapshot],
 ) -> Vec<(String, String)> {
     use crate::aws::services::efs::fmt_bytes;
 
@@ -155,9 +155,7 @@ pub fn fsx_volume_section_lines(
             if !vol.svm_id.is_empty() {
                 rows.push(("SVM".to_string(), vol.svm_id.clone()));
             }
-            for note in &vol.notes {
-                rows.push(("  ".to_string(), note.clone()));
-            }
+            rows.extend(vol.config_rows.iter().cloned());
             rows
         }
         FsxVolumeDetailSection::Live => {
@@ -211,6 +209,17 @@ pub fn fsx_volume_section_lines(
                 String::new(),
             ));
             rows
+        }
+        FsxVolumeDetailSection::Snapshots => {
+            if snapshots.is_empty() {
+                let why = if vol.volume_type == "ONTAP" {
+                    "ONTAP snapshots are kept inside ONTAP; FSx's API doesn't list them"
+                } else {
+                    "No snapshots of this volume"
+                };
+                return vec![(String::new(), why.to_string())];
+            }
+            snapshots.iter().map(|s| fsx_snapshot_row(s)).collect()
         }
         FsxVolumeDetailSection::Tags => tag_rows(&vol.tags),
     }
@@ -398,5 +407,217 @@ pub(super) fn render_fsx_volume_split(
         name,
         &vol.volume_type,
         &descriptor_tabs(app, &crate::aws::services::fsx::FSX_VOLUME_SECTIONS),
+    );
+}
+
+// ── FSx SVM split pane ─────────────────────────────────────────────────────────
+
+/// One line per volume: the name keyed, then id · size · junction path ·
+/// lifecycle (the id makes `⏎` jump to it). Shared by the Overview preview
+/// and the Volumes section so the two can't drift.
+fn fsx_svm_volume_row(v: &crate::aws::services::fsx::FsxVolume) -> (String, String) {
+    let mut parts = vec![v.volume_id.clone()];
+    if v.size_bytes > 0 {
+        parts.push(crate::aws::services::efs::fmt_bytes(v.size_bytes));
+    }
+    if !v.path.is_empty() {
+        parts.push(v.path.clone());
+    }
+    parts.push(v.lifecycle.clone());
+    let name = if v.name.is_empty() { v.volume_id.clone() } else { v.name.clone() };
+    (name, parts.join(" · "))
+}
+
+pub fn fsx_svm_section_lines(
+    svm: &crate::aws::services::fsx::FsxSvm,
+    section: FsxSvmDetailSection,
+    volumes: &[&crate::aws::services::fsx::FsxVolume],
+) -> Vec<(String, String)> {
+    let opt = |k: &str, v: &str, rows: &mut Vec<(String, String)>| {
+        if !v.is_empty() {
+            rows.push((k.to_string(), v.to_string()));
+        }
+    };
+    match section {
+        FsxSvmDetailSection::Overview => {
+            let mut rows = vec![
+                ("SVM ID".to_string(), svm.svm_id.clone()),
+                ("Name".to_string(), svm.name.clone()),
+                ("ARN".to_string(), svm.arn.clone()),
+                ("File System".to_string(), svm.file_system_id.clone()),
+                ("Lifecycle".to_string(), svm.lifecycle.clone()),
+            ];
+            if !svm.transition_reason.is_empty() {
+                rows.push(("Last Transition".to_string(), format!("⚠ {}", svm.transition_reason)));
+            }
+            opt("Subtype", &svm.subtype, &mut rows);
+            opt("Root Security Style", &svm.root_volume_security_style, &mut rows);
+            opt("UUID", &svm.uuid, &mut rows);
+            opt("Created", &svm.creation_time, &mut rows);
+            if !svm.endpoint_rows.is_empty() {
+                rows.push((String::new(), String::new()));
+                rows.push(("Endpoints".to_string(), String::new()));
+                rows.extend(svm.endpoint_rows.iter().cloned());
+            }
+            rows.push((String::new(), String::new()));
+            rows.push(("Active Directory".to_string(), String::new()));
+            if svm.ad_rows.is_empty() {
+                rows.push((String::new(), "Not joined to a domain".to_string()));
+            } else {
+                rows.extend(svm.ad_rows.iter().cloned());
+            }
+            if !volumes.is_empty() {
+                rows.push((String::new(), String::new()));
+                rows.push((format!("Volumes ({})", volumes.len()), String::new()));
+                for v in volumes.iter().take(FSX_GROUP_CAP) {
+                    rows.push(fsx_svm_volume_row(v));
+                }
+                if volumes.len() > FSX_GROUP_CAP {
+                    rows.push((
+                        String::new(),
+                        format!("· {} more — 2 Volumes", volumes.len() - FSX_GROUP_CAP),
+                    ));
+                }
+            }
+            rows
+        }
+        FsxSvmDetailSection::Volumes => {
+            if volumes.is_empty() {
+                return vec![(String::new(), "No volumes on this SVM".to_string())];
+            }
+            volumes.iter().map(|v| fsx_svm_volume_row(v)).collect()
+        }
+        FsxSvmDetailSection::Tags => tag_rows(&svm.tags),
+    }
+}
+
+pub(super) fn render_fsx_svm_split(
+    app: &App,
+    svm: &crate::aws::services::fsx::FsxSvm,
+    area: Rect,
+    frame: &mut Frame,
+) {
+    let name = if svm.name.is_empty() { &svm.svm_id } else { &svm.name };
+    render_simple_split(
+        app,
+        area,
+        frame,
+        "FSx SVM",
+        name,
+        &svm.file_system_id,
+        &descriptor_tabs(app, &crate::aws::services::fsx::FSX_SVM_SECTIONS),
+    );
+}
+
+// ── FSx snapshot and data repository panes ─────────────────────────────────────
+
+/// A volume's snapshot as one row: name, then id · created · lifecycle (the
+/// id makes `⏎` jump to it).
+fn fsx_snapshot_row(s: &crate::aws::services::fsx::FsxSnapshot) -> (String, String) {
+    let name = if s.name.is_empty() { s.snapshot_id.clone() } else { s.name.clone() };
+    (name, format!("{} · {} · {}", s.snapshot_id, s.creation_time, s.lifecycle))
+}
+
+/// A data repository as one row: the file system path, then where it
+/// links and its id.
+fn fsx_data_repo_row(r: &crate::aws::services::fsx::FsxDataRepo) -> (String, String) {
+    let mut v = format!("{} · {}", r.repository_path, r.association_id);
+    if r.lifecycle != "AVAILABLE" {
+        v.push_str(&format!(" · {}", r.lifecycle));
+    }
+    (r.local_path.clone(), v)
+}
+
+pub fn fsx_snapshot_section_lines(
+    snap: &crate::aws::services::fsx::FsxSnapshot,
+    section: FsxSnapshotDetailSection,
+) -> Vec<(String, String)> {
+    match section {
+        FsxSnapshotDetailSection::Overview => {
+            let mut rows = vec![
+                ("Snapshot ID".to_string(), snap.snapshot_id.clone()),
+                ("Name".to_string(), snap.name.clone()),
+                ("ARN".to_string(), snap.arn.clone()),
+                ("Volume".to_string(), snap.volume_id.clone()),
+                ("Lifecycle".to_string(), snap.lifecycle.clone()),
+                ("Created".to_string(), snap.creation_time.clone()),
+            ];
+            if !snap.transition_reason.is_empty() {
+                rows.push(("Last Transition".to_string(), format!("⚠ {}", snap.transition_reason)));
+            }
+            rows.extend(fsx_action_rows("Updates", snap.admin_actions.iter()));
+            rows
+        }
+        FsxSnapshotDetailSection::Tags => tag_rows(&snap.tags),
+    }
+}
+
+pub fn fsx_data_repo_section_lines(
+    repo: &crate::aws::services::fsx::FsxDataRepo,
+    section: FsxDataRepoDetailSection,
+) -> Vec<(String, String)> {
+    match section {
+        FsxDataRepoDetailSection::Overview => {
+            let mut rows = vec![("Association ID".to_string(), repo.association_id.clone())];
+            if !repo.arn.is_empty() {
+                rows.push(("ARN".to_string(), repo.arn.clone()));
+            }
+            if !repo.file_system_id.is_empty() {
+                rows.push(("File System".to_string(), repo.file_system_id.clone()));
+            }
+            if !repo.file_cache_id.is_empty() {
+                rows.push(("File Cache".to_string(), repo.file_cache_id.clone()));
+            }
+            rows.push(("Lifecycle".to_string(), repo.lifecycle.clone()));
+            if !repo.failure.is_empty() {
+                rows.push(("Failure".to_string(), format!("✗ {}", repo.failure)));
+            }
+            rows.push(("Path".to_string(), repo.local_path.clone()));
+            rows.push(("Repository".to_string(), repo.repository_path.clone()));
+            if !repo.creation_time.is_empty() {
+                rows.push(("Created".to_string(), repo.creation_time.clone()));
+            }
+            if !repo.config_rows.is_empty() {
+                rows.push((String::new(), String::new()));
+                rows.extend(repo.config_rows.iter().cloned());
+            }
+            rows
+        }
+        FsxDataRepoDetailSection::Tags => tag_rows(&repo.tags),
+    }
+}
+
+pub(super) fn render_fsx_snapshot_split(
+    app: &App,
+    snap: &crate::aws::services::fsx::FsxSnapshot,
+    area: Rect,
+    frame: &mut Frame,
+) {
+    let name = if snap.name.is_empty() { &snap.snapshot_id } else { &snap.name };
+    render_simple_split(
+        app,
+        area,
+        frame,
+        "FSx Snapshot",
+        name,
+        &snap.volume_id,
+        &descriptor_tabs(app, &crate::aws::services::fsx::FSX_SNAPSHOT_SECTIONS),
+    );
+}
+
+pub(super) fn render_fsx_data_repo_split(
+    app: &App,
+    repo: &crate::aws::services::fsx::FsxDataRepo,
+    area: Rect,
+    frame: &mut Frame,
+) {
+    render_simple_split(
+        app,
+        area,
+        frame,
+        "FSx Data Repository",
+        &repo.link(),
+        &repo.association_id,
+        &descriptor_tabs(app, &crate::aws::services::fsx::FSX_DATA_REPO_SECTIONS),
     );
 }

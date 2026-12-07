@@ -82,6 +82,11 @@ pub struct Config {
     /// export). Default: the working directory. The `NEBOTO_EXPORT_DIR`
     /// environment variable overrides it.
     pub export_dir: Option<String>,
+    /// Where `d` saves what it downloads — Lambda code, invoice PDFs, S3
+    /// objects (`~/` expanded, created on demand). Default: Lambda code and
+    /// invoices under `$XDG_CACHE_HOME/neboto` (`~/.cache/neboto`), S3
+    /// objects in the working directory.
+    pub download_dir: Option<String>,
     /// Where SSM / ECS Exec sessions open: `"auto"` (default — tmux window,
     /// then a new terminal window, then the current terminal), `"window"`
     /// (always a new tmux / terminal window; static env keys are handed over

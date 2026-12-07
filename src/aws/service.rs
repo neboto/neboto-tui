@@ -74,6 +74,7 @@ pub enum ServiceType {
     Redshift,
     Batch,
     XRay,
+    Synthetics,
     Changes,
     Dms,
     DocumentDB,
@@ -164,6 +165,7 @@ impl ServiceType {
             ServiceType::Redshift,
             ServiceType::Batch,
             ServiceType::XRay,
+            ServiceType::Synthetics,
             ServiceType::Changes,
             ServiceType::Dms,
             ServiceType::DocumentDB,
@@ -292,6 +294,7 @@ impl ServiceType {
             ServiceType::CloudFormation
             | ServiceType::CloudWatch
             | ServiceType::XRay
+            | ServiceType::Synthetics
             | ServiceType::Changes
             | ServiceType::CloudTrail
             | ServiceType::Config
@@ -325,6 +328,7 @@ impl ServiceType {
             ServiceType::Acm => "ACM",
             ServiceType::CloudWatch => "CloudWatch",
             ServiceType::XRay => "X-Ray",
+            ServiceType::Synthetics => "CloudWatch Synthetics",
             ServiceType::Changes => "Changes",
             ServiceType::IAM => "IAM",
             ServiceType::Organizations => "Organizations",
@@ -412,6 +416,7 @@ impl ServiceType {
             ServiceType::Acm => "ACM",
             ServiceType::CloudWatch => "CW",
             ServiceType::XRay => "XRAY",
+            ServiceType::Synthetics => "SYN",
             ServiceType::Changes => "CHG",
             ServiceType::IAM => "IAM",
             ServiceType::Organizations => "Org",
@@ -498,6 +503,7 @@ impl ServiceType {
             ServiceType::Acm => "ACM Certificates",
             ServiceType::CloudWatch => "CloudWatch Alarms & Logs",
             ServiceType::XRay => "Service Map, Traces, Groups, Sampling Rules",
+            ServiceType::Synthetics => "Canaries, Last Run, Run History",
             ServiceType::Changes => "Recent changes: CloudTrail writes, Config, deploys, scaling, RDS events",
             ServiceType::IAM => "IAM Roles, Policies, Users & Groups",
             ServiceType::Organizations => "Organizations Accounts, OUs & SCPs",
@@ -589,6 +595,7 @@ impl ServiceType {
             "acm" | "certs" | "certificates" | "tls" | "ssl" => Some(ServiceType::Acm),
             "cw" | "cloudwatch" | "alarms" | "logs" => Some(ServiceType::CloudWatch),
             "xray" | "x-ray" | "traces" | "tracing" | "servicemap" => Some(ServiceType::XRay),
+            "synthetics" | "syn" | "canary" | "canaries" => Some(ServiceType::Synthetics),
             "changes" | "changed" | "whatchanged" => Some(ServiceType::Changes),
             "iam" | "roles" | "policies" => Some(ServiceType::IAM),
             "orgs" | "organizations" | "org" | "accounts" | "ous" | "scps" => {
@@ -710,6 +717,7 @@ impl ServiceType {
             ServiceType::Acm => "@acm",
             ServiceType::CloudWatch => "@cw",
             ServiceType::XRay => "@xray",
+            ServiceType::Synthetics => "@synthetics",
             ServiceType::Changes => "@changes",
             ServiceType::IAM => "@iam",
             ServiceType::Organizations => "@orgs",

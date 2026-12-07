@@ -117,6 +117,13 @@ and runs `Search("*")` from that index's region.
   (`in_pane_view_typing` — a new text input needs a line there); charts
   come back through `NavLens::Metrics`, the object browser through
   `s3_object_path`, other views as the pane behind them.
+- **Open link** (`Ctrl-Y`, `open::Link`, `App::copy_open_link`): copies
+  `neboto -r … [-p …] open <svc> <id> [--section …|--charts … --metric …]
+  [--full]` for the selected row — the same place `|` hands over, but
+  built from `open`'s public flags only (never `--at`), so a pasted link
+  survives upgrades. It's checked beside `|`, so it works over every
+  in-pane view except while typing. An assumed org role is left out, as
+  with `C`, and the toast says the link opens in the base account.
 - **CLI command copy** (`C`, either pane; `src/aws/cli_actions.rs`, picker
   `cli_picker.rs`): `Resource::cli_command()` returns the per-type **read**
   command (`aws ec2 describe-instances --instance-ids …`) — always the first
@@ -281,7 +288,13 @@ card edit.
   swallowed. Their renderers record the view rect + visible rows into the
   same `popup_hits`; a new in-pane view needs `open_pane_view` /
   `select_pane_view_row` arms. The hand-built metrics kinds take only the right-click; the spec view's
-  metric rows and breakdown tables (a web ACL's rules) take clicks and the wheel. The README's Mouse
+  metric rows and breakdown tables (a web ACL's rules) take clicks and the wheel.
+  The charts are the one view a left click **outside** reaches past: it
+  closes them (`PopupHits.charts`, the rect they drew in) and then acts as
+  it would with them shut — a list row, a tab. Their keys likewise let
+  `⌫`/`Ctrl-O`/`Ctrl-F`/`` ` `` through to history (`jump_to_location`
+  closes them; a place left with them open reopens them through its lens)
+  and take `h`/`←` as close-and-go-to-the-list. The README's Mouse
   table and the `?` help's Mouse section list the gestures; keep them in
   step. `mouse_smash_never_panics` clicks every recorded region over every
   mock.

@@ -177,6 +177,9 @@ pub struct LazyStore {
     // ── Lambda / RDS ─────────────────────────────────────────────────────
     /// A function's GetFunction code metadata, keyed by function ARN.
     pub lambda_code: LazyMap<Box<crate::aws::services::lambda::LambdaCodeInfo>>,
+    /// A function's aliases + published versions for the `d` download menu,
+    /// keyed by function ARN.
+    pub lambda_qualifiers: LazyMap<Vec<crate::aws::services::lambda::LambdaQualifier>>,
     /// A function's event source mappings, keyed by function ARN.
     pub lambda_esms: LazyMap<Vec<crate::aws::services::lambda::LambdaEsmInfo>>,
     /// EventBridge rules that target a function (the push-trigger side of
@@ -463,6 +466,9 @@ pub struct LazyStore {
     pub datasync_location_config: LazyMap<crate::aws::services::datasync::LocationConfig>,
     /// Amazon MQ configuration Document section (the latest revision's file),
     /// keyed by configuration id.
+    /// Synthetics canary Runs section (and the Overview's recent-runs
+    /// preview), keyed by canary name.
+    pub synthetics_runs: LazyMap<Vec<crate::aws::services::synthetics::SynRun>>,
     pub mq_config_document: LazyMap<crate::aws::services::mq::MqConfigDocument>,
     /// Amazon MQ configuration Revisions section, keyed by configuration id.
     pub mq_config_revisions: LazyMap<Vec<crate::aws::services::mq::MqRevision>>,

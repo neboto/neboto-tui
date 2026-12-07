@@ -87,6 +87,9 @@ script `--at`.
   them, exit 2) and restores it like `'` would — its own sub-tab, section,
   lens, region and credentials. It starts on the bookmark's service and
   region (unless `-r` says otherwise).
+- `Ctrl-Y` in the TUI writes an `open` command (`open::Link`); its
+  round-trip tests parse it through the real `Cli` and `plan`, so a flag
+  change that breaks copied links fails there.
 - TUI flags (`-w`, `--theme`, `--no-banner`…) are top-level, not global:
   they go **before** `open`. Making them global would have `ls`/`get`
   accept and ignore them.

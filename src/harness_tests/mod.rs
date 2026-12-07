@@ -42,14 +42,17 @@ mod cloudfront_test;
 mod cognito_test;
 mod nfw_test;
 mod mq_test;
+mod synthetics_test;
 mod apiportal_test;
 mod docdb_neptune_test;
+mod rds_proxy_test;
 mod privatelink_test;
 mod dms_test;
 mod org_assume_hint_test;
 mod appsync_test;
 mod beanstalk_test;
 mod s3tables_jump_test;
+mod fsx_svm_test;
 mod spec_metrics_test;
 mod ec2_lb_test;
 mod xray_test;
@@ -78,6 +81,10 @@ mod mouse_first_run_test;
 mod mouse_modals_test;
 mod mouse_misc_test;
 mod mouse_pane_views_test;
+mod pane_view_focus_test;
+mod charts_nav_test;
+mod lambda_download_test;
+mod open_link_test;
 mod tgw_route_table_overview_test;
 mod tgw_attachment_test;
 mod shared_in_test;
@@ -120,7 +127,7 @@ pub(crate) fn all_mocks() -> Vec<Mock> {
     // an empty Vec after a bad merge). 140 walk! types were covered when this
     // was written — bump the floor when panes are added, never lower it.
     assert!(
-        out.len() >= 187,
+        out.len() >= 188,
         "mock registry shrank to {} entries — a mocks_* batch file lost coverage",
         out.len()
     );

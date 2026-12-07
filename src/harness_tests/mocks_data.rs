@@ -7,6 +7,23 @@ use std::collections::HashMap;
 pub(super) fn mocks() -> Vec<Mock> {
     vec![
         (
+            ServiceType::Synthetics,
+            "SynCanary",
+            Box::new(svc::synthetics::SynCanary::from_sdk(
+                &aws_sdk_synthetics::types::Canary::builder()
+                    .id("0mock-canary-id")
+                    .name("mock-canary")
+                    .status(
+                        aws_sdk_synthetics::types::CanaryStatus::builder()
+                            .state(aws_sdk_synthetics::types::CanaryState::Running)
+                            .build(),
+                    )
+                    .runtime_version("syn-nodejs-puppeteer-9.1")
+                    .engine_arn("arn:aws:lambda:us-east-1:123456789012:function:cwsyn-mock-canary-0mock:1")
+                    .build(),
+            )),
+        ),
+        (
             ServiceType::Budgets,
             "BudgetItem",
             Box::new(svc::budgets::BudgetItem::from_sdk(
@@ -668,6 +685,7 @@ pub(super) fn mocks() -> Vec<Mock> {
                     .to_string(),
                 fs_name: "mock-fsx".to_string(),
                 file_system_type: "WINDOWS".to_string(),
+                type_version: String::new(),
                 lifecycle: "AVAILABLE".to_string(),
                 storage_capacity_gib: 32,
                 storage_type: "SSD".to_string(),
@@ -678,7 +696,12 @@ pub(super) fn mocks() -> Vec<Mock> {
                 kms_key_id: String::new(),
                 creation_time: String::new(),
                 failure_details: String::new(),
-                config: svc::fsx::FsxConfig::Unknown,
+                deployment_type: "MULTI_AZ_1".to_string(),
+                throughput_mbps: 32,
+                endpoint_rows: Vec::new(),
+                network_rows: Vec::new(),
+                config_rows: Vec::new(),
+                admin_actions: Vec::new(),
                 tags: HashMap::new(),
             }),
         ),
@@ -695,8 +718,61 @@ pub(super) fn mocks() -> Vec<Mock> {
                 path: "/mock".to_string(),
                 svm_id: "svm-0123456789abcdef0".to_string(),
                 notes: Vec::new(),
+                config_rows: Vec::new(),
                 used_bytes: None,
                 utilization_pct: None,
+                tags: HashMap::new(),
+            }),
+        ),
+        (
+            ServiceType::Fsx,
+            "FsxSvm",
+            Box::new(svc::fsx::FsxSvm {
+                svm_id: "svm-0123456789abcdef0".to_string(),
+                name: "mock-svm".to_string(),
+                arn: String::new(),
+                file_system_id: "fs-0123456789abcdef0".to_string(),
+                lifecycle: "CREATED".to_string(),
+                subtype: "DEFAULT".to_string(),
+                root_volume_security_style: "UNIX".to_string(),
+                uuid: String::new(),
+                creation_time: String::new(),
+                transition_reason: String::new(),
+                endpoint_rows: vec![("NFS IPs".to_string(), "10.0.1.20".to_string())],
+                ad_rows: Vec::new(),
+                tags: HashMap::new(),
+            }),
+        ),
+        (
+            ServiceType::Fsx,
+            "FsxSnapshot",
+            Box::new(svc::fsx::FsxSnapshot {
+                snapshot_id: "fsvolsnap-0123456789abcdef0".to_string(),
+                name: "nightly".to_string(),
+                arn: String::new(),
+                volume_id: "fsvol-0123456789abcdef0".to_string(),
+                lifecycle: "AVAILABLE".to_string(),
+                creation_time: String::new(),
+                created_secs: 0,
+                transition_reason: String::new(),
+                admin_actions: Vec::new(),
+                tags: HashMap::new(),
+            }),
+        ),
+        (
+            ServiceType::Fsx,
+            "FsxDataRepo",
+            Box::new(svc::fsx::FsxDataRepo {
+                association_id: "dra-0123456789abcdef0".to_string(),
+                arn: String::new(),
+                file_system_id: "fs-0123456789abcdef0".to_string(),
+                file_cache_id: String::new(),
+                lifecycle: "AVAILABLE".to_string(),
+                failure: String::new(),
+                local_path: "/ns1".to_string(),
+                repository_path: "s3://mock-bucket/data".to_string(),
+                creation_time: String::new(),
+                config_rows: Vec::new(),
                 tags: HashMap::new(),
             }),
         ),

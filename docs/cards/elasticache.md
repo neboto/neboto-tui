@@ -1,0 +1,27 @@
+# Amazon ElastiCache
+
+ElastiCache runs managed in-memory caches: Valkey, Redis OSS and Memcached. Applications use it to keep hot data close and cut load on a database.
+
+## Key ideas
+
+- **Replication group**: a Valkey or Redis OSS cache with a primary and replicas, possibly split into shards (cluster mode).
+- **Cache cluster**: a standalone Memcached cache or a single Redis node.
+- **Node type**: the instance size, which sets memory and network.
+- **Multi-AZ and automatic failover**: replicas in other zones that take over if the primary fails.
+- **Encryption**: at rest, and in transit with TLS. An AUTH token adds a password.
+
+## In neboto
+
+- One list, where each row is one logical cache: a replication group or a standalone cache cluster. The Type column says which.
+- The pane has Overview, Nodes, Network and Tags. Tags are fetched when you open them.
+- Overview shows status, engine, node type, the primary and reader endpoints, whether cluster mode is on, and Multi-AZ and failover.
+- It also shows the security basics: encryption at rest, encryption in transit and whether an AUTH token is set, with a red cross where off. The AUTH token value is never read. Snapshot retention and the maintenance window are shown as well.
+- **m** charts engine, memory and connection metrics for the primary node.
+- Serverless caches are not listed here.
+
+## Learn more
+
+- What is Amazon ElastiCache: https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/WhatIs.html
+- Replication groups: https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/Replication.html
+- Encryption in transit: https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/in-transit-encryption.html
+- Choosing a node size: https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/CacheNodes.SelectSize.html

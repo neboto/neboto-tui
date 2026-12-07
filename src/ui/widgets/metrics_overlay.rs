@@ -106,6 +106,7 @@ impl Drop for MarkerScope {
 /// With change markers on, the charts draw inside a marker context and the
 /// legend goes on the bottom border.
 pub fn render_metrics_in_pane(app: &App, kind: MetricsKind, area: Rect, frame: &mut Frame) {
+    app.popup_hits.borrow_mut().charts = Some(area);
     let timeline = app
         .chart_timeline
         .as_ref()

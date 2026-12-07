@@ -242,6 +242,7 @@
     "@sh",
     "@sqs",
     "@ssm",
+    "@synthetics",
     "@ta",
     "@tgw",
     "@transfer",
@@ -745,7 +746,8 @@
     ],
     "DocumentDB Parameter Group": [
       "Overview",
-      "Parameters"
+      "Parameters",
+      "Tags"
     ],
     "DocumentDB Snapshot": [
       "Overview",
@@ -879,6 +881,10 @@
       "Overview",
       "Members"
     ],
+    "FSx Data Repository": [
+      "Overview",
+      "Tags"
+    ],
     "FSx File System": [
       "Overview",
       "Volumes",
@@ -887,9 +893,19 @@
       "Configuration",
       "Tags"
     ],
+    "FSx SVM": [
+      "Overview",
+      "Volumes",
+      "Tags"
+    ],
+    "FSx Snapshot": [
+      "Overview",
+      "Tags"
+    ],
     "FSx Volume": [
       "Overview",
       "Live",
+      "Snapshots",
       "Tags"
     ],
     "Firehose Delivery Stream": [
@@ -1165,7 +1181,8 @@
     ],
     "Neptune Parameter Group": [
       "Overview",
-      "Parameters"
+      "Parameters",
+      "Tags"
     ],
     "Neptune Snapshot": [
       "Overview",
@@ -1302,11 +1319,14 @@
     ],
     "RDS Parameter Group": [
       "Overview",
-      "Parameters"
+      "Parameters",
+      "Tags"
     ],
     "RDS Proxy": [
       "Overview",
-      "Targets"
+      "Targets",
+      "Endpoints",
+      "Tags"
     ],
     "RDS Snapshot": [
       "Overview",
@@ -1563,6 +1583,12 @@
       "Overview",
       "Network",
       "Routes",
+      "Tags"
+    ],
+    "Synthetics Canary": [
+      "Overview",
+      "Runs",
+      "Configuration",
       "Tags"
     ],
     "TA Recommendation": [

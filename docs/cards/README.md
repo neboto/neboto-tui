@@ -2,9 +2,16 @@
 
 What `i` shows: a short card about the current sub-tab (or about a group
 of sub-tabs that are the same idea). `src/cards.rs` builds them into the
-binary from this folder, and its `CARDS` table maps tabs to cards. A tab
-without a card says so. This is a start: nebaz has a card for every
-sub-tab, while neboto has a few, to see whether the format earns the rest.
+binary from this folder, and its `CARDS` table maps tabs to cards. Every
+service has one: most cover all of a service's tabs, and a few tabs have
+their own (security groups, IAM roles and policies, ECS, Organizations
+policies), which the service's card leaves to them.
+`every_service_and_tab_has_one_card` fails for a new service or sub-tab
+without one, and for a tab two cards claim.
+
+Check a card's links before committing: AWS answers a missing docs page
+with `200` and a bare `<Service>` title, so a status code proves nothing.
+A real page's title reads `Page - Service`.
 
 A card is short. Four parts, in this order:
 

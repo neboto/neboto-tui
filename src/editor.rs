@@ -26,6 +26,13 @@ pub fn spawn_editor_with_content(content: &str, suffix: &str) -> Result<()> {
     Ok(())
 }
 
+/// Open a file or folder that's already on disk (a downloaded Lambda
+/// handler, or its folder when the handler has no source file) in `$EDITOR`.
+pub fn spawn_editor_on_path(path: &std::path::Path) -> Result<()> {
+    let (editor, args) = get_editor_command()?;
+    spawn_editor(&editor, &args, &path.to_string_lossy())
+}
+
 /// Get the editor command from $EDITOR environment variable, or fallback to vim
 /// Returns (program, args) tuple where args can contain multiple arguments
 fn get_editor_command() -> Result<(String, Vec<String>)> {

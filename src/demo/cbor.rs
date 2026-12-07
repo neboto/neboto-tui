@@ -1,4 +1,4 @@
-//! JSON ⇄ CBOR for the Smithy RPC v2 CBOR protocol (CloudWatch).
+//! JSON ⇄ CBOR for the Smithy RPC v2 CBOR protocol (CloudWatch, CodeBuild).
 //!
 //! CBOR fixtures are authored as JSON, like the awsJson ones, and encoded
 //! when the response goes out; requests are decoded back to JSON so a

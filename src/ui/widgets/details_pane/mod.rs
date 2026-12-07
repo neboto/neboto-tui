@@ -153,6 +153,8 @@ use crate::aws::services::vpc::{
 };
 use crate::aws::services::ec2::EniDetailSection;
 use crate::aws::services::fsx::FsxVolumeDetailSection;
+use crate::aws::services::fsx::FsxSvmDetailSection;
+use crate::aws::services::fsx::{FsxDataRepoDetailSection, FsxSnapshotDetailSection};
 use crate::aws::services::guardduty::{
     GdDetectorDetailSection, GdFilterDetailSection, GdMalwareScanDetailSection,
     GdMemberDetailSection, GdOverviewDetailSection,
@@ -234,6 +236,7 @@ mod lambda;
 mod messaging;
 mod msk;
 mod mq;
+mod synthetics;
 mod apiportal;
 mod network_firewall;
 mod oam;
@@ -307,6 +310,7 @@ pub use lambda::*;
 pub use messaging::*;
 pub use msk::*;
 pub use mq::*;
+pub use synthetics::*;
 pub use apiportal::*;
 pub use network_firewall::*;
 pub use oam::*;
@@ -949,6 +953,12 @@ fn render_details_pane_inner(app: &App, area: Rect, frame: &mut Frame) {
         }
     }
     if let Some(r) = resource {
+        if let Some(c) = r.as_any().downcast_ref::<crate::aws::services::synthetics::SynCanary>() {
+            render_syn_canary_split(app, c, area, frame);
+            return;
+        }
+    }
+    if let Some(r) = resource {
         use crate::aws::services::mq::{MqBroker, MqConfiguration};
         if let Some(b) = r.as_any().downcast_ref::<MqBroker>() {
             render_mq_broker_split(app, b, area, frame);
@@ -1119,6 +1129,27 @@ fn render_details_pane_inner(app: &App, area: Rect, frame: &mut Frame) {
             .downcast_ref::<crate::aws::services::fsx::FsxVolume>()
     }) {
         render_fsx_volume_split(app, vol, area, frame);
+        return;
+    }
+    if let Some(svm) = resource.and_then(|r| {
+        r.as_any()
+            .downcast_ref::<crate::aws::services::fsx::FsxSvm>()
+    }) {
+        render_fsx_svm_split(app, svm, area, frame);
+        return;
+    }
+    if let Some(snap) = resource.and_then(|r| {
+        r.as_any()
+            .downcast_ref::<crate::aws::services::fsx::FsxSnapshot>()
+    }) {
+        render_fsx_snapshot_split(app, snap, area, frame);
+        return;
+    }
+    if let Some(repo) = resource.and_then(|r| {
+        r.as_any()
+            .downcast_ref::<crate::aws::services::fsx::FsxDataRepo>()
+    }) {
+        render_fsx_data_repo_split(app, repo, area, frame);
         return;
     }
     if let Some(det) = resource.and_then(|r| r.as_any().downcast_ref::<GdDetector>()) {
@@ -3105,7 +3136,7 @@ pub fn resource_jump_target(
     value: &str,
     current: crate::aws::service::ServiceType,
 ) -> Option<crate::app::JumpTarget> {
-    use crate::app::{CfnView, DxView, Ec2View, IamView, JumpTarget, JumpView, OrgView, ResolverView, SsmView, TgwView, VpcView};
+    use crate::app::{CfnView, DxView, Ec2View, FsxView, IamView, JumpTarget, JumpView, OrgView, ResolverView, SsmView, TgwView, VpcView};
     use crate::aws::service::ServiceType;
 
     let mk = |service, view, id: &str| {
@@ -3251,6 +3282,23 @@ pub fn resource_jump_target(
             }
             if after("dxlag-") {
                 return mk(ServiceType::DirectConnect, JumpView::Dx(DxView::Lags), tok);
+            }
+            // FSx: an SVM, an ONTAP / OpenZFS volume, and (seen from inside
+            // FSx only, since EFS ids are `fs-…` too) a file system.
+            if after("fsvolsnap-") {
+                return mk(ServiceType::Fsx, JumpView::Fsx(FsxView::Snapshots), tok);
+            }
+            if after("dra-") {
+                return mk(ServiceType::Fsx, JumpView::Fsx(FsxView::DataRepos), tok);
+            }
+            if after("svm-") {
+                return mk(ServiceType::Fsx, JumpView::Fsx(FsxView::Svms), tok);
+            }
+            if after("fsvol-") {
+                return mk(ServiceType::Fsx, JumpView::Fsx(FsxView::Volumes), tok);
+            }
+            if after("fs-") && current == ServiceType::Fsx {
+                return mk(ServiceType::Fsx, JumpView::Fsx(FsxView::FileSystems), tok);
             }
             // Transit Gateway ids — longest-first so tgw-attach-/tgw-rtb- don't
             // fall through to the bare tgw- gateway rule.
@@ -3891,11 +3939,15 @@ fn arn_jump_target(arn: &str) -> Option<crate::app::JumpTarget> {
             }
         }
         "rds" => {
-            // db:NAME or cluster:NAME
+            // db:NAME, cluster:NAME or db-proxy:prx-ID
             if let Some(n) = resource.strip_prefix("db:") {
                 mk(ServiceType::RDS, JumpView::Rds(RdsView::Instances), n)
             } else if let Some(n) = resource.strip_prefix("cluster:") {
                 mk(ServiceType::RDS, JumpView::Rds(RdsView::Clusters), n)
+            } else if resource.starts_with("db-proxy:") {
+                // The ARN holds the proxy's resource id, not its name; the
+                // pending jump resolves the whole ARN against search text.
+                mk(ServiceType::RDS, JumpView::Rds(RdsView::Proxies), arn)
             } else {
                 None
             }
@@ -4985,7 +5037,7 @@ fn wrap_plain(text: &str, width: usize) -> Vec<String> {
     out
 }
 
-fn fmt_bytes(b: i64) -> String {
+pub(crate) fn fmt_bytes(b: i64) -> String {
     let b = b as f64;
     if b >= 1_073_741_824.0 {
         format!("{:.2} GB", b / 1_073_741_824.0)

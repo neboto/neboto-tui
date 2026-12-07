@@ -135,7 +135,7 @@ pub enum Event {
     /// `d` on the Code section: deployment package downloaded + extracted.
     LambdaCodeDownloaded {
         function_name: String,
-        result: std::result::Result<(String, usize), String>, // (path, files)
+        result: std::result::Result<crate::aws::services::lambda::LambdaDownloaded, String>,
     },
 
     /// `d` on an invoice's detail pane: PDF downloaded via a fresh presigned URL.

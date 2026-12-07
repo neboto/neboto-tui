@@ -72,9 +72,17 @@ the service you're touching.
   list's second column is `list_note` via `resource_list::id_cell`. `⏎` jumps
   through `jump_to_cached_resource` (list row, or the pane's `Resource ID`
   row); `l` reads the finding. `neboto audit` loads `audit::SOURCES` (EC2,
-  RDS, S3, EKS, IAM, KMS; `@vpc` is skipped as a duplicate), then the facts, and exits 3 on a finding
+  RDS, S3, EKS, IAM, KMS, API Portal; `@vpc` is skipped as a duplicate), then the facts, and exits 3 on a finding
   at or above `--fail-on`. A failed load prints a stderr warning and turns into
-  "not checked" rows.
+  "not checked" rows. **API Portal** (#369) reads the warm inventory only:
+  `MANAGED_ORPHANED` items are skipped (a last-known snapshot of an API the
+  caller isn't authorized for), and an empty inventory is not a finding
+  (discovery is off; the Discovery tab says so). Inventory ids contain spaces
+  (`<signature> <ARN>`), which `⏎`'s jump handles.
+  **Aborts**: `r`'s source loads and facts fetch keep their `AbortHandle`s in
+  `App.audit_tasks`, and `drop_audit_loads` aborts them on a switch. The
+  generation alone only drops their results, while the tasks kept calling AWS
+  with the old account's credentials (#226).
 
 - **SSM** (`@ssm`, `ssm.rs`) — sub-tabs Parameters/Documents/Fleet/Patch/
   **Associations** (5)/**Run Command** (6)/**Automation** (7)/**Maint
@@ -172,10 +180,8 @@ the service you're touching.
   `session-manager-plugin` gets the session `TokenValue` as an argv entry, so
   it is in `ps` while the session runs.
 - **Lambda** — Config/Code/**Triggers**/Environment/Tags(+Optimizer). Two lazy
-  sections: **Code** (`GetFunction`; `d` (only there) downloads + unzips the
-  deployment package (zip-slip-safe) to `~/.cache/neboto/lambda/<fn>/<timestamp>`
-  and copies the path; container-image functions report "no zip to download")
-  and **Triggers**, which covers both trigger shapes. Poll-based sources
+  sections: **Code** (`GetFunction`; container-image functions report "no
+  zip to download") and **Triggers**, which covers both trigger shapes. Poll-based sources
   (SQS/Kinesis/DynamoDB/Kafka/MQ) come from `ListEventSourceMappings`
   (`lazy.lambda_esms` keyed by function ARN) — per mapping: jumpable source
   ARN, ✓/✗/⚠ status + non-routine transition reason, last processing result
@@ -246,6 +252,36 @@ the service you're touching.
   ARNs so they can't fall through to a "function named layer" jump. Not
   fetched: `GetLayerVersionPolicy` (who a version is shared with) — one call
   per version; a follow-up if wanted.
+  - **`d` download menu** (`lambda_download_menu.rs`, either pane, any
+    section): a version line (`$LATEST`, then aliases by name, then
+    published versions newest first — `ListAliases` +
+    `ListVersionsByFunction`, `lazy.lambda_qualifiers`; either list failing
+    alone keeps the other, and `$LATEST` works before or without them) over
+    Extract / Extract and open / Save .zip. Each download re-runs
+    `GetFunction` with the `Qualifier` so the presigned URL is fresh, writes
+    `<timestamp>-<qualifier>.zip` under
+    `<download_dir>/lambda/<account>/<region>/<fn>/` and (unless zip-only)
+    unzips it beside it (zip-slip-safe) and repoints a relative `latest`
+    symlink — only ever our own symlink, never a real file someone put
+    there. Account + region are in the path because the same function name
+    in dev and prod used to share one history. "Extract and open" resolves
+    the handler string to its source file (`handler_file`: `index.handler`,
+    `src/app.handler`, Python's dotted `pkg.mod.handler`, Ruby's
+    `file.Module::Class.method`); Java / .NET / custom runtimes name no file
+    and open the folder. The URL is never shown.
+    **Layers** (`GetLayerVersionByArn`, IAM `lambda:GetLayerVersion`): `d`
+    on a layer offers its versions (the Versions section's own
+    `lazy.lambda_layer_versions` fetch, so the two share one call; the row's
+    latest version works before it lands) and saves under
+    `<download_dir>/lambda-layers/<account>/<region>/<layer>/` — a separate
+    tree so a layer can't share a folder with a same-named function. A
+    function with layers also gets **Extract with layers**: the layer ARNs
+    come from that qualifier's `GetFunction`, not the list row (versions
+    pin their own layers), and each unzips into
+    `<entry>.layers/<layer>-v<n>/` beside the function — not inside it,
+    where it would muddy a diff against the repo. Per-layer failures (a
+    third-party layer whose policy doesn't grant `GetLayerVersion`) are
+    named in the status line; the rest still extract.
 - **Bedrock AgentCore** (`@agentcore`) — the agent *hosting* platform, a
   wholly separate service from `@bedrock` (different clients, different IAM
   prefix `bedrock-agentcore:`, different resources). Bedrock's "Agents" and
@@ -658,9 +694,9 @@ the service you're touching.
   `bedrock-agent`); load is error-tolerant per resource type. Foundation
   Models / Inference Profiles, plus **Prompts / Flows / Custom Models / Imported
   Models** (sub-tabs 6–9, plain streaming lists off `List*` summaries), are flat
-  `details()`. Of tabs 6–9, only Custom Models earns a split pane
-  (`GetCustomModel` adds hyperparameters and training/validation metrics,
-  #99). Prompts, Flows and Imported Models stay flat deliberately. Foundation Models + Inference Profiles support `m` metrics
+  `details()`, deliberately: a Custom Models split pane (`GetCustomModel`'s
+  hyperparameters and training metrics) was closed not-planned in #99,
+  since custom models are rare and the summary covers them. Foundation Models + Inference Profiles support `m` metrics
   (`AWS/Bedrock`, dim `ModelId` = the model/profile id;
   the `BEDROCK_MODEL` spec table in `src/aws/metrics.rs`). The three list APIs that return only thin
   summaries — **Guardrails**, **Knowledge Bases**, **Agents** — deepen via lazy
@@ -685,8 +721,19 @@ the service you're touching.
     TTL); the other three are lazy `ListAgentActionGroups` /
     `ListAgentAliases` / `ListAgentKnowledgeBases` (sub-lists needing a version
     use `DRAFT`). `trigger_agent_section_load` dispatches per section.
-- **FSx** (`@fsx`) — sub-tabs File Systems/Volumes; volumes are first-class
-  (fuzzy-searchable, own detail pane, own `m`). Storage metric **names +
+- **FSx** (`@fsx`) — sub-tabs File Systems/Volumes/SVMs/Snapshots/Data Repositories; volumes are first-class
+  (fuzzy-searchable, own detail pane, own `m`). ONTAP SVMs are a third list
+  phase (`DescribeStorageVirtualMachines`; a failure is a load warning, since
+  an account without ONTAP just gets none); an SVM's Volumes section filters
+  the Volumes tab's rows by `svm_id` (no fetch). Snapshots
+  (`DescribeSnapshots`) are **OpenZFS only**: ONTAP keeps its snapshots
+  inside ONTAP, so an ONTAP volume's Snapshots section says so rather than
+  "none". Data repository associations (`DescribeDataRepositoryAssociations`)
+  are Lustre's and File Cache's S3 / NFS links; a Lustre file system's
+  Overview previews its own. Both are list phases with a load warning on
+  failure, and the volume / file system sections filter those rows
+  (`App::fsx_siblings`). `svm-`, `fsvol-`, `fsvolsnap-` and `dra-` ids jump
+  from anywhere; `fs-` only from inside FSx, because EFS ids look the same. Storage metric **names +
   dimensions differ per FS type**. `m` is the spec view with **one table
   per type** (`aws::metrics::FSX_*`, written from each user guide's metric
   page) plus ONTAP / OpenZFS volume tables; `Resolve::Fsx`
@@ -708,6 +755,16 @@ the service you're touching.
   resolves it) and ONTAP adds used storage by tier and by data type (the
   `StorageTier=All` / `DataType=All` roll-ups, so nothing counts twice). `m`
   with the cursor on a volume in the Volumes section charts that volume.
+  The four configurations share almost nothing, so the pane's
+  Configuration, Network and Endpoints rows (and a volume's) are built at
+  ingestion (`endpoint_rows` / `network_rows` / `config_rows`, the
+  GuardDuty precedent), all from `DescribeFileSystems` / `DescribeVolumes`
+  with no extra call. Endpoint values feed `search_text`, so a management or
+  file-server IP finds its file system. ONTAP's `fsx_admin_password` is
+  never read (AWS doesn't return it); a self-managed AD's
+  `DomainJoinServiceAccountSecret` is a Secrets Manager ARN, shown and never
+  resolved. `AdministrativeActions` lists finished updates too: the Overview
+  shows only the ones still in flight.
 - **ECR** (`@ecr`, `ecr.rs`) — sub-tabs Repositories (1) / **Images** (2).
   Images are first-class rows: phase 2 of the list load walks
   `DescribeImages` for every repo (`buffer_unordered(6)`); a repo that fails
@@ -797,7 +854,11 @@ the service you're touching.
   (AWS-API depth) only** — live Kubernetes workloads (pods/nodes via the cluster
   API server) are deliberately out of scope. Add-on "update-available" costs one
   `DescribeAddonVersions` per add-on; Insights (`UPGRADE_READINESS`) is the
-  headline. `t` tails `/aws/eks/<name>/cluster`.
+  headline. `t` tails `/aws/eks/<name>/cluster`. Pod Identity:
+  `ListPodIdentityAssociations` has **no role** — its `owner_arn` is the
+  add-on that owns the association, and it was once shown as the Role. The
+  role (and a cross-account `target_role_arn`) needs one
+  `DescribePodIdentityAssociation` per association (`buffered(8)`).
 - **DynamoDB item browser** (`o`, `i` until v0.15; `ddb_item_browser.rs`; the language is
   `dynamodb/query.rs`) — one query line, compiled per keystroke into a Query
   or a Scan; the plan line under it shows which and why. Things the API
@@ -956,7 +1017,23 @@ the service you're touching.
   of its own; its instances do, so it reads `—`). `Debug Logging` on is a ⚠:
   AWS logs SQL statement text, sensitive values included. Targets are lazy,
   so `U` on an instance can't name the proxy in front of it — that would
-  need the targets fetched per proxy at list time. Metrics (`m`,
+  need the targets fetched per proxy at list time.
+  **Endpoints** (#228): one region-wide `DescribeDBProxyEndpoints` (no proxy
+  name) runs after the proxies, which are held back and sent as one batch so
+  each carries its additional endpoints (the default endpoint is skipped: it's
+  the proxy's own). That's list time rather than a lazy section on purpose:
+  `security_group_ids()` merges the endpoints' groups, so `N` covers a
+  cross-VPC read-only endpoint, and a lazy fetch can't feed a trait method.
+  A failure warns, and the Endpoints section shows the error instead of "none".
+  **Tags**: proxies and the three group kinds have no tags in their lists, so
+  `@rds`, `@docdb` and `@neptune` are wrapped in `ListTimeTags` with
+  `rds:db-proxy`, `rds:pg`, `rds:cluster-pg`, `rds:og`, `rds:subgrp`.
+  Instances, clusters and snapshots keep their own list-time `TagList`.
+  **ARN jump**: a proxy ARN is `db-proxy:prx-…`, the resource id, while
+  `id()` is the name. `arn_jump_target` sends the whole ARN, and
+  `resolve_pending_jump`'s last fallback matches an `arn:` target against
+  a row's `search_text()` words, which carry the proxy's ARN. Any type whose
+  search text carries its ARN gets the same jump. Metrics (`m`,
   `RDS_PROXY`): every EC2 instance serving the proxy publishes its own
   per-minute gauge, and AWS says to aggregate with Sum — so a 5-minute
   Sum is five minutes of readings. The connection rows are math
@@ -1532,6 +1609,42 @@ the service you're touching.
   it drops every client connection.
   **Console links** (`#/brokers/details?id=`, `#/configurations/details?id=`)
   are unverified. **Demo**: no fixtures — `@mq` lists empty under `--demo`.
+- **CloudWatch Synthetics** (`@synthetics` / `@syn` / `@canary`,
+  `synthetics.rs`, **aws-sdk-synthetics**) — browse-only, one list of
+  canaries (#96). Regional.
+  **Load**: `DescribeCanariesLastRun` first (paginated, the whole region in
+  one call), then `DescribeCanaries` streamed a page at a time (20 is the
+  API's page ceiling) with each canary's last run attached, so the list can
+  show a failing canary without a per-canary call. A last-run failure is a
+  warning; the canaries still list without their last result.
+  **Ids**: rows are keyed by the canary **name** — every Synthetics API
+  takes the name, and the canary's own id appears in no other API. There
+  is no ARN on the `Canary` shape.
+  **State**: a `RUNNING` canary whose last run `FAILED` is **failing**
+  (`Unavailable`, red) — that's what people open the list for. A stopped
+  canary's old failure is not failing. `READY` (created, never started)
+  reads as stopped.
+  **Runs** (lazy, `GetCanaryRuns`, one page of the newest 100, keyed by
+  name) also feeds the Overview's recent-runs preview and pass rate, so the
+  Overview shares the hook.
+  **`m`**: `CloudWatchSynthetics`, dim `CanaryName`. `Failed` is the canary
+  *failing to execute*, not a failed check (that's `SuccessPercent`), and
+  is labelled so. Not `sparse`: a canary publishes once per run, and a
+  missing period is "didn't run", not zero. Names and units checked
+  against the CloudWatch docs, not a live account.
+  **`t`**: the Lambda function each run invokes logs to
+  `/aws/lambda/<function>`; the function comes from `EngineArn`, else the
+  first `EngineConfigs` entry (multi-browser runtimes).
+  **Never read**: the script (only its layer ARN and handler come back;
+  fetching the zip would be an S3 read), environment variables (the API
+  never returns them — they can hold secrets) and run artifacts in S3.
+  The Source Layer row doesn't jump: layer ARNs resolve only from a Lambda
+  function's own Layer rows (`lambda_row_jump_target`).
+  **`C`**: `get-canary`, `get-canary-runs`, and `stop-canary` /
+  `start-canary` by state (both reversible; start is noted as billed per
+  run). Delete is never offered. **Console link**
+  (`#synthetics:canary/detail/<name>`) is unverified. **Demo**: no
+  fixtures — `@synthetics` lists empty under `--demo`.
 - **API Portal** (`@apiportal` / `@apiinventory` / `@shadowapis` /
   `@devportal`, `apiportal.rs`, **aws-sdk-apiportal**) — browse-only, five
   sub-tabs: **Inventory** (the APIs discovery found behind API Gateway,
@@ -1580,9 +1693,9 @@ the service you're touching.
   `Create*`, `Update*`, `Delete*`, `Associate*` and tagging call are never
   made. **`C`**: the matching `get-*` command. **Not done**: tags for
   portals and products (`ListTagsForResource` per row), console links
-  (unknown URL shape — `console_url` is `None`), demo fixtures, and the
-  `@audit` checks from #361 (public + shadow + no WAF, worst for MCP/LLM;
-  managed zombies) — #369. Checked against a live account.
+  (unknown URL shape — `console_url` is `None`) and demo fixtures. The
+  `@audit` checks shipped in #373 (see the Audit entry). Checked against a
+  live account.
 - **DocumentDB** (`@docdb` / `@documentdb`) and **Neptune** (`@neptune`) —
   not service files: both are `rds::RdsService::for_family`, the RDS client
   and the RDS resource types listed under one engine (#96). DocumentDB and
@@ -3487,8 +3600,9 @@ the service you're touching.
   (most accounts auto-pay on the card on file), so an "overdue" state derived
   from `due_date` alone would be a fabrication. **`d`** (detail pane)
   downloads the invoice PDF via a fresh presigned `GetInvoicePdf` URL to
-  `~/.cache/neboto/invoices/<id>.pdf` (path copied to clipboard) — the same
-  download-a-presigned-URL-with-`ureq` pattern Lambda's Code section uses for
+  `<download_dir>/invoices/<id>.pdf` (default `~/.cache/neboto`; path copied
+  to clipboard) — the same
+  download-a-presigned-URL-with-`ureq` pattern Lambda's `d` uses for
   its deployment package, right down to the `Event::InvoicePdfDownloaded` /
   `invoice_pdf_downloading` in-flight-gate shape. No CloudWatch namespace →
   no `m`.
@@ -3745,13 +3859,13 @@ the service you're touching.
 - **S3 Files** (`@s3files`, `s3files.rs`) — the 2026 S3 shared-file-system
   feature (EFS-based NFS file systems linked to a bucket or prefix, two-way
   sync). Single-list (file systems, `ListFileSystems`, cap 200, single-phase
-  → a list failure is a plain `ResourceLoadError`); split pane **Details /
+  → a list failure is a plain `ResourceLoadError`); split pane **Overview /
   Mount Targets / Access Points / Sync / Policy / Tags**, all lazy.
   - **The list output is thin**: no prefix, no KMS key, no tags — those come
     from a lazy `GetFileSystem` (`lazy.s3files_details`) shared by the
-    Details and Tags sections. Consequence: the app-wide `tag:` search
+    Overview and Tags sections. Consequence: the app-wide `tag:` search
     filter can't see S3 Files tags (the list rows carry an empty tag map).
-  - **Details** renders the linked bucket as its `arn:aws:s3:::name` ARN row
+  - **Overview** renders the linked bucket as its `arn:aws:s3:::name` ARN row
     — jumpable via the **`"s3"` arm added to `arn_jump_target`** (with this
     service; guarded to the bare-bucket ARN form — access-point ARNs carry
     region+account and are left alone). Mount-target rows surface
@@ -3792,8 +3906,8 @@ the service you're touching.
     refs-lens jumps. A table's pane renders its Bucket ARN row as the jump
     back to its table bucket; the bucket's `search_text()` includes its ARN
     because the jump searches by it.
-  - **Bucket pane** (Details / Namespaces / Maintenance / Policy / Tags):
-    Details folds in a lazy `GetTableBucketEncryption` — a **404 means the
+  - **Bucket pane** (Overview / Namespaces / Maintenance / Policy / Tags):
+    Overview folds in a lazy `GetTableBucketEncryption` — a **404 means the
     SSE-S3 default**, not an error (`is_not_found_exception()` → "SSE-S3
     (default)"); tags ride the same fetch via `ListTagsForResource`
     (`lazy.s3tables_bucket_extras`, the s3files extras shape — and like
@@ -3801,7 +3915,7 @@ the service you're touching.
     can't see them). Maintenance = `GetTableBucketMaintenanceConfiguration`
     (unreferenced-file removal settings). Policy 404 → `Ok(None)` → "No
     table bucket policy attached".
-  - **Table pane** (Details / Maintenance / Policy / Tags): Details folds in
+  - **Table pane** (Overview / Maintenance / Policy / Tags): Overview folds in
     a lazy `GetTable` (format, metadata/warehouse locations, version token,
     created/modified-by) — `GetTable` accepts `table_arn` directly, no
     namespace plumbing. Maintenance = config

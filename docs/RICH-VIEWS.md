@@ -11,6 +11,8 @@ checked before them; a view with a text input must report it in
 
 - **Metrics** (`m`): one `App.metrics_in_pane: Option<MetricsKind>` +
   `open_metrics_in_pane` + `render_metrics_in_pane` (`metrics_overlay.rs`).
+  Unlike the other views they don't hold you in: history keys, `h`/`←` and
+  a click outside them all work (see NAVIGATION.md, Mouse).
   **Change markers** (#245, `c` toggles, on by default): the `W` timeline's
   events drawn as vertical lines on every time-series chart. The legend
   (one entry per event name, `×N`) goes on the chart's own bottom border
@@ -32,7 +34,9 @@ checked before them; a view with a text input must report it in
   `chart_watch_interval` / `chart_fetch_in_flight`, and keep its drawn
   data while refetching rather than blanking to `Loading`.
   Opening from the **list** pane sets `details_focused`, so it must also fire
-  the default section's on-enter hook (`reset_detail_section_to_default`) —
+  the default section's on-enter hook — **every** in-pane view (`t`, `f`,
+  `m`, `W`, `U`, `N`) focuses through `App::focus_details_for_view`, which
+  does both; a new view must too —
   focus without the hook leaves the pane behind the overlay focused but
   untriggered, and closing the overlay then shows a spinner for a fetch that
   never started, forever (the contains-guard blocks any retry).
@@ -88,7 +92,8 @@ checked before them; a view with a text input must report it in
   just empty)/CodeBuild projects (`AWS/CodeBuild` dim `ProjectName`)/DMS tasks +
   replication instances (`AWS/DMS` — a task needs **two** dims, the
   instance's *name* and the task's ARN *resource id*; a spec table each)/DataSync
-  tasks (`AWS/DataSync` dim `TaskId`, published only while an execution runs)/Amazon MQ
+  tasks (`AWS/DataSync` dim `TaskId`, published only while an execution runs)/Synthetics
+  canaries (`CloudWatchSynthetics` dim `CanaryName`, one point per run)/Amazon MQ
   brokers (`AWS/AmazonMQ` dim `Broker` — the broker name for RabbitMQ, the *instance*
   `<name>-1` for ActiveMQ; a spec table per engine)/DocumentDB
   and Neptune instances + clusters (`AWS/DocDB`, `AWS/Neptune`, the RDS dims; picked
@@ -272,7 +277,22 @@ in nebaz; `i` on those types now says where the browser went.
   synchronously to `/aws/lambda/<name>`; ECS/NFW/CodeBuild async, handing the
   resolved group+streams back via `Event::LogTailResolved`). Tails **seed from a
   lookback window** (default last 15m); `[`/`]` narrow/widen it and restart the
-  poll. `y` copies, `e` opens the current buffer in `$EDITOR`. `w` wraps long
+  poll. The cursor is on one **event** (a record and its continuation rows,
+  `LogTailState::event_view`), stored as a buffer index so new batches and
+  the 10k trim don't move it; following, it is the newest event. `k`, a
+  click, `f` or `V` pause; `j`/paging back onto the newest event resumes
+  (unless a `V` range is marked). Paging counts **wrapped rows** of the
+  body's real height (`view_rows`, recorded by the renderer). `⏎` opens the
+  event in full (JSON laid out), `y` copies the event or `V` range, `Y` the
+  buffer, `e` opens the buffer in `$EDITOR`. Message colour comes from
+  `event_level` (structured `level`/`severity`, else upper-case `ERROR` /
+  `WARN`). `/` filters in place (reopening keeps the text) and marks each
+  match inside the message — `bar` leaves the match style alone so it shows
+  under the cursor. `Esc` peels a `V` range, then the filter, then closes.
+  A buffer spanning two UTC days prefixes every time with `MM-DD`
+  (`LogTailState::dated`). Header and footer go through `fit`: facts and
+  hints in priority order, whole ones dropped when the pane is narrow.
+  `w` wraps long
   lines onto hanging-indent continuation rows instead of clipping (both
   modes; session-sticky, startup default via config `log_wrap`) — the follow
   window is computed **bottom-up by wrapped row count**, so the newest record
@@ -281,7 +301,7 @@ in nebaz; `i` on those types now says where the browser went.
 - **Quick log search** (`f`, on a log group): the **same** `log_tail.rs` pane in
   `LogPaneMode::Search`. One-shot server-side `cloudwatch::search_log_events`
   (filter pattern over `[now − range, now]`, capped ~5k lines). `/`/`i` edit the
-  pattern, `⇥`/`T` cycle the range preset, `⏎` re-run. `s` flips a live tail into
+  pattern, `⇥`/`T` cycle the range preset, `r` re-runs (`⏎` opens an event, as in the tail). `s` flips a live tail into
   search on the same group; `f` on a metric-filter row pre-seeds that filter's
   pattern.
 - **Change timeline** (`W`, on **any** resource — list or detail pane):
