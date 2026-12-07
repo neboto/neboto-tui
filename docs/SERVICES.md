@@ -2761,6 +2761,21 @@ the service you're touching.
   credits, nor `trn` — and not terminated; a no-op for everything else, so
   no row and no call).
   The credit *balance* is CloudWatch `CPUCreditBalance` and belongs on `m`.
+- **EC2 instance Health + EBS volume Modification** (#398) — the instance
+  Overview's on-enter hook (`trigger_ec2_overview_load`, which also fires CPU
+  credits) lazily runs `DescribeInstanceStatus` for **running** instances
+  only: without `IncludeAllInstances` AWS returns no row for anything else,
+  so other states make no call. Rows: system / instance / attached-EBS status
+  (`impaired` is `✗`, `insufficient-data` / `initializing` `⚠`) and each
+  scheduled event (retirement, reboot…) with its window. `Loaded(None)` is
+  "not reported yet" (first minutes after launch). Rejected: batching at list
+  time (a call per 100 ids on every load and watch tick, for data that's
+  stale in a minute and only read from one pane). The EBS volume Overview
+  likewise lazily runs `DescribeVolumesModifications` and shows rows only
+  when a modification is on record (AWS keeps it ~24h after it completes);
+  none is the normal case and renders nothing. Not verified against a real
+  account. Left for later: instance type specs (`DescribeInstanceTypes`),
+  event windows, snapshot lock / tier, Recycle Bin, AMI references, EIP PTR.
 - **EBS / AMIs / Snapshots / Launch Templates** — EC2 sub-tabs (keys 3, 5–7),
   **self-owned only**. Cross-jumps: `snap-`→Snapshots, `vol-`→EBS, `i-`→instance.
 - **ENIs** — EC2 sub-tab (`Ec2View::NetworkInterfaces`, key 4): paginated

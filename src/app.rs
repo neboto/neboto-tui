@@ -16244,6 +16244,29 @@ impl App {
         }
     }
 
+    /// Lazy `DescribeVolumesModifications` for the volume Overview's
+    /// Modification rows.
+    pub(crate) fn trigger_ebs_modification_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        let Some(id) = self.get_selected_resource().and_then(|r| {
+            r.as_any()
+                .downcast_ref::<crate::aws::services::ec2::EbsVolume>()
+                .map(|v| v.volume_id.clone())
+        }) else {
+            return;
+        };
+        let client = self.aws_clients.ec2_client();
+        self.trigger_lazy(
+            |app| &mut app.lazy.ebs_modification,
+            id.clone(),
+            event_tx,
+            async move {
+                crate::aws::services::ec2::fetch_volume_modification(client, id)
+                    .await
+                    .map_err(|e| format!("Modification status unavailable: {}", e))
+            },
+        );
+    }
+
     pub(crate) fn trigger_ami_permissions_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
         if crate::aws::services::ec2::AmiDetailSection::from_index(self.detail_section_idx) != AmiDetailSection::Permissions {
             return;
@@ -24023,6 +24046,37 @@ impl App {
         );
     }
 
+    /// The instance Overview's on-enter hook: CPU credits (T-family only) and
+    /// status checks / scheduled events, each its own idempotent lazy fetch.
+    pub(crate) fn trigger_ec2_overview_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        self.trigger_ec2_credit_spec_load(event_tx);
+        self.trigger_ec2_instance_status_load(event_tx);
+    }
+
+    /// Lazy `DescribeInstanceStatus` for the Overview's Health rows. Only
+    /// running instances have a status row, so others make no call.
+    pub(crate) fn trigger_ec2_instance_status_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        let Some(instance_id) = self.get_selected_resource().and_then(|r| {
+            r.as_any()
+                .downcast_ref::<crate::aws::services::ec2::Ec2Instance>()
+                .filter(|i| i.state == "running")
+                .map(|i| i.instance_id.clone())
+        }) else {
+            return;
+        };
+        let client = self.aws_clients.ec2_client();
+        self.trigger_lazy(
+            |app| &mut app.lazy.ec2_instance_status,
+            instance_id.clone(),
+            event_tx,
+            async move {
+                crate::aws::services::ec2::fetch_instance_status(client, instance_id)
+                    .await
+                    .map_err(crate::error::Error::message)
+            },
+        );
+    }
+
     /// Lazy `DescribeInstanceCreditSpecifications` for the Details section's
     /// CPU Credits row — burstable (T-family) instances only; a no-op otherwise.
     pub(crate) fn trigger_ec2_credit_spec_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
@@ -27100,6 +27154,7 @@ impl App {
                     profile_roles,
                     ssm_status,
                     self.lazy.ec2_credit_spec.get(&instance.instance_id),
+                    self.lazy.ec2_instance_status.get(&instance.instance_id),
                     user_data,
                     console,
                     lb,
@@ -28678,6 +28733,7 @@ impl App {
                     vol,
                     crate::aws::services::ec2::EbsVolumeDetailSection::from_index(self.detail_section_idx),
                     self.lazy.ebs_snapshots.get(&vol.volume_id),
+                    self.lazy.ebs_modification.get(&vol.volume_id),
                     self.selected_optimizer_state(),
                     self.co_enrollment.as_ref(),
                 );

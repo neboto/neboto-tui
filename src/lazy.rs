@@ -595,6 +595,9 @@ pub struct LazyStore {
     pub ec2_instance_user_data: LazyMap<Option<String>>,
     /// A burstable instance's CPU credit mode (`standard` / `unlimited`), keyed by instance id.
     pub ec2_credit_spec: LazyMap<String>,
+    /// An instance's status checks and scheduled events, keyed by instance id.
+    /// `Loaded(None)` = AWS returned no status row (not running).
+    pub ec2_instance_status: LazyMap<Option<crate::aws::services::ec2::InstanceStatusInfo>>,
     /// An instance's system console output (`GetConsoleOutput`), keyed by
     /// instance id. `Loaded(None)` = AWS has posted nothing for it yet.
     pub ec2_instance_console: LazyMap<Option<crate::aws::services::ec2::ConsoleOutput>>,
@@ -606,6 +609,9 @@ pub struct LazyStore {
     pub sg_network_interfaces: LazyMap<Vec<crate::aws::services::ec2::SgEni>>,
     /// An EBS volume's snapshots, keyed by volume id.
     pub ebs_snapshots: LazyMap<Vec<crate::aws::services::ec2::EbsSnapshot>>,
+    /// A volume's latest resize / type change, keyed by volume id.
+    /// `Loaded(None)` = no modification on record.
+    pub ebs_modification: LazyMap<Option<crate::aws::services::ec2::VolumeModification>>,
     /// An AMI's launch permissions (sharing), keyed by image id.
     pub ami_permissions: LazyMap<Vec<String>>,
     /// A launch template's versions (Versions + Data sections), keyed by
