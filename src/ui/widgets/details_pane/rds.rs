@@ -872,6 +872,49 @@ pub(super) fn rds_events_lines(
     rows
 }
 
+/// The custom-endpoint block of a cluster's Endpoints section. A failed fetch
+/// is an inline warning, never an empty list: "no custom endpoints" is a
+/// definite answer only when the call succeeded.
+pub(super) fn rds_custom_endpoint_rows(
+    state: Option<&crate::lazy::Lazy<Vec<crate::aws::services::rds::RdsClusterEndpoint>>>,
+    port: &str,
+) -> Vec<(String, String)> {
+    let mut rows = vec![(String::new(), String::new())];
+    match state {
+        None | Some(crate::lazy::Lazy::Loading) => {
+            rows.push(("Custom Endpoints".to_string(), String::new()));
+            rows.push(("  Loading…".to_string(), String::new()));
+        }
+        Some(crate::lazy::Lazy::Error(e)) => {
+            rows.push(("Custom Endpoints".to_string(), String::new()));
+            rows.extend(error_rows(e).into_iter().skip(1));
+        }
+        Some(crate::lazy::Lazy::Loaded(eps)) => {
+            rows.push((format!("Custom Endpoints ({})", eps.len()), String::new()));
+            if eps.is_empty() {
+                rows.push(("  (none)".to_string(), String::new()));
+            }
+            for e in eps {
+                rows.push((String::new(), String::new()));
+                let kind = if e.kind.is_empty() { "custom" } else { e.kind.as_str() };
+                rows.push((format!("  {}", e.id), format!("{} · {}", kind, e.status)));
+                rows.push(("    Endpoint".to_string(), format!("{}{}", e.endpoint, port)));
+                // Empty static list = every instance except the excluded ones.
+                let included = if e.static_members.is_empty() {
+                    "all instances".to_string()
+                } else {
+                    e.static_members.join(", ")
+                };
+                rows.push(("    Members".to_string(), included));
+                if !e.excluded_members.is_empty() {
+                    rows.push(("    Excluded".to_string(), e.excluded_members.join(", ")));
+                }
+            }
+        }
+    }
+    rows
+}
+
 /// The instance Backups section: automated-backup posture + sibling snapshots.
 pub(super) fn rds_instance_backups_lines(db: &RdsInstance, snapshots: &[&RdsSnapshot]) -> Vec<(String, String)> {
     let mut rows = vec![(String::new(), String::new())];
@@ -1287,6 +1330,7 @@ pub fn rds_cluster_section_lines(
     snapshots: &[&RdsSnapshot],
     maint_state: Option<&crate::lazy::Lazy<Vec<crate::aws::services::rds::RdsPendingAction>>>,
     events_state: Option<&crate::lazy::Lazy<Vec<crate::aws::services::rds::RdsEvent>>>,
+    endpoints_state: Option<&crate::lazy::Lazy<Vec<crate::aws::services::rds::RdsClusterEndpoint>>>,
 ) -> Vec<(String, String)> {
     let mut rows = vec![("".to_string(), "".to_string())];
     match section {
@@ -1397,6 +1441,9 @@ pub fn rds_cluster_section_lines(
             }
             if let Some(nt) = &c.network_type {
                 rows.push(("  Network Type".to_string(), nt.clone()));
+            }
+            if c.listed_as == crate::aws::services::rds::RdsFamily::Rds {
+                rows.extend(rds_custom_endpoint_rows(endpoints_state, &port));
             }
             rows.push(("".to_string(), "".to_string()));
             if let Some(sg) = &c.subnet_group {
@@ -1623,5 +1670,57 @@ mod blue_green_row_tests {
         assert!(rows.iter().any(|(_, v)| v.contains("before the switchover")), "{rows:?}");
         let live = rds_blue_green_rows(Some(&bg(true, "AVAILABLE", None)));
         assert!(!live.iter().any(|(_, v)| v.contains("before the switchover")), "{live:?}");
+    }
+}
+
+#[cfg(test)]
+mod custom_endpoint_tests {
+    use super::*;
+    use crate::aws::services::rds::RdsClusterEndpoint;
+    use crate::lazy::Lazy;
+
+    fn ep() -> RdsClusterEndpoint {
+        RdsClusterEndpoint {
+            id: "analytics".into(),
+            endpoint: "analytics.cluster-custom-x.rds.amazonaws.com".into(),
+            status: "available".into(),
+            kind: "READER".into(),
+            static_members: vec![],
+            excluded_members: vec!["db-writer".into()],
+        }
+    }
+
+    fn text(rows: &[(String, String)]) -> String {
+        rows.iter().map(|(k, v)| format!("{k} {v}\n")).collect()
+    }
+
+    #[test]
+    fn loading_custom_endpoints_say_so_and_never_claim_none() {
+        let t = text(&rds_custom_endpoint_rows(None, ":5432"));
+        assert!(t.contains("Loading…") && !t.contains("(none)"));
+    }
+
+    #[test]
+    fn a_failed_custom_endpoint_fetch_warns_instead_of_reading_as_none() {
+        let st = Lazy::Error("Custom endpoints unavailable: denied".into());
+        let t = text(&rds_custom_endpoint_rows(Some(&st), ":5432"));
+        assert!(t.contains("⚠") && !t.contains("(none)"));
+    }
+
+    #[test]
+    fn loaded_custom_endpoints_show_port_members_and_exclusions() {
+        let st = Lazy::Loaded(vec![ep()]);
+        let t = text(&rds_custom_endpoint_rows(Some(&st), ":5432"));
+        assert!(t.contains("Custom Endpoints (1)"));
+        assert!(t.contains("READER · available"));
+        assert!(t.contains("rds.amazonaws.com:5432"));
+        assert!(t.contains("all instances"));
+        assert!(t.contains("db-writer"));
+    }
+
+    #[test]
+    fn no_custom_endpoints_on_a_successful_call_is_a_definite_none() {
+        let st = Lazy::Loaded(vec![]);
+        assert!(text(&rds_custom_endpoint_rows(Some(&st), "")).contains("(none)"));
     }
 }
