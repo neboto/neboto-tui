@@ -1431,6 +1431,11 @@ pub struct LambdaAccess {
     /// `Warn` / `Enforce`.
     pub code_signing_policy: Option<String>,
     pub warnings: Vec<String>,
+    /// Set when that call failed: the empty field then means "unknown", not
+    /// "none", and must not read as a definite answer.
+    pub url_failed: bool,
+    pub policy_failed: bool,
+    pub code_signing_failed: bool,
 }
 
 /// Does the policy let any principal in with no condition attached? (A
@@ -1512,6 +1517,7 @@ pub async fn fetch_lambda_access(
             Err(e) => {
                 out.warnings
                     .push(format!("function URL: {}", crate::error::sdk_error_message(&e)));
+                out.url_failed = true;
                 break;
             }
         }
@@ -1523,6 +1529,7 @@ pub async fn fetch_lambda_access(
             let msg = crate::error::sdk_error_message(&e);
             if !is_not_found(&msg) {
                 out.warnings.push(format!("resource policy: {msg}"));
+                out.policy_failed = true;
             }
         }
     }
@@ -1588,6 +1595,7 @@ pub async fn fetch_lambda_access(
             let msg = crate::error::sdk_error_message(&e);
             if !is_not_found(&msg) {
                 out.warnings.push(format!("code signing: {msg}"));
+                out.code_signing_failed = true;
             }
         }
     }

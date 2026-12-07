@@ -748,7 +748,8 @@ pub(super) fn lambda_access_lines(
 
     rows.push(("Function URL".to_string(), "".to_string()));
     if a.urls.is_empty() {
-        rows.push(("  URL".to_string(), "None".to_string()));
+        let v = if a.url_failed { "unknown — see ⚠ below" } else { "None" };
+        rows.push(("  URL".to_string(), v.to_string()));
     }
     for u in &a.urls {
         rows.push(("  URL".to_string(), format!("{}{}", u.url, qualifier_suffix(u))));
@@ -772,6 +773,10 @@ pub(super) fn lambda_access_lines(
     rows.push(("".to_string(), "".to_string()));
     rows.push(("Resource Policy".to_string(), "".to_string()));
     match &a.policy {
+        None if a.policy_failed => rows.push((
+            "".to_string(),
+            "Unknown — the policy couldn't be read (see ⚠ below)".to_string(),
+        )),
         None => rows.push((
             "".to_string(),
             "No resource-based policy — only the function's own account can invoke it".to_string(),
@@ -809,7 +814,10 @@ pub(super) fn lambda_access_lines(
         },
     ));
     match &a.code_signing_arn {
-        None => rows.push(("  Code Signing".to_string(), "None".to_string())),
+        None => rows.push((
+            "  Code Signing".to_string(),
+            if a.code_signing_failed { "unknown — see ⚠ below" } else { "None" }.to_string(),
+        )),
         Some(arn) => {
             rows.push(("  Code Signing".to_string(), arn.clone()));
             if let Some(p) = &a.code_signing_policy {
@@ -848,6 +856,20 @@ mod access_tests {
         let l = Lazy::Loaded(LambdaAccess::default());
         let t = text(&lambda_access_lines(Some(&l)));
         assert!(t.contains("No resource-based policy") && t.contains("None"));
+    }
+
+    #[test]
+    fn a_failed_call_reads_as_unknown_never_as_none() {
+        let a = LambdaAccess {
+            url_failed: true,
+            policy_failed: true,
+            code_signing_failed: true,
+            ..Default::default()
+        };
+        let t = text(&lambda_access_lines(Some(&Lazy::Loaded(a))));
+        assert!(!t.contains("No resource-based policy"), "{t}");
+        assert!(t.contains("policy couldn't be read"));
+        assert_eq!(t.matches("unknown — see ⚠ below").count(), 2, "{t}");
     }
 
     #[test]
