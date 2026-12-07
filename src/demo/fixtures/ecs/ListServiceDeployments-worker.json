@@ -1,0 +1,4 @@
+{"serviceDeployments": [
+  {"serviceDeploymentArn": "arn:aws:ecs:{{region}}:{{account}}:service-deployment/acme-prod/orders-worker/TFmsvmGLCjWHwEc-2", "serviceArn": "arn:aws:ecs:{{region}}:{{account}}:service/acme-prod/orders-worker", "clusterArn": "arn:aws:ecs:{{region}}:{{account}}:cluster/acme-prod", "createdAt": {{epoch:now-26m}}, "status": "ROLLBACK_SUCCESSFUL", "targetServiceRevisionArn": "arn:aws:ecs:{{region}}:{{account}}:service-revision/acme-prod/orders-worker/9000000000000000002"},
+  {"serviceDeploymentArn": "arn:aws:ecs:{{region}}:{{account}}:service-deployment/acme-prod/orders-worker/TFmsvmGLCjWHwEc-1", "serviceArn": "arn:aws:ecs:{{region}}:{{account}}:service/acme-prod/orders-worker", "clusterArn": "arn:aws:ecs:{{region}}:{{account}}:cluster/acme-prod", "createdAt": {{epoch:now-9d}}, "status": "SUCCESSFUL", "targetServiceRevisionArn": "arn:aws:ecs:{{region}}:{{account}}:service-revision/acme-prod/orders-worker/9000000000000000001"}
+]}

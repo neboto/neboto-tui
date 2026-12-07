@@ -772,6 +772,10 @@ pub struct LazyStore {
     pub ecs_taskdef_details: LazyMap<Box<crate::aws::services::ecs::EcsTaskDefinitionDetails>>,
     /// A cluster's capacity providers (Fargate excluded), keyed by cluster ARN.
     pub ecs_capacity_providers: LazyMap<Vec<crate::aws::services::ecs::EcsCapacityProviderInfo>>,
+    /// A cluster's EC2 container instances, keyed by cluster ARN.
+    pub ecs_container_instances: LazyMap<crate::aws::services::ecs::EcsContainerInstances>,
+    /// A service's deployment history, newest first, keyed by service ARN.
+    pub ecs_service_deployments: LazyMap<Vec<crate::aws::services::ecs::EcsServiceDeployment>>,
 
     // ── FSx ──────────────────────────────────────────────────────────────
     /// A file system's volumes, keyed by file-system id.

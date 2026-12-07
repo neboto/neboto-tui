@@ -424,6 +424,7 @@ crate::sections! {
         Settings "Settings",
         Tags "Tags",
         CapacityProviders "Capacity Providers" => crate::app::App::trigger_ecs_capacity_providers_load,
+        Instances "Container Instances" => crate::app::App::trigger_ecs_container_instances_load,
     ]
 }
 
@@ -772,6 +773,7 @@ crate::sections! {
         Events "Events",
         Tags "Tags",
         Optimizer "Optimizer" => crate::app::App::trigger_optimizer_load,
+        History "Deploy History" => crate::app::App::trigger_ecs_service_history_load,
     ]
 }
 
@@ -1187,6 +1189,274 @@ pub async fn fetch_capacity_providers(
                     .and_then(|m| m.infrastructure_role_arn())
                     .map(str::to_string),
             });
+        }
+    }
+    Ok(out)
+}
+
+/// Most container instances one Container Instances section loads (two
+/// `DescribeContainerInstances` calls). A cluster can hold thousands.
+pub const MAX_CONTAINER_INSTANCES: usize = 200;
+
+/// One EC2 container instance from `DescribeContainerInstances`.
+#[derive(Debug, Clone)]
+pub struct EcsContainerInstance {
+    pub arn: String,
+    pub ec2_instance_id: Option<String>,
+    /// `ACTIVE`, `DRAINING`, `REGISTERING`, `DEREGISTERING`, …
+    pub status: String,
+    pub status_reason: Option<String>,
+    pub agent_connected: bool,
+    pub running_tasks: i32,
+    pub pending_tasks: i32,
+    pub agent_version: Option<String>,
+    pub docker_version: Option<String>,
+    pub capacity_provider: Option<String>,
+    /// `PENDING`, `STAGED`, `UPDATING`, `FAILED`, … (absent when never updated).
+    pub agent_update_status: Option<String>,
+    pub health: Option<String>,
+    pub registered_secs: Option<i64>,
+    pub cpu_registered: Option<i64>,
+    pub cpu_remaining: Option<i64>,
+    pub memory_registered: Option<i64>,
+    pub memory_remaining: Option<i64>,
+}
+
+/// A `CPU` / `MEMORY` resource's integer value (ECS reports them as INTEGER).
+fn instance_resource(list: &[aws_sdk_ecs::types::Resource], name: &str) -> Option<i64> {
+    list.iter().find(|r| r.name() == Some(name)).map(|r| {
+        if r.integer_value() != 0 {
+            r.integer_value() as i64
+        } else {
+            r.long_value()
+        }
+    })
+}
+
+impl EcsContainerInstance {
+    pub fn from_sdk(ci: &aws_sdk_ecs::types::ContainerInstance) -> Self {
+        let version = ci.version_info();
+        Self {
+            arn: ci.container_instance_arn().unwrap_or_default().to_string(),
+            ec2_instance_id: ci.ec2_instance_id().filter(|s| !s.is_empty()).map(str::to_string),
+            status: ci.status().unwrap_or_default().to_string(),
+            status_reason: ci.status_reason().filter(|s| !s.is_empty()).map(str::to_string),
+            agent_connected: ci.agent_connected(),
+            running_tasks: ci.running_tasks_count(),
+            pending_tasks: ci.pending_tasks_count(),
+            agent_version: version.and_then(|v| v.agent_version()).map(str::to_string),
+            docker_version: version.and_then(|v| v.docker_version()).map(str::to_string),
+            capacity_provider: ci.capacity_provider_name().filter(|s| !s.is_empty()).map(str::to_string),
+            agent_update_status: ci.agent_update_status().map(|s| s.as_str().to_string()),
+            health: ci
+                .health_status()
+                .and_then(|h| h.overall_status())
+                .map(|s| s.as_str().to_string()),
+            registered_secs: ci.registered_at().map(|d| d.secs()),
+            cpu_registered: instance_resource(ci.registered_resources(), "CPU"),
+            cpu_remaining: instance_resource(ci.remaining_resources(), "CPU"),
+            memory_registered: instance_resource(ci.registered_resources(), "MEMORY"),
+            memory_remaining: instance_resource(ci.remaining_resources(), "MEMORY"),
+        }
+    }
+
+    /// The uuid-ish tail of the container instance ARN.
+    pub fn short_id(&self) -> String {
+        short_arn(&self.arn)
+    }
+}
+
+/// A cluster's container instances (first [`MAX_CONTAINER_INSTANCES`]) and
+/// whether the cluster has more than that.
+#[derive(Debug, Clone)]
+pub struct EcsContainerInstances {
+    pub items: Vec<EcsContainerInstance>,
+    pub truncated: bool,
+}
+
+/// `ListContainerInstances` then `DescribeContainerInstances` in batches of
+/// up to 100. Instances whose agent is down or that are draining sort first,
+/// since those are what you open the section to find.
+pub async fn fetch_container_instances(
+    client: EcsClient,
+    cluster_arn: String,
+) -> Result<EcsContainerInstances> {
+    let mut arns: Vec<String> = Vec::new();
+    let mut token: Option<String> = None;
+    let mut truncated = false;
+    loop {
+        let resp = client
+            .list_container_instances()
+            .cluster(&cluster_arn)
+            .max_results(100)
+            .set_next_token(token.clone())
+            .send()
+            .await
+            .map_err(|e| crate::error::Error::AwsSdk(crate::error::sdk_error_message(&e)))?;
+        arns.extend(resp.container_instance_arns().iter().cloned());
+        let next = crate::aws::pagination::next_page_token(resp.next_token(), &token);
+        if arns.len() >= MAX_CONTAINER_INSTANCES {
+            truncated = arns.len() > MAX_CONTAINER_INSTANCES || next.is_some();
+            arns.truncate(MAX_CONTAINER_INSTANCES);
+            break;
+        }
+        match next {
+            Some(t) => token = Some(t),
+            None => break,
+        }
+    }
+    let mut items = Vec::new();
+    for chunk in arns.chunks(100) {
+        let resp = client
+            .describe_container_instances()
+            .cluster(&cluster_arn)
+            .set_container_instances(Some(chunk.to_vec()))
+            .include(aws_sdk_ecs::types::ContainerInstanceField::ContainerInstanceHealth)
+            .send()
+            .await
+            .map_err(|e| crate::error::Error::AwsSdk(crate::error::sdk_error_message(&e)))?;
+        items.extend(resp.container_instances().iter().map(EcsContainerInstance::from_sdk));
+    }
+    sort_container_instances(&mut items);
+    Ok(EcsContainerInstances { items, truncated })
+}
+
+/// Trouble first (agent down, then draining), then by EC2 id.
+fn sort_container_instances(items: &mut [EcsContainerInstance]) {
+    items.sort_by(|a, b| {
+        let rank = |i: &EcsContainerInstance| (i.agent_connected, i.status != "DRAINING");
+        rank(a)
+            .cmp(&rank(b))
+            .then_with(|| a.ec2_instance_id.cmp(&b.ec2_instance_id))
+            .then_with(|| a.arn.cmp(&b.arn))
+    });
+}
+
+/// Most deployments one Deploy History section shows (one describe call).
+pub const MAX_SERVICE_DEPLOYMENTS: usize = 20;
+
+/// One entry of a service's deployment history.
+#[derive(Debug, Clone)]
+pub struct EcsServiceDeployment {
+    pub arn: String,
+    /// `SUCCESSFUL`, `IN_PROGRESS`, `ROLLBACK_SUCCESSFUL`, `STOPPED`, …
+    pub status: String,
+    pub status_reason: Option<String>,
+    pub lifecycle_stage: Option<String>,
+    pub created_secs: Option<i64>,
+    pub finished_secs: Option<i64>,
+    pub target_revision_arn: Option<String>,
+    /// The task definition of the target revision (from `DescribeServiceRevisions`;
+    /// absent when that best-effort call failed).
+    pub target_task_definition: Option<String>,
+    pub source_revision_count: usize,
+    pub requested: i32,
+    pub running: i32,
+    pub pending: i32,
+    /// `reason` and the revision rolled back to.
+    pub rollback: Option<(Option<String>, Option<String>)>,
+    pub circuit_breaker: Option<String>,
+    pub triggered_alarms: Vec<String>,
+}
+
+impl EcsServiceDeployment {
+    pub fn from_sdk(d: &aws_sdk_ecs::types::ServiceDeployment) -> Self {
+        let target = d.target_service_revision();
+        Self {
+            arn: d.service_deployment_arn().unwrap_or_default().to_string(),
+            status: d.status().map(|s| s.as_str().to_string()).unwrap_or_default(),
+            status_reason: d.status_reason().filter(|s| !s.is_empty()).map(str::to_string),
+            lifecycle_stage: d.lifecycle_stage().map(|s| s.as_str().to_string()),
+            created_secs: d.created_at().map(|t| t.secs()),
+            finished_secs: d.finished_at().or(d.stopped_at()).map(|t| t.secs()),
+            target_revision_arn: target.and_then(|t| t.arn()).map(str::to_string),
+            target_task_definition: None,
+            source_revision_count: d.source_service_revisions().len(),
+            requested: target.map(|t| t.requested_task_count()).unwrap_or(0),
+            running: target.map(|t| t.running_task_count()).unwrap_or(0),
+            pending: target.map(|t| t.pending_task_count()).unwrap_or(0),
+            rollback: d.rollback().map(|r| {
+                (
+                    r.reason().filter(|s| !s.is_empty()).map(str::to_string),
+                    r.service_revision_arn().map(str::to_string),
+                )
+            }),
+            circuit_breaker: d.deployment_circuit_breaker().map(|c| {
+                format!(
+                    "{} · {}/{} failed tasks",
+                    c.status().map(|s| s.as_str()).unwrap_or("—"),
+                    c.failure_count(),
+                    c.threshold()
+                )
+            }),
+            triggered_alarms: d
+                .alarms()
+                .map(|a| a.triggered_alarm_names().to_vec())
+                .unwrap_or_default(),
+        }
+    }
+}
+
+/// A service's newest [`MAX_SERVICE_DEPLOYMENTS`] deployments, newest first:
+/// `ListServiceDeployments` (already ordered newest first), then
+/// `DescribeServiceDeployments` for the detail, then a best-effort
+/// `DescribeServiceRevisions` to name each target's task definition (a failure
+/// there just leaves the revision ARN).
+pub async fn fetch_service_deployments(
+    client: EcsClient,
+    cluster_arn: String,
+    service_arn: String,
+) -> Result<Vec<EcsServiceDeployment>> {
+    let list = client
+        .list_service_deployments()
+        .cluster(&cluster_arn)
+        .service(&service_arn)
+        .max_results(MAX_SERVICE_DEPLOYMENTS as i32)
+        .send()
+        .await
+        .map_err(|e| crate::error::Error::AwsSdk(crate::error::sdk_error_message(&e)))?;
+    let arns: Vec<String> = list
+        .service_deployments()
+        .iter()
+        .filter_map(|d| d.service_deployment_arn().map(str::to_string))
+        .take(MAX_SERVICE_DEPLOYMENTS)
+        .collect();
+    if arns.is_empty() {
+        return Ok(Vec::new());
+    }
+    let resp = client
+        .describe_service_deployments()
+        .set_service_deployment_arns(Some(arns.clone()))
+        .send()
+        .await
+        .map_err(|e| crate::error::Error::AwsSdk(crate::error::sdk_error_message(&e)))?;
+    let mut out: Vec<EcsServiceDeployment> =
+        resp.service_deployments().iter().map(EcsServiceDeployment::from_sdk).collect();
+    // DescribeServiceDeployments promises no order; keep the list's.
+    out.sort_by_key(|d| arns.iter().position(|a| *a == d.arn).unwrap_or(usize::MAX));
+
+    let mut revs: Vec<String> = out.iter().filter_map(|d| d.target_revision_arn.clone()).collect();
+    revs.sort();
+    revs.dedup();
+    if !revs.is_empty() {
+        if let Ok(r) = client
+            .describe_service_revisions()
+            .set_service_revision_arns(Some(revs))
+            .send()
+            .await
+        {
+            let td: HashMap<&str, &str> = r
+                .service_revisions()
+                .iter()
+                .filter_map(|v| Some((v.service_revision_arn()?, v.task_definition()?)))
+                .collect();
+            for d in &mut out {
+                d.target_task_definition = d
+                    .target_revision_arn
+                    .as_deref()
+                    .and_then(|a| td.get(a))
+                    .map(|s| s.to_string());
+            }
         }
     }
     Ok(out)
@@ -2010,5 +2280,84 @@ mod tests {
         assert_eq!(c.services, vec![("http".to_string(), Some("orders".to_string()), vec!["orders.local:80".to_string()])]);
         // Off → no section at all.
         assert!(service(1, 1, None).service_connect.is_none());
+    }
+
+    #[test]
+    fn container_instance_reads_capacity_agent_and_versions() {
+        use aws_sdk_ecs::types::{ContainerInstance, Resource, VersionInfo};
+        let res = |n: &str, v: i32| Resource::builder().name(n).r#type("INTEGER").integer_value(v).build();
+        let ci = ContainerInstance::builder()
+            .container_instance_arn("arn:aws:ecs:us-east-1:1:container-instance/c/abc123")
+            .ec2_instance_id("i-0abc")
+            .status("DRAINING")
+            .agent_connected(false)
+            .running_tasks_count(3)
+            .registered_resources(res("CPU", 2048))
+            .registered_resources(res("MEMORY", 3926))
+            .remaining_resources(res("CPU", 512))
+            .remaining_resources(res("MEMORY", 1000))
+            .version_info(VersionInfo::builder().agent_version("1.80.0").docker_version("DockerVersion: 25.0.3").build())
+            .build();
+        let i = EcsContainerInstance::from_sdk(&ci);
+        assert_eq!(i.short_id(), "abc123");
+        assert_eq!(i.ec2_instance_id.as_deref(), Some("i-0abc"));
+        assert_eq!((i.cpu_registered, i.cpu_remaining), (Some(2048), Some(512)));
+        assert_eq!((i.memory_registered, i.memory_remaining), (Some(3926), Some(1000)));
+        assert_eq!(i.agent_version.as_deref(), Some("1.80.0"));
+        assert!(!i.agent_connected);
+    }
+
+    #[test]
+    fn container_instances_sort_broken_agents_then_draining_first() {
+        let mk = |arn: &str, connected: bool, status: &str| EcsContainerInstance {
+            arn: arn.into(),
+            ec2_instance_id: Some(arn.into()),
+            status: status.into(),
+            status_reason: None,
+            agent_connected: connected,
+            running_tasks: 0,
+            pending_tasks: 0,
+            agent_version: None,
+            docker_version: None,
+            capacity_provider: None,
+            agent_update_status: None,
+            health: None,
+            registered_secs: None,
+            cpu_registered: None,
+            cpu_remaining: None,
+            memory_registered: None,
+            memory_remaining: None,
+        };
+        let mut v = vec![mk("a", true, "ACTIVE"), mk("b", true, "DRAINING"), mk("c", false, "ACTIVE")];
+        sort_container_instances(&mut v);
+        let order: Vec<&str> = v.iter().map(|i| i.arn.as_str()).collect();
+        assert_eq!(order, ["c", "b", "a"]);
+    }
+
+    #[test]
+    fn service_deployment_reads_rollback_and_breaker() {
+        use aws_sdk_ecs::types::{
+            Rollback, ServiceDeployment, ServiceDeploymentCircuitBreaker, ServiceDeploymentRollbackMonitorsStatus,
+            ServiceDeploymentStatus, ServiceRevisionSummary,
+        };
+        let d = ServiceDeployment::builder()
+            .service_deployment_arn("arn:d/1")
+            .status(ServiceDeploymentStatus::RollbackSuccessful)
+            .status_reason("breaker")
+            .target_service_revision(ServiceRevisionSummary::builder().arn("arn:rev/2").requested_task_count(2).build())
+            .rollback(Rollback::builder().reason("Circuit breaker triggered").service_revision_arn("arn:rev/1").build())
+            .deployment_circuit_breaker(
+                ServiceDeploymentCircuitBreaker::builder()
+                    .status(ServiceDeploymentRollbackMonitorsStatus::Triggered)
+                    .failure_count(10)
+                    .threshold(10)
+                    .build(),
+            )
+            .build();
+        let x = EcsServiceDeployment::from_sdk(&d);
+        assert_eq!(x.status, "ROLLBACK_SUCCESSFUL");
+        assert_eq!(x.requested, 2);
+        assert_eq!(x.rollback, Some((Some("Circuit breaker triggered".into()), Some("arn:rev/1".into()))));
+        assert_eq!(x.circuit_breaker.as_deref(), Some("TRIGGERED · 10/10 failed tasks"));
     }
 }

@@ -16130,6 +16130,54 @@ impl App {
         );
     }
 
+    /// Lazy `ListContainerInstances` + `DescribeContainerInstances` for the
+    /// cluster pane's Container Instances section, keyed by cluster ARN.
+    /// A cluster that registered none (Fargate-only) makes no call.
+    pub(crate) fn trigger_ecs_container_instances_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        let Some(arn) = self.get_selected_resource().and_then(|r| {
+            r.as_any()
+                .downcast_ref::<crate::aws::services::ecs::EcsCluster>()
+                .filter(|c| c.container_instances > 0)
+                .map(|c| c.cluster_arn.clone())
+        }) else {
+            return;
+        };
+        let client = self.aws_clients.ecs_client();
+        self.trigger_lazy(
+            |app| &mut app.lazy.ecs_container_instances,
+            arn.clone(),
+            event_tx,
+            async move {
+                crate::aws::services::ecs::fetch_container_instances(client, arn)
+                    .await
+                    .map_err(|e| format!("Container instances unavailable: {}", e.message()))
+            },
+        );
+    }
+
+    /// Lazy deployment history for the service pane's Deploy History section,
+    /// keyed by service ARN.
+    pub(crate) fn trigger_ecs_service_history_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        let Some((cluster, service)) = self.get_selected_resource().and_then(|r| {
+            r.as_any()
+                .downcast_ref::<crate::aws::services::ecs::EcsServiceInfo>()
+                .map(|s| (s.cluster_arn.clone(), s.service_arn.clone()))
+        }) else {
+            return;
+        };
+        let client = self.aws_clients.ecs_client();
+        self.trigger_lazy(
+            |app| &mut app.lazy.ecs_service_deployments,
+            service.clone(),
+            event_tx,
+            async move {
+                crate::aws::services::ecs::fetch_service_deployments(client, cluster, service)
+                    .await
+                    .map_err(|e| format!("Deployment history unavailable: {}", e.message()))
+            },
+        );
+    }
+
     pub(crate) fn trigger_ecs_service_tasks_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
         if crate::aws::services::ecs::EcsServiceDetailSection::from_index(self.detail_section_idx) != EcsServiceDetailSection::Tasks {
             return;
@@ -29867,6 +29915,7 @@ impl App {
                     cluster,
                     crate::aws::services::ecs::EcsClusterDetailSection::from_index(self.detail_section_idx),
                     self.lazy.ecs_capacity_providers.get(&cluster.cluster_arn),
+                    self.lazy.ecs_container_instances.get(&cluster.cluster_arn),
                 );
             }
             if let Some(svc) = resource
@@ -29883,6 +29932,7 @@ impl App {
                         t.cluster_arn == svc.cluster_arn
                             && t.service_name.as_deref() == Some(svc.service_name.as_str())
                     }),
+                    self.lazy.ecs_service_deployments.get(&svc.service_arn),
                 );
             }
             if let Some(td) = resource
