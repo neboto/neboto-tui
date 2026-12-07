@@ -481,7 +481,30 @@ pub struct EksAccessEntry {
 pub struct EksPodIdentity {
     pub namespace: String,
     pub service_account: String,
+    /// Empty when the describe call failed.
     pub role_arn: String, // jump → IAM
+    /// Cross-account target role, assumed through `role_arn`.
+    pub target_role_arn: String,
+    /// The add-on that owns this association, if any.
+    pub owner_arn: String,
+}
+
+impl EksPodIdentity {
+    /// The role only comes from `DescribePodIdentityAssociation`; `full` is
+    /// that, or `None` when it failed, leaving the summary's fields.
+    pub fn from_sdk(
+        summary: &aws_sdk_eks::types::PodIdentityAssociationSummary,
+        full: Option<&aws_sdk_eks::types::PodIdentityAssociation>,
+    ) -> Self {
+        let s = |v: Option<&str>| v.unwrap_or_default().to_string();
+        Self {
+            namespace: s(summary.namespace()),
+            service_account: s(summary.service_account()),
+            role_arn: s(full.and_then(|f| f.role_arn())),
+            target_role_arn: s(full.and_then(|f| f.target_role_arn())),
+            owner_arn: s(summary.owner_arn()),
+        }
+    }
 }
 
 // ── Upgrade insights [NEW] ────────────────────────────────────────────────────
@@ -895,8 +918,10 @@ pub async fn fetch_eks_access(client: EksClient, cluster: String) -> Result<EksA
     .collect()
     .await;
 
-    // Pod identity associations.
-    let mut pod_identities = Vec::new();
+    // Pod identity associations. The list summary has no role (its
+    // `owner_arn` is the add-on that owns the association), so each one is
+    // described for it.
+    let mut summaries = Vec::new();
     let mut pi_pager = client
         .list_pod_identity_associations()
         .cluster_name(&cluster)
@@ -904,15 +929,30 @@ pub async fn fetch_eks_access(client: EksClient, cluster: String) -> Result<EksA
         .send();
     while let Some(page) = pi_pager.next().await {
         if let Ok(p) = page {
-            for a in p.associations() {
-                pod_identities.push(EksPodIdentity {
-                    namespace: a.namespace().unwrap_or_default().to_string(),
-                    service_account: a.service_account().unwrap_or_default().to_string(),
-                    role_arn: a.owner_arn().unwrap_or_default().to_string(),
-                });
-            }
+            summaries.extend(p.associations().iter().cloned());
         }
     }
+    let pod_identities: Vec<EksPodIdentity> = futures::stream::iter(summaries.into_iter().map(|s| {
+        let client = client.clone();
+        let cluster = cluster.clone();
+        async move {
+            let full = match s.association_id() {
+                Some(id) => client
+                    .describe_pod_identity_association()
+                    .cluster_name(&cluster)
+                    .association_id(id)
+                    .send()
+                    .await
+                    .ok()
+                    .and_then(|r| r.association().cloned()),
+                None => None,
+            };
+            EksPodIdentity::from_sdk(&s, full.as_ref())
+        }
+    }))
+    .buffered(8)
+    .collect()
+    .await;
 
     Ok(EksAccessData {
         entries,
