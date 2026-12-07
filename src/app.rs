@@ -16954,7 +16954,7 @@ impl App {
                 async move {
                     crate::aws::services::dynamodb::fetch_ddb_pitr(client, table)
                         .await
-                        .map_err(|e| format!("Point-in-time recovery status unavailable: {}", e))
+                        .map_err(|e| format!("Point-in-time recovery status unavailable: {}", e.message()))
                 },
             );
         }
@@ -16973,7 +16973,7 @@ impl App {
                 async move {
                     crate::aws::services::dynamodb::fetch_ddb_backups(client, table)
                         .await
-                        .map_err(|e| format!("Backups unavailable: {}", e))
+                        .map_err(|e| format!("Backups unavailable: {}", e.message()))
                 },
             );
         }
