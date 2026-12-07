@@ -13677,8 +13677,45 @@ impl App {
         })
     }
 
+    /// The selected serverless cache.
+    fn selected_elasticache_serverless(
+        &self,
+    ) -> Option<crate::aws::services::elasticache::ElastiCacheServerless> {
+        self.get_selected_resource().and_then(|r| {
+            r.as_any()
+                .downcast_ref::<crate::aws::services::elasticache::ElastiCacheServerless>()
+                .cloned()
+        })
+    }
+
+    pub(crate) fn trigger_elasticache_serverless_snapshots_load(
+        &mut self,
+        event_tx: &mpsc::UnboundedSender<Event>,
+    ) {
+        let Some(cache) = self.selected_elasticache_serverless() else {
+            return;
+        };
+        let client = self.aws_clients.elasticache_client();
+        let name = cache.name.clone();
+        self.trigger_lazy(
+            |app| &mut app.lazy.elasticache_serverless_snapshots,
+            name.clone(),
+            event_tx,
+            async move {
+                crate::aws::services::elasticache::fetch_serverless_snapshots(client, name)
+                    .await
+                    .map_err(|e| format!("Snapshots unavailable: {}", e))
+            },
+        );
+    }
+
+    /// Tags for either cache type: both are keyed by ARN.
     pub(crate) fn trigger_elasticache_tags_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
-        if let Some((_, arn, _)) = self.selected_elasticache() {
+        let arn = self
+            .selected_elasticache()
+            .map(|(_, arn, _)| arn)
+            .or_else(|| self.selected_elasticache_serverless().map(|c| c.arn));
+        if let Some(arn) = arn {
             if arn.is_empty() {
                 return;
             }
@@ -27925,6 +27962,19 @@ impl App {
                 return crate::ui::widgets::details_pane::elasticache_section_lines(
                     c,
                     crate::aws::services::elasticache::ElastiCacheDetailSection::from_index(self.detail_section_idx),
+                    self.lazy.elasticache_tags.get(&c.arn),
+                );
+            }
+            if let Some(c) = resource
+                .as_any()
+                .downcast_ref::<crate::aws::services::elasticache::ElastiCacheServerless>()
+            {
+                return crate::ui::widgets::details_pane::elasticache_serverless_section_lines(
+                    c,
+                    crate::aws::services::elasticache::ElastiCacheServerlessDetailSection::from_index(
+                        self.detail_section_idx,
+                    ),
+                    self.lazy.elasticache_serverless_snapshots.get(&c.name),
                     self.lazy.elasticache_tags.get(&c.arn),
                 );
             }

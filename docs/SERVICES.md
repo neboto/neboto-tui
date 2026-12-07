@@ -850,6 +850,7 @@ the service you're touching.
   embeds the same segment followed by `:policyName/…` and is not the group.
   A provider the cluster lists but the call doesn't return (deleted while
   still attached) gets a ⚠ row rather than vanishing.
+- **ElastiCache** (`@elasticache`) — one list of three row shapes: replication groups and standalone cache clusters (`ElastiCacheCluster`, enriched from `DescribeCacheClusters`), and **serverless caches** (`ElastiCacheServerless`, `DescribeServerlessCaches`, its own type and pane since it has no nodes). The console lists them together too. The API docs list serverless `status` in uppercase while the node-based APIs return lowercase, so `state()` matches either. Serverless has no `m` metrics yet: they aren't keyed by `CacheClusterId`, so they need their own spec. Users/groups, backups, subnet and parameter groups and global datastores (#396) would need sub-tabs.
 - **EKS** (`@eks`) — the showcase: eight-section split pane. **Tier 1
   (AWS-API depth) only** — live Kubernetes workloads (pods/nodes via the cluster
   API server) are deliberately out of scope. Add-on "update-available" costs one

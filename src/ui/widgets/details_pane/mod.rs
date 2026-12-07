@@ -20,7 +20,9 @@ use crate::aws::services::direct_connect::{
 use crate::aws::services::global_accelerator::GaAccelerator;
 use crate::aws::services::eks::EksCluster;
 use crate::aws::services::efs::EfsFileSystem;
-use crate::aws::services::elasticache::{CacheKind, ElastiCacheCluster};
+use crate::aws::services::elasticache::{
+    CacheKind, ElastiCacheCluster, ElastiCacheServerless, ServerlessSnapshot, SERVERLESS_SNAPSHOT_CAP,
+};
 use crate::aws::services::opensearch::OpenSearchDomain;
 use crate::aws::services::msk::MskCluster;
 use crate::aws::services::budgets::BudgetItem;
@@ -112,7 +114,7 @@ use crate::aws::services::athena::{AthenaDatabaseDetailSection, AthenaQueryDetai
 use crate::aws::services::direct_connect::{DxConnectionDetailSection, DxGatewayDetailSection, DxVifDetailSection};
 use crate::aws::services::efs::EfsFileSystemDetailSection;
 use crate::aws::services::eks::EksClusterDetailSection;
-use crate::aws::services::elasticache::ElastiCacheDetailSection;
+use crate::aws::services::elasticache::{ElastiCacheDetailSection, ElastiCacheServerlessDetailSection};
 use crate::aws::services::eventbridge::{EbEventBusDetailSection, EbPipeDetailSection, EbRuleDetailSection, EbScheduleDetailSection};
 use crate::aws::services::fms::{FmsPolicyDetailSection, FmsResourceSetDetailSection};
 use crate::aws::services::fsx::FsxDetailSection;
@@ -828,6 +830,10 @@ fn render_details_pane_inner(app: &App, area: Rect, frame: &mut Frame) {
     }
     if let Some(c) = resource.and_then(|r| r.as_any().downcast_ref::<ElastiCacheCluster>()) {
         render_elasticache_split(app, c, area, frame);
+        return;
+    }
+    if let Some(c) = resource.and_then(|r| r.as_any().downcast_ref::<ElastiCacheServerless>()) {
+        render_elasticache_serverless_split(app, c, area, frame);
         return;
     }
     if let Some(c) = resource.and_then(|r| r.as_any().downcast_ref::<MskCluster>()) {
