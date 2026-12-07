@@ -196,6 +196,8 @@ pub(super) fn mocks() -> Vec<Mock> {
                 &aws_sdk_identitystore::types::User::builder()
                     .identity_store_id("d-mockstore")
                     .user_id("mock-user-id")
+                    .user_arn("arn:aws:identitystore::123456789012:identitystore/d-mockstore/user/mock-user-id")
+                    .revision("1")
                     .user_name("mock-user")
                     .display_name("Mock User")
                     .build()
@@ -210,6 +212,8 @@ pub(super) fn mocks() -> Vec<Mock> {
                 &aws_sdk_identitystore::types::Group::builder()
                     .group_id("mock-group-id")
                     .identity_store_id("d-mockstore")
+                    .group_arn("arn:aws:identitystore::123456789012:identitystore/d-mockstore/group/mock-group-id")
+                    .revision("1")
                     .display_name("mock-group")
                     .build()
                     .unwrap(),

@@ -18,7 +18,8 @@ Fixtures live in `src/demo/fixtures/<service>/` and are registered in
   list `when` substrings the request URI + body must all contain; the first
   match wins, so narrow entries go first.
 - **Wire format:** bodies are raw wire format (EC2 query XML, awsQuery XML,
-  awsJson, restJson). The exception is RPC v2 CBOR (CloudWatch), which is
+  awsJson, restJson). The exception is RPC v2 CBOR (CloudWatch; CodeBuild since
+  `aws-sdk-codebuild` 1.150 — AWS is moving more services over), which is
   binary: write those fixtures as JSON, with timestamps as
   `{"$timestamp": {{epoch:…}}}` and doubles with a decimal point (`5.0`).
   `src/demo/cbor.rs` encodes them on the way out, and decodes the request
