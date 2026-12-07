@@ -252,6 +252,18 @@ the service you're touching.
   ARNs so they can't fall through to a "function named layer" jump. Not
   fetched: `GetLayerVersionPolicy` (who a version is shared with) — one call
   per version; a follow-up if wanted.
+  **Access section (#397)** — one lazy bundle (`fetch_lambda_access`,
+  `lazy.lambda_access`, ARN-keyed), each call best-effort: function URLs
+  (`ListFunctionUrlConfigs` — the unqualified URL plus one per alias; auth
+  `NONE` = public, flagged `⚠` here and on the Overview, which shares the
+  hook for that reason), the resource policy (`GetPolicy`, unqualified
+  function only — alias policies are not read; `ResourceNotFound` = none,
+  shown pretty-printed, with a `⚠` when a statement allows `*` with no
+  Condition — the URL's own `FunctionUrlAuthType` grant has a Condition so
+  it isn't double-flagged), runtime update mode, recursive-loop guard and
+  code signing (`GetFunctionCodeSigningConfig` + `GetCodeSigningConfig`).
+  Appended last so existing section digits don't move. Not built: layer
+  version policies, account settings, capacity providers (#397).
   - **`d` download menu** (`lambda_download_menu.rs`, either pane, any
     section): a version line (`$LATEST`, then aliases by name, then
     published versions newest first — `ListAliases` +

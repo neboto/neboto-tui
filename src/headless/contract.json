@@ -1103,7 +1103,8 @@
       "Triggers",
       "Environment",
       "Tags",
-      "Optimizer"
+      "Optimizer",
+      "Access"
     ],
     "Lambda Layer": [
       "Overview",

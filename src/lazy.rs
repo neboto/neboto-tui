@@ -188,6 +188,9 @@ pub struct LazyStore {
     /// Reserved + provisioned concurrency and async-invoke destinations
     /// (Config section), keyed by function ARN.
     pub lambda_concurrency: LazyMap<crate::aws::services::lambda::LambdaConcurrency>,
+    /// Function URLs, resource policy, runtime/recursion/code-signing
+    /// settings (Access section), keyed by function ARN.
+    pub lambda_access: LazyMap<crate::aws::services::lambda::LambdaAccess>,
     /// Every published version of a layer (Versions section), keyed by the
     /// unversioned layer ARN.
     pub lambda_layer_versions: LazyMap<Vec<crate::aws::services::lambda::LambdaLayerVersion>>,
