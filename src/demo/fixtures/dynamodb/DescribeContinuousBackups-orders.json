@@ -1,0 +1,1 @@
+{"ContinuousBackupsDescription":{"ContinuousBackupsStatus":"ENABLED","PointInTimeRecoveryDescription":{"PointInTimeRecoveryStatus":"ENABLED","RecoveryPeriodInDays":35,"EarliestRestorableDateTime":{{epoch:now-35d}},"LatestRestorableDateTime":{{epoch:now-5m}}}}}

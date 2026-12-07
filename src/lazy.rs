@@ -694,6 +694,10 @@ pub struct LazyStore {
     // ── DynamoDB ─────────────────────────────────────────────────────────
     /// A table's TTL status `(enabled, attribute)`, keyed by table name.
     pub ddb_ttl: LazyMap<(bool, Option<String>)>,
+    /// A table's point-in-time-recovery state, keyed by table name.
+    pub ddb_pitr: LazyMap<crate::aws::services::dynamodb::DdbPitr>,
+    /// A table's backups, newest first, keyed by table name.
+    pub ddb_backups: LazyMap<Vec<crate::aws::services::dynamodb::DdbBackup>>,
     /// A table's tags, keyed by table name.
     pub ddb_tags: LazyMap<HashMap<String, String>>,
 

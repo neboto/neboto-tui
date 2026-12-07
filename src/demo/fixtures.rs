@@ -369,6 +369,10 @@ pub static FIXTURES: &[Fixture] = &[
     fx!("dynamodb", "ListTables", "ListTables.json"),
     fx!("dynamodb", "DescribeTimeToLive", when ["\"orders\""], "DescribeTimeToLive-orders.json"),
     fx!("dynamodb", "DescribeTimeToLive", "DescribeTimeToLive.json"),
+    fx!("dynamodb", "DescribeContinuousBackups", when ["\"orders\""], "DescribeContinuousBackups-orders.json"),
+    fx!("dynamodb", "DescribeContinuousBackups", "DescribeContinuousBackups.json"),
+    fx!("dynamodb", "ListBackups", when ["\"orders\""], "ListBackups-orders.json"),
+    fx!("dynamodb", "ListBackups", "ListBackups.json"),
     fx!("dynamodb", "ListTagsOfResource", when ["table/orders"], "ListTagsOfResource-orders.json"),
     fx!("dynamodb", "ListTagsOfResource", "ListTagsOfResource.json"),
 

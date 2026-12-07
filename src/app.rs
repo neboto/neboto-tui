@@ -16941,6 +16941,44 @@ impl App {
         }
     }
 
+    /// The Overview's on-enter hook: TTL and PITR, one cheap call each.
+    pub(crate) fn trigger_ddb_overview_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        self.trigger_ddb_ttl_load(event_tx);
+        if let Some(t) = self.selected_ddb_table() {
+            let table = t.name.clone();
+            let client = self.aws_clients.dynamodb_client();
+            self.trigger_lazy(
+                |app| &mut app.lazy.ddb_pitr,
+                table.clone(),
+                event_tx,
+                async move {
+                    crate::aws::services::dynamodb::fetch_ddb_pitr(client, table)
+                        .await
+                        .map_err(|e| format!("Point-in-time recovery status unavailable: {}", e))
+                },
+            );
+        }
+    }
+
+    pub(crate) fn trigger_ddb_backups_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        // The section shows the PITR window too.
+        self.trigger_ddb_overview_load(event_tx);
+        if let Some(t) = self.selected_ddb_table() {
+            let table = t.name.clone();
+            let client = self.aws_clients.dynamodb_client();
+            self.trigger_lazy(
+                |app| &mut app.lazy.ddb_backups,
+                table.clone(),
+                event_tx,
+                async move {
+                    crate::aws::services::dynamodb::fetch_ddb_backups(client, table)
+                        .await
+                        .map_err(|e| format!("Backups unavailable: {}", e))
+                },
+            );
+        }
+    }
+
     pub(crate) fn trigger_ddb_tags_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
         if let Some(t) = self.selected_ddb_table() {
             let (table, arn) = (t.name.clone(), t.arn.clone());
@@ -27831,6 +27869,8 @@ impl App {
                     table,
                     crate::aws::services::dynamodb::DdbTableDetailSection::from_index(self.detail_section_idx),
                     self.lazy.ddb_ttl.get(&table.name),
+                    self.lazy.ddb_pitr.get(&table.name),
+                    self.lazy.ddb_backups.get(&table.name),
                     self.lazy.ddb_tags.get(&table.name),
                 );
             }
