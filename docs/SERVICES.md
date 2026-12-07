@@ -3494,6 +3494,15 @@ the service you're touching.
     `fixable` / `exploitable` / `unscored` words when they hold); a group's
     blob is its findings' blobs. Findings carry the affected resource's tags,
     so `tag:` filters and the ownership ribbon work.
+  - **Filters** (key 4, `ListFilters`) are the suppression rules: action
+    `SUPPRESS` reads as a warning state, `NONE` is a saved view.
+    `flatten_criteria` walks **every** populated `FilterCriteria` field (one
+    macro list per value shape; a new SDK field is one word there). **Members**
+    (key 5, `ListMembers` with `only_associated(false)`) is administrator-only;
+    a not-the-administrator answer is recognised by its wording
+    (`is_not_admin_error`) and stays silent, the tab's empty state explains it.
+    EPSS / exploit-observed are already on the finding from `ListFindings`
+    (`epss`, `exploitabilityDetails`), so `BatchGetFindingDetails` was not added.
   - `e` (raw) is the whole finding as API-shaped camelCase JSON (`raw_json`),
     hand-built because the SDK type isn't `Serialize` — add new SDK fields
     there too.

@@ -364,7 +364,7 @@ macro_rules! sub_tab_table {
             GuardDuty => guardduty_view: GuardDutyView [Findings, Summary, Coverage, Filters, Lists, Accounts, Malware, Detectors],
             SecurityHub => securityhub_view: SecurityHubView [Overview, Findings, Controls, Standards, Insights, Automations, Integrations, Configuration, Accounts],
             Cognito => cognito_view: CognitoView [UserPools, IdentityPools, Users],
-            Inspector => inspector_view: InspectorView [Findings, Resources, Coverage],
+            Inspector => inspector_view: InspectorView [Findings, Resources, Coverage, Filters, Members],
             Fsx => fsx_view: FsxView [FileSystems, Volumes, Svms, Snapshots, DataRepos],
             S3Tables => s3tables_view: S3TablesView [Buckets, Tables],
             Bedrock => bedrock_view: BedrockView [FoundationModels, InferenceProfiles, Guardrails, KnowledgeBases, Agents, Prompts, Flows, CustomModels, ImportedModels],
@@ -2094,14 +2094,18 @@ impl AgentCoreView {
 pub enum InspectorView {
     Findings,
     Resources,
-    Coverage}
+    Coverage,
+    Filters,
+    Members}
 
 impl InspectorView {
     pub fn resource_type_filter(&self) -> &'static str {
         match self {
             InspectorView::Findings => "Inspector Finding",
             InspectorView::Resources => "Inspector Resource",
-            InspectorView::Coverage => "Inspector Coverage"}
+            InspectorView::Coverage => "Inspector Coverage",
+            InspectorView::Filters => "Inspector Filter",
+            InspectorView::Members => "Inspector Member"}
     }
 }
 
@@ -7595,19 +7599,33 @@ impl App {
                     self.update_search();
                     return Ok(());
                 }
+                KeyCode::Char('4') => {
+                    self.inspector_view = InspectorView::Filters;
+                    self.update_search();
+                    return Ok(());
+                }
+                KeyCode::Char('5') => {
+                    self.inspector_view = InspectorView::Members;
+                    self.update_search();
+                    return Ok(());
+                }
                 KeyCode::Tab => {
                     self.inspector_view = match self.inspector_view {
                         InspectorView::Findings => InspectorView::Resources,
                         InspectorView::Resources => InspectorView::Coverage,
-                        InspectorView::Coverage => InspectorView::Findings};
+                        InspectorView::Coverage => InspectorView::Filters,
+                        InspectorView::Filters => InspectorView::Members,
+                        InspectorView::Members => InspectorView::Findings};
                     self.update_search();
                     return Ok(());
                 }
                 KeyCode::BackTab => {
                     self.inspector_view = match self.inspector_view {
-                        InspectorView::Findings => InspectorView::Coverage,
+                        InspectorView::Findings => InspectorView::Members,
                         InspectorView::Resources => InspectorView::Findings,
-                        InspectorView::Coverage => InspectorView::Resources};
+                        InspectorView::Coverage => InspectorView::Resources,
+                        InspectorView::Filters => InspectorView::Coverage,
+                        InspectorView::Members => InspectorView::Filters};
                     self.update_search();
                     return Ok(());
                 }
