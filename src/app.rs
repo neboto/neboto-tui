@@ -2286,7 +2286,7 @@ impl IamView {
             IamView::Policies => "IAM Policy",
             IamView::Users => "IAM User",
             IamView::Groups => "IAM Group",
-            IamView::AccessAnalyzer => "Access Analyzer Finding",
+            IamView::AccessAnalyzer => "Access Analyzer Finding|Access Analyzer Unused Finding",
             IamView::IdentityProviders => "Identity Provider",
             IamView::Account => "IAM Account Settings",
             IamView::InstanceProfiles => "IAM Instance Profile"}
@@ -20770,6 +20770,60 @@ impl App {
         );
     }
 
+    /// The selected unused-access Access Analyzer finding.
+    fn selected_unused_finding(&self) -> Option<crate::aws::services::iam::AccessAnalyzerUnusedFinding> {
+        self.get_selected_resource().and_then(|r| {
+            r.as_any()
+                .downcast_ref::<crate::aws::services::iam::AccessAnalyzerUnusedFinding>()
+                .cloned()
+        })
+    }
+
+    /// `GetFindingV2` for the selected unused-access finding (last accessed,
+    /// key id, unused actions). Idempotent: the lazy map guards repeats.
+    pub(crate) fn trigger_unused_finding_details_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        let Some(f) = self.selected_unused_finding() else { return };
+        let client = self.aws_clients.accessanalyzer_client();
+        let (arn, id) = (f.analyzer_arn.clone(), f.id.clone());
+        self.trigger_lazy(
+            |app| &mut app.lazy.unused_finding_details,
+            f.lazy_key(),
+            event_tx,
+            async move { crate::aws::services::iam::fetch_unused_finding_details(client, arn, id).await },
+        );
+    }
+
+    /// The "Unused access" section: the details, plus the recommendation for
+    /// an unused-permission finding.
+    pub(crate) fn trigger_unused_finding_unused_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        self.trigger_unused_finding_details_load(event_tx);
+        let Some(f) = self.selected_unused_finding() else { return };
+        if !f.has_recommendation() {
+            return;
+        }
+        let client = self.aws_clients.accessanalyzer_client();
+        let (arn, id) = (f.analyzer_arn.clone(), f.id.clone());
+        self.trigger_lazy(
+            |app| &mut app.lazy.unused_finding_recommendation,
+            f.lazy_key(),
+            event_tx,
+            async move { crate::aws::services::iam::fetch_finding_recommendation(client, arn, id).await },
+        );
+    }
+
+    /// `ListArchiveRules` for the selected unused-access finding's analyzer.
+    pub(crate) fn trigger_analyzer_archive_rules_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        let Some(f) = self.selected_unused_finding() else { return };
+        let client = self.aws_clients.accessanalyzer_client();
+        let arn = f.analyzer_arn.clone();
+        self.trigger_lazy(
+            |app| &mut app.lazy.analyzer_archive_rules,
+            arn.clone(),
+            event_tx,
+            async move { crate::aws::services::iam::fetch_analyzer_archive_rules(client, arn).await },
+        );
+    }
+
     /// Trigger a lazy-load of the policy document + attachments for the selected policy.
     pub(crate) fn trigger_iam_policy_details_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
         if let Some(policy) = self
@@ -30083,6 +30137,18 @@ impl App {
                 return crate::ui::widgets::details_pane::access_analyzer_section_lines(
                     finding,
                     crate::aws::services::iam::AccessAnalyzerDetailSection::from_index(self.detail_section_idx),
+                );
+            }
+            if let Some(finding) = resource
+                .as_any()
+                .downcast_ref::<crate::aws::services::iam::AccessAnalyzerUnusedFinding>()
+            {
+                return crate::ui::widgets::details_pane::access_analyzer_unused_section_lines(
+                    finding,
+                    crate::aws::services::iam::AccessAnalyzerUnusedDetailSection::from_index(self.detail_section_idx),
+                    self.lazy.unused_finding_details.get(&finding.lazy_key()),
+                    self.lazy.unused_finding_recommendation.get(&finding.lazy_key()),
+                    self.lazy.analyzer_archive_rules.get(&finding.analyzer_arn),
                 );
             }
             if let Some(idp) = resource

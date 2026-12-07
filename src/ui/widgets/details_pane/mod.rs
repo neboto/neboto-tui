@@ -60,7 +60,7 @@ use crate::aws::services::waf::{WafInsights, WafTraffic, WafWebAcl};
 use crate::aws::services::cloudwatch::{CwAlarm, CwCompositeAlarm, CwDashboard, CwLogGroup};
 use crate::aws::services::ec2::{Ec2Instance, NetworkInterface};
 use crate::aws::services::ecs::{EcsCluster, EcsServiceInfo, EcsTask, EcsTaskDefinition};
-use crate::aws::services::iam::{AccessAnalyzerFinding, IamAccountSettings, IamGroup, IamIdentityProvider, IamPolicy, IamRole, IamUser};
+use crate::aws::services::iam::{AccessAnalyzerFinding, AccessAnalyzerUnusedFinding, AnalyzerArchiveRule, FindingRecommendation, UnusedFindingDetails, IamAccountSettings, IamGroup, IamIdentityProvider, IamPolicy, IamRole, IamUser};
 use crate::aws::services::lambda::LambdaFunction;
 use crate::aws::services::organizations::{OrgAccount, OrgScp, OrgUnit};
 use crate::aws::services::asg::AsgGroup;
@@ -89,7 +89,7 @@ use crate::aws::services::health::HealthEventDetailSection;
 use crate::aws::services::asg::AsgGroupDetailSection;
 use crate::aws::services::config::SecretDetailSection;
 use crate::aws::services::elb::{LoadBalancerDetailSection, TargetGroupDetailSection};
-use crate::aws::services::iam::{AccessAnalyzerDetailSection, IamAccountDetailSection, IamGroupDetailSection, IamIdpDetailSection, IamPolicyDetailSection, IamRoleDetailSection, IamUserDetailSection};
+use crate::aws::services::iam::{AccessAnalyzerDetailSection, AccessAnalyzerUnusedDetailSection, IamAccountDetailSection, IamGroupDetailSection, IamIdpDetailSection, IamPolicyDetailSection, IamRoleDetailSection, IamUserDetailSection};
 use crate::aws::services::messaging::{SnsTopicDetailSection, SqsQueueDetailSection};
 use crate::aws::services::organizations::{
     OrgAccountDetailSection, OrgScpDetailSection, OrgUnitDetailSection,
@@ -1808,6 +1808,12 @@ fn render_details_pane_inner(app: &App, area: Rect, frame: &mut Frame) {
         resource.and_then(|r| r.as_any().downcast_ref::<AccessAnalyzerFinding>())
     {
         render_access_analyzer_split(app, finding, area, frame);
+        return;
+    }
+    if let Some(finding) =
+        resource.and_then(|r| r.as_any().downcast_ref::<AccessAnalyzerUnusedFinding>())
+    {
+        render_access_analyzer_unused_split(app, finding, area, frame);
         return;
     }
     if let Some(policy) = resource.and_then(|r| r.as_any().downcast_ref::<IamPolicy>()) {

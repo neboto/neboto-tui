@@ -140,6 +140,347 @@ pub fn access_analyzer_section_lines(
     }
 }
 
+// ── Access Analyzer unused-access finding split pane ──────────────────────
+
+pub(super) fn render_access_analyzer_unused_split(
+    app: &App,
+    finding: &AccessAnalyzerUnusedFinding,
+    area: Rect,
+    frame: &mut Frame,
+) {
+    let focused = app.details_focused;
+    let footer = detail_footer(app, focused, 2, "");
+
+    let mut block = theme::pane_block("Access Analyzer Finding", focused);
+    block = block.title_bottom(
+        Line::from(Span::styled(footer, Style::default().fg(theme::text_dim())))
+            .right_aligned(),
+    );
+
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    let (state_color, state_dot) = match finding.status.as_str() {
+        "ACTIVE" => (theme::warning(), "◌ "),
+        _ => (theme::success(), "● "),
+    };
+    let header_lines = vec![
+        Line::raw(""),
+        Line::from(vec![
+            Span::raw("  "),
+            Span::styled(
+                finding.resource.clone(),
+                Style::default().fg(crate::ui::theme::text_primary()).add_modifier(Modifier::BOLD),
+            ),
+        ]),
+        Line::from(vec![
+            Span::raw("  "),
+            Span::styled(state_dot.to_string(), Style::default().fg(state_color)),
+            Span::styled(
+                finding.finding_type.clone(),
+                Style::default().fg(state_color).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled("  ·  ", Style::default().fg(theme::text_dim())),
+            Span::styled(finding.resource_type.clone(), Style::default().fg(theme::aws_orange())),
+        ]),
+        Line::raw(""),
+    ];
+    let header_lines = one_row_header(app, header_lines, area.width.saturating_sub(2) as usize);
+    let header_h = header_lines.len() as u16;
+
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(header_h),
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Min(0),
+        ])
+        .split(inner);
+
+    frame.render_widget(Paragraph::new(header_lines), chunks[0]);
+    render_hr(chunks[1], frame);
+    let tabs = descriptor_tabs(app, &crate::aws::services::iam::ACCESS_ANALYZER_UNUSED_SECTIONS);
+    render_section_tab_bar(app, chunks[2], frame, &tabs);
+    render_hr(chunks[3], frame);
+    render_split_section_body(app, chunks[4], frame);
+}
+
+/// Cap on the unused actions one permission finding lists.
+const UNUSED_ACTIONS_CAP: usize = 100;
+/// Cap on the lines of a recommended policy shown inline.
+const RECOMMENDED_POLICY_LINES_CAP: usize = 80;
+
+fn unused_last_accessed_row(
+    details: Option<&Lazy<UnusedFindingDetails>>,
+) -> Vec<(String, String)> {
+    match details {
+        None | Some(Lazy::Loading) => vec![("Last accessed".to_string(), "Loading…".to_string())],
+        // A failed fetch leaves it unknown, never "none recorded".
+        Some(Lazy::Error(_)) => vec![("Last accessed".to_string(), "unknown — see ⚠ in Unused access".to_string())],
+        Some(Lazy::Loaded(d)) => vec![(
+            "Last accessed".to_string(),
+            d.last_accessed.clone().unwrap_or_else(|| "none recorded".to_string()),
+        )],
+    }
+}
+
+pub fn access_analyzer_unused_section_lines(
+    finding: &AccessAnalyzerUnusedFinding,
+    section: AccessAnalyzerUnusedDetailSection,
+    details: Option<&Lazy<UnusedFindingDetails>>,
+    recommendation: Option<&Lazy<FindingRecommendation>>,
+    archive_rules: Option<&Lazy<Vec<AnalyzerArchiveRule>>>,
+) -> Vec<(String, String)> {
+    let kv = |k: &str, v: &str| (k.to_string(), v.to_string());
+    let blank = || (String::new(), String::new());
+    match section {
+        AccessAnalyzerUnusedDetailSection::Overview => {
+            let mut rows = vec![
+                kv("Finding", ""),
+                kv("Type", &finding.finding_type),
+                kv("Status", &finding.status),
+            ];
+            rows.extend(unused_last_accessed_row(details));
+            rows.push(kv("Analyzed", &finding.analyzed_at));
+            rows.push(kv("Updated", &finding.updated_at));
+            if let Some(e) = &finding.error {
+                rows.push(kv("Analysis error", e));
+            }
+            rows.push(blank());
+            rows.push(kv("Affected resource", ""));
+            // The ARN carries the value so `Enter` jumps to the role / user.
+            rows.push(kv("Resource", &finding.resource));
+            rows.push(kv("Resource type", &finding.resource_type));
+            rows.push(kv("Owner account", &finding.owner_account));
+            rows.push(blank());
+            rows.push(kv("Analyzer", &finding.analyzer_arn));
+            rows
+        }
+        AccessAnalyzerUnusedDetailSection::Unused => {
+            let mut rows = Vec::new();
+            match details {
+                None | Some(Lazy::Loading) => rows.push(kv("", "Loading…")),
+                Some(Lazy::Error(e)) => rows.extend(error_rows(e)),
+                Some(Lazy::Loaded(d)) => {
+                    rows.push(kv("Usage", ""));
+                    rows.push(kv(
+                        "Last accessed",
+                        d.last_accessed.as_deref().unwrap_or("none recorded"),
+                    ));
+                    if let Some(k) = &d.access_key_id {
+                        rows.push(kv("Access key id", k));
+                    }
+                    if let Some(ns) = &d.service_namespace {
+                        rows.push(kv("Service", ns));
+                    }
+                    if !d.actions.is_empty() {
+                        rows.push(blank());
+                        rows.push(kv(&format!("Unused actions ({})", d.actions.len()), ""));
+                        for (action, last) in d.actions.iter().take(UNUSED_ACTIONS_CAP) {
+                            rows.push((
+                                format!("  {action}"),
+                                last.clone().unwrap_or_else(|| "never".to_string()),
+                            ));
+                        }
+                        if d.actions.len() > UNUSED_ACTIONS_CAP {
+                            rows.push(kv("", &format!("· {} more not shown", d.actions.len() - UNUSED_ACTIONS_CAP)));
+                        }
+                    }
+                }
+            }
+            if finding.has_recommendation() {
+                rows.push(blank());
+                rows.push(kv("Recommendation", ""));
+                match recommendation {
+                    None | Some(Lazy::Loading) => rows.push(kv("", "Loading…")),
+                    Some(Lazy::Error(e)) => rows.extend(error_rows(e)),
+                    Some(Lazy::Loaded(r)) if r.not_generated => rows.push(kv(
+                        "",
+                        "· none generated yet — neboto only reads; generate one from the console",
+                    )),
+                    Some(Lazy::Loaded(r)) => {
+                        rows.push(kv("Status", &r.status));
+                        if let Some(c) = &r.completed_at {
+                            rows.push(kv("Completed", c));
+                        }
+                        if let Some(e) = &r.error {
+                            rows.push(kv("  ⚠ Recommendation error", e));
+                        }
+                        for (i, s) in r.steps.iter().enumerate() {
+                            rows.push(blank());
+                            rows.push(kv(&format!("Step {}", i + 1), ""));
+                            rows.push(kv("Action", &s.action));
+                            if let Some(id) = &s.existing_policy_id {
+                                rows.push(kv("Existing policy", id));
+                            }
+                            if let Some(u) = &s.policy_updated_at {
+                                rows.push(kv("Policy updated", u));
+                            }
+                            if let Some(p) = &s.recommended_policy {
+                                rows.push(kv("Recommended policy", ""));
+                                let lines: Vec<&str> = p.lines().collect();
+                                for l in lines.iter().take(RECOMMENDED_POLICY_LINES_CAP) {
+                                    rows.push((format!("  {l}"), String::new()));
+                                }
+                                if lines.len() > RECOMMENDED_POLICY_LINES_CAP {
+                                    rows.push(kv(
+                                        "",
+                                        &format!("· {} more lines not shown", lines.len() - RECOMMENDED_POLICY_LINES_CAP),
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            rows
+        }
+        AccessAnalyzerUnusedDetailSection::ArchiveRules => {
+            let mut rows = vec![
+                kv("Analyzer", crate::aws::services::iam::analyzer_name_from_arn(&finding.analyzer_arn)),
+                blank(),
+            ];
+            match archive_rules {
+                None | Some(Lazy::Loading) => rows.push(kv("", "Loading…")),
+                Some(Lazy::Error(e)) => rows.extend(error_rows(e)),
+                Some(Lazy::Loaded(rules)) if rules.is_empty() => {
+                    rows.push(kv("", "No archive rules — nothing is archived on arrival"));
+                }
+                Some(Lazy::Loaded(rules)) => {
+                    rows.push(kv(
+                        "",
+                        "· findings matching a rule are archived as they arrive, so they never reach the list",
+                    ));
+                    for r in rules {
+                        rows.push(blank());
+                        rows.push(kv(&r.name, ""));
+                        if r.filter.is_empty() {
+                            rows.push(kv("Matches", "everything"));
+                        }
+                        for (field, cond) in &r.filter {
+                            rows.push((format!("  {field}"), cond.clone()));
+                        }
+                        rows.push(kv("Created", &r.created_at));
+                        rows.push(kv("Updated", &r.updated_at));
+                    }
+                }
+            }
+            rows
+        }
+    }
+}
+
+#[cfg(test)]
+mod access_analyzer_unused_tests {
+    use super::*;
+    use crate::aws::services::iam::RecommendationStep;
+
+    fn finding(kind: &str) -> AccessAnalyzerUnusedFinding {
+        AccessAnalyzerUnusedFinding {
+            id: "f-1".into(),
+            analyzer_arn: "arn:aws:access-analyzer:us-east-1:123456789012:analyzer/unused".into(),
+            finding_type: kind.into(),
+            resource: "arn:aws:iam::123456789012:role/legacy".into(),
+            resource_type: "AWS::IAM::Role".into(),
+            owner_account: "123456789012".into(),
+            status: "ACTIVE".into(),
+            analyzed_at: "2026-01-01 00:00 UTC".into(),
+            updated_at: "2026-01-02 00:00 UTC".into(),
+            error: None,
+            tags: Default::default(),
+        }
+    }
+
+    fn val<'a>(rows: &'a [(String, String)], key: &str) -> &'a str {
+        rows.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str()).unwrap_or("<missing>")
+    }
+
+    const OV: AccessAnalyzerUnusedDetailSection = AccessAnalyzerUnusedDetailSection::Overview;
+    const UN: AccessAnalyzerUnusedDetailSection = AccessAnalyzerUnusedDetailSection::Unused;
+    const AR: AccessAnalyzerUnusedDetailSection = AccessAnalyzerUnusedDetailSection::ArchiveRules;
+
+    #[test]
+    fn overview_carries_the_resource_arn_for_the_jump_and_last_accessed_once_loaded() {
+        let f = finding("UnusedIAMRole");
+        let d = Lazy::Loaded(UnusedFindingDetails { last_accessed: Some("2025-06-01 00:00 UTC".into()), ..Default::default() });
+        let rows = access_analyzer_unused_section_lines(&f, OV, Some(&d), None, None);
+        assert_eq!(val(&rows, "Resource"), "arn:aws:iam::123456789012:role/legacy");
+        assert_eq!(val(&rows, "Last accessed"), "2025-06-01 00:00 UTC");
+        let loading = access_analyzer_unused_section_lines(&f, OV, None, None, None);
+        assert_eq!(val(&loading, "Last accessed"), "Loading…");
+    }
+
+    #[test]
+    fn a_failed_details_fetch_reads_unknown_not_none_recorded() {
+        let f = finding("UnusedIAMRole");
+        let e = Lazy::Error("Finding details unavailable: denied".into());
+        let ov = access_analyzer_unused_section_lines(&f, OV, Some(&e), None, None);
+        assert!(val(&ov, "Last accessed").starts_with("unknown"));
+        let un = access_analyzer_unused_section_lines(&f, UN, Some(&e), None, None);
+        assert!(un.iter().any(|(k, _)| k.contains("⚠") && k.contains("denied")));
+        assert!(!un.iter().any(|(_, v)| v == "none recorded"));
+    }
+
+    #[test]
+    fn unused_access_lists_actions_and_only_permission_findings_get_a_recommendation() {
+        let d = Lazy::Loaded(UnusedFindingDetails {
+            last_accessed: None,
+            service_namespace: Some("s3".into()),
+            actions: vec![("s3:GetObject".into(), None), ("s3:PutObject".into(), Some("2025-01-01 00:00 UTC".into()))],
+            ..Default::default()
+        });
+        let role = access_analyzer_unused_section_lines(&finding("UnusedIAMRole"), UN, Some(&d), None, None);
+        assert!(!role.iter().any(|(k, _)| k == "Recommendation"));
+        assert_eq!(val(&role, "  s3:GetObject"), "never");
+        assert_eq!(val(&role, "Last accessed"), "none recorded");
+        let perm = access_analyzer_unused_section_lines(&finding("UnusedPermission"), UN, Some(&d), None, None);
+        assert!(perm.iter().any(|(k, _)| k == "Recommendation"));
+        assert!(perm.iter().any(|(_, v)| v == "Loading…"));
+    }
+
+    #[test]
+    fn the_recommendation_renders_all_three_lazy_arms_and_the_not_generated_case() {
+        let f = finding("UnusedPermission");
+        let none = Lazy::Loaded(UnusedFindingDetails::default());
+        let rows = |r: Option<&Lazy<FindingRecommendation>>| access_analyzer_unused_section_lines(&f, UN, Some(&none), r, None);
+        assert!(rows(Some(&Lazy::Error("Recommendation unavailable: x".into()))).iter().any(|(k, _)| k.contains("x")));
+        let ng = Lazy::Loaded(FindingRecommendation { not_generated: true, ..Default::default() });
+        assert!(rows(Some(&ng)).iter().any(|(_, v)| v.contains("none generated")));
+        let ok = Lazy::Loaded(FindingRecommendation {
+            status: "SUCCEEDED".into(),
+            steps: vec![RecommendationStep {
+                action: "CREATE_POLICY".into(),
+                recommended_policy: Some("{\n  \"Version\": \"2012-10-17\"\n}".into()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        let r = rows(Some(&ok));
+        assert_eq!(val(&r, "Action"), "CREATE_POLICY");
+        assert!(r.iter().any(|(k, _)| k.contains("2012-10-17")));
+    }
+
+    #[test]
+    fn archive_rules_render_all_three_lazy_arms() {
+        let f = finding("UnusedIAMRole");
+        let rows = |s: Option<&Lazy<Vec<AnalyzerArchiveRule>>>| access_analyzer_unused_section_lines(&f, AR, None, None, s);
+        assert!(rows(None).iter().any(|(_, v)| v == "Loading…"));
+        assert!(rows(Some(&Lazy::Error("Archive rules unavailable: x".into()))).iter().any(|(k, _)| k.contains("x")));
+        assert!(rows(Some(&Lazy::Loaded(vec![]))).iter().any(|(_, v)| v.starts_with("No archive rules")));
+        let rule = AnalyzerArchiveRule {
+            name: "ignore-ci".into(),
+            filter: vec![("resource".into(), "contains ci-".into())],
+            created_at: "c".into(),
+            updated_at: "u".into(),
+        };
+        let r = rows(Some(&Lazy::Loaded(vec![rule])));
+        assert!(r.iter().any(|(k, v)| k == "ignore-ci" && v.is_empty()));
+        assert_eq!(val(&r, "  resource"), "contains ci-");
+    }
+}
+
 // ── IAM Role split pane ───────────────────────────────────────────────────
 
 pub(super) fn render_iam_role_split(app: &App, role: &IamRole, area: Rect, frame: &mut Frame) {

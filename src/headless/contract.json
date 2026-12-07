@@ -294,6 +294,11 @@
       "Overview",
       "Access"
     ],
+    "Access Analyzer Unused Finding": [
+      "Overview",
+      "Unused access",
+      "Archive rules"
+    ],
     "AgentCore API Key Provider": [
       "Overview",
       "Secret",
