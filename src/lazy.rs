@@ -487,6 +487,8 @@ pub struct LazyStore {
     // ── Elastic Beanstalk (all keyed by environment id) ──────────────────
     /// Environment Health section (`DescribeEnvironmentHealth`).
     pub eb_health: LazyMap<crate::aws::services::beanstalk::EbHealth>,
+    /// Health section's instances and managed actions.
+    pub eb_health_detail: LazyMap<crate::aws::services::beanstalk::EbHealthDetail>,
     /// Environment Events section (`DescribeEvents`, newest page).
     pub eb_events: LazyMap<Vec<crate::aws::services::beanstalk::EbEvent>>,
     /// Environment Configuration section (`DescribeConfigurationSettings`).

@@ -1,0 +1,36 @@
+<DescribeInstancesHealthResponse xmlns="http://elasticbeanstalk.amazonaws.com/docs/2010-12-01/">
+  <DescribeInstancesHealthResult>
+    <InstanceHealthList>
+      <member>
+        <InstanceId>i-0d3m0b1a5e0000001</InstanceId>
+        <HealthStatus>Severe</HealthStatus>
+        <Color>Red</Color>
+        <Causes><member>Application deployment failed at {{iso:now-2h}}</member><member>Instance CPU utilization above 90%</member></Causes>
+        <LaunchedAt>{{iso:now-9d}}</LaunchedAt>
+        <System>
+          <CPUUtilization><User>71.2</User><System>20.1</System><Idle>2.4</Idle><IOWait>0.3</IOWait></CPUUtilization>
+          <LoadAverage><member>5.82</member><member>4.91</member><member>3.20</member></LoadAverage>
+        </System>
+        <Deployment><VersionLabel>v1.14.2</VersionLabel><DeploymentId>14</DeploymentId><Status>Failed</Status></Deployment>
+        <AvailabilityZone>us-east-1a</AvailabilityZone>
+        <InstanceType>t3.medium</InstanceType>
+      </member>
+      <member>
+        <InstanceId>i-0d3m0b1a5e0000002</InstanceId>
+        <HealthStatus>Severe</HealthStatus>
+        <Color>Red</Color>
+        <Causes><member>Instance has failed at least the Unhealthy Threshold number of health checks consecutively</member></Causes>
+        <LaunchedAt>{{iso:now-9d}}</LaunchedAt>
+        <System>
+          <CPUUtilization><User>12.0</User><System>4.0</System><Idle>83.5</Idle></CPUUtilization>
+          <LoadAverage><member>0.40</member><member>0.35</member><member>0.30</member></LoadAverage>
+        </System>
+        <Deployment><VersionLabel>v1.14.2</VersionLabel><DeploymentId>14</DeploymentId><Status>Deployed</Status></Deployment>
+        <AvailabilityZone>us-east-1b</AvailabilityZone>
+        <InstanceType>t3.medium</InstanceType>
+      </member>
+    </InstanceHealthList>
+    <RefreshedAt>{{iso:now-1m}}</RefreshedAt>
+  </DescribeInstancesHealthResult>
+  <ResponseMetadata><RequestId>neboto-demo</RequestId></ResponseMetadata>
+</DescribeInstancesHealthResponse>

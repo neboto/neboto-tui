@@ -28160,6 +28160,7 @@ impl App {
                         EbEnvironmentDetailSection::from_index(self.detail_section_idx),
                         dp::EbEnvLazy {
                             health: self.lazy.eb_health.get(&e.id),
+                            health_detail: self.lazy.eb_health_detail.get(&e.id),
                             events: self.lazy.eb_events.get(&e.id),
                             config: self.lazy.eb_config.get(&e.id),
                             resources: self.lazy.eb_resources.get(&e.id),
@@ -35846,6 +35847,19 @@ impl App {
         };
         let client = self.aws_clients.beanstalk_client();
         let id = env.id.clone();
+        let detail_client = client.clone();
+        let detail_id = env.id.clone();
+        let cluster = env.deployment == crate::aws::services::beanstalk::EbDeploymentType::Cluster;
+        self.trigger_lazy(
+            |app| &mut app.lazy.eb_health_detail,
+            env.id.clone(),
+            event_tx,
+            async move {
+                Ok::<_, String>(
+                    crate::aws::services::beanstalk::fetch_health_detail(detail_client, detail_id, cluster).await,
+                )
+            },
+        );
         self.trigger_lazy(
             |app| &mut app.lazy.eb_health,
             env.id,

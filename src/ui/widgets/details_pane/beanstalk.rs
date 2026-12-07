@@ -66,6 +66,7 @@ pub(super) fn render_eb_version_split(
 /// dispatcher in `section_detail_lines` stays one call.
 pub struct EbEnvLazy<'a> {
     pub health: Option<&'a crate::lazy::Lazy<crate::aws::services::beanstalk::EbHealth>>,
+    pub health_detail: Option<&'a crate::lazy::Lazy<crate::aws::services::beanstalk::EbHealthDetail>>,
     pub events: Option<&'a crate::lazy::Lazy<Vec<crate::aws::services::beanstalk::EbEvent>>>,
     pub config: Option<&'a crate::lazy::Lazy<crate::aws::services::beanstalk::EbConfig>>,
     pub resources: Option<&'a crate::lazy::Lazy<crate::aws::services::beanstalk::EbResources>>,
@@ -213,6 +214,7 @@ pub fn eb_environment_section_lines(
             Some(Lazy::Error(err)) => {
                 let mut rows = vec![kv("Health", eb_health_mark(&e.health))];
                 rows.extend(error_rows(err));
+                rows.extend(eb_health_detail_rows(lazy.health_detail));
                 rows
             }
             Some(Lazy::Loaded(h)) => {
@@ -276,6 +278,7 @@ pub fn eb_environment_section_lines(
                         format!("p50 {} · p90 {} · p99 {}", lat(m.p50), lat(m.p90), lat(m.p99)),
                     ));
                 }
+                rows.extend(eb_health_detail_rows(lazy.health_detail));
                 rows
             }
         },
@@ -334,6 +337,115 @@ pub fn eb_environment_section_lines(
         },
         S::Tags => tag_rows(&e.tags),
     }
+}
+
+/// The Health section's second half: per-instance health and pending
+/// managed actions (`DescribeInstancesHealth` /
+/// `DescribeEnvironmentManagedActions`). Instance ids are plain `Instance`
+/// rows, so the generic `i-…` classifier jumps them to EC2.
+pub fn eb_health_detail_rows(
+    detail: Option<&crate::lazy::Lazy<crate::aws::services::beanstalk::EbHealthDetail>>,
+) -> Vec<(String, String)> {
+    use crate::aws::services::beanstalk::{EbInstancesNote, MAX_INSTANCES_HEALTH};
+    use crate::lazy::Lazy;
+    let d = match detail {
+        None | Some(Lazy::Loading) => {
+            let mut rows = vec![(String::new(), String::new())];
+            rows.extend(eb_loading());
+            return rows;
+        }
+        Some(Lazy::Error(err)) => {
+            let mut rows = vec![(String::new(), String::new())];
+            rows.extend(error_rows(err));
+            return rows;
+        }
+        Some(Lazy::Loaded(d)) => d,
+    };
+    let mut rows = vec![(String::new(), String::new()), ("Instance Health".to_string(), String::new())];
+    match &d.instances {
+        Err(EbInstancesNote::NotReported) => rows.push(kv(
+            "",
+            "· no per-instance health: needs enhanced health reporting on a Standard environment (Cluster Mode and basic reporting have none)",
+        )),
+        Err(EbInstancesNote::Failed(msg)) => rows.extend(error_rows(&format!("Instance health unavailable: {msg}"))),
+        Ok(list) if list.is_empty() => rows.push(kv("", "· no instances reported")),
+        Ok(list) => {
+            for i in list {
+                let color = i.color.as_deref().unwrap_or("Grey");
+                rows.push(kv("  Instance", i.id.clone()));
+                let status = i.health_status.as_deref().filter(|s| !s.is_empty());
+                rows.push(kv(
+                    "    Health",
+                    match status {
+                        Some(s) if !s.eq_ignore_ascii_case(color) => format!("{} ({s})", eb_health_mark(color)),
+                        _ => eb_health_mark(color),
+                    },
+                ));
+                for c in &i.causes {
+                    rows.push(kv("    Cause", format!("⚠ {c}")));
+                }
+                let mut place = Vec::new();
+                place.extend(i.instance_type.clone());
+                place.extend(i.zone.clone());
+                if !place.is_empty() {
+                    rows.push(kv("    Type / AZ", place.join(" · ")));
+                }
+                let mut load = Vec::new();
+                if let Some(c) = i.cpu_busy {
+                    load.push(format!("CPU {c:.0}%"));
+                }
+                if !i.load.is_empty() {
+                    let avg: Vec<String> = i.load.iter().map(|l| format!("{l:.2}")).collect();
+                    load.push(format!("load {}", avg.join(" / ")));
+                }
+                if let Some(n) = i.requests {
+                    load.push(format!("{n} req"));
+                }
+                if let Some(p) = i.p99 {
+                    load.push(format!("p99 {:.0} ms", p * 1000.0));
+                }
+                if !load.is_empty() {
+                    rows.push(kv("    Load", load.join(" · ")));
+                }
+                if let Some(v) = &i.version_label {
+                    let st = i.deployment_status.as_deref().map(|s| format!(" ({s})")).unwrap_or_default();
+                    rows.push(kv("    Deployed", format!("{v}{st}")));
+                }
+                if let Some(l) = &i.launched {
+                    rows.push(kv("    Launched", l.clone()));
+                }
+            }
+            if d.instances_truncated {
+                rows.push(kv("", format!("· showing the first {MAX_INSTANCES_HEALTH} instances")));
+            }
+        }
+    }
+    rows.push((String::new(), String::new()));
+    rows.push(("Managed Actions".to_string(), String::new()));
+    match &d.actions {
+        Err(msg) => rows.extend(error_rows(&format!("Managed actions unavailable: {msg}"))),
+        Ok(list) if list.is_empty() => rows.push(kv("", "✓ no pending managed actions")),
+        Ok(list) => {
+            for a in list {
+                let kind = match a.kind.as_str() {
+                    "PlatformUpdate" => "Platform Update",
+                    "InstanceRefresh" => "Instance Refresh",
+                    "" => "Action",
+                    other => other,
+                };
+                let mark = if a.status.eq_ignore_ascii_case("running") { "⚠ " } else { "" };
+                let status = if a.status.is_empty() { "—" } else { a.status.as_str() };
+                rows.push(kv(&format!("  {kind}"), format!("{mark}{status}")));
+                if let Some(w) = &a.window_start {
+                    rows.push(kv("    Window Start", w.clone()));
+                }
+                if let Some(t) = &a.description {
+                    rows.push(kv("    Description", t.clone()));
+                }
+            }
+        }
+    }
+    rows
 }
 
 /// Option settings grouped under a header per namespace. Values that look

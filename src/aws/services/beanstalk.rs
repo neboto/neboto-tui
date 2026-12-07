@@ -1042,6 +1042,167 @@ pub async fn fetch_health(client: EbClient, env_id: String) -> std::result::Resu
     })
 }
 
+/// Most instances listed on the Health section; a large fleet is cut here
+/// and the pane says so (the console pages them).
+pub const MAX_INSTANCES_HEALTH: usize = 100;
+
+/// One instance from `DescribeInstancesHealth` (attribute `All`).
+#[derive(Debug, Clone, Default)]
+pub struct EbInstanceHealth {
+    pub id: String,
+    pub color: Option<String>,
+    pub health_status: Option<String>,
+    pub causes: Vec<String>,
+    pub instance_type: Option<String>,
+    pub zone: Option<String>,
+    pub launched: Option<String>,
+    /// CPU busy percentage (100 - idle), when the agent reports it.
+    pub cpu_busy: Option<f64>,
+    /// 1 / 5 / 15 minute load average.
+    pub load: Vec<f64>,
+    pub version_label: Option<String>,
+    pub deployment_status: Option<String>,
+    pub requests: Option<i32>,
+    pub p99: Option<f64>,
+}
+
+impl EbInstanceHealth {
+    pub fn from_sdk(i: &aws_sdk_elasticbeanstalk::types::SingleInstanceHealth) -> Self {
+        let cpu = i.system().and_then(|s| s.cpu_utilization());
+        Self {
+            id: i.instance_id().unwrap_or_default().to_string(),
+            color: i.color().map(str::to_string),
+            health_status: i.health_status().map(str::to_string),
+            causes: i.causes().to_vec(),
+            instance_type: i.instance_type().map(str::to_string),
+            zone: i.availability_zone().map(str::to_string),
+            launched: i.launched_at().map(fmt_dt),
+            cpu_busy: cpu.and_then(|c| c.idle()).map(|idle| (100.0 - idle).clamp(0.0, 100.0)),
+            load: i.system().map(|s| s.load_average().to_vec()).unwrap_or_default(),
+            version_label: i.deployment().and_then(|d| d.version_label()).map(str::to_string),
+            deployment_status: i.deployment().and_then(|d| d.status()).map(str::to_string),
+            requests: i.application_metrics().map(|m| m.request_count()),
+            p99: i.application_metrics().and_then(|m| m.latency()).and_then(|l| l.p99()),
+        }
+    }
+}
+
+/// A pending / scheduled / running managed action
+/// (`DescribeEnvironmentManagedActions`).
+#[derive(Debug, Clone, Default)]
+pub struct EbManagedAction {
+    /// `PlatformUpdate` / `InstanceRefresh`.
+    pub kind: String,
+    pub status: String,
+    pub description: Option<String>,
+    /// Start of the maintenance window the action is scheduled in.
+    pub window_start: Option<String>,
+}
+
+impl EbManagedAction {
+    pub fn from_sdk(a: &aws_sdk_elasticbeanstalk::types::ManagedAction) -> Self {
+        Self {
+            kind: a.action_type().map(|t| t.as_str().to_string()).unwrap_or_default(),
+            status: a.status().map(|s| s.as_str().to_string()).unwrap_or_default(),
+            description: a.action_description().map(str::to_string),
+            window_start: a.window_start_time().map(fmt_dt),
+        }
+    }
+}
+
+/// What the Health section adds beside `DescribeEnvironmentHealth`: the
+/// instance list and the pending managed actions. Each half fails on its
+/// own, so each is a `Result` whose `Err` is shown inline as a note.
+#[derive(Debug, Clone)]
+pub struct EbHealthDetail {
+    pub instances: std::result::Result<Vec<EbInstanceHealth>, EbInstancesNote>,
+    /// Instances beyond `MAX_INSTANCES_HEALTH` that were not read.
+    pub instances_truncated: bool,
+    pub actions: std::result::Result<Vec<EbManagedAction>, String>,
+}
+
+/// Why there is no instance list: a normal condition or a real failure.
+#[derive(Debug, Clone, PartialEq)]
+pub enum EbInstancesNote {
+    /// The environment doesn't report per-instance health (basic health
+    /// reporting, or Cluster Mode). Explained, not an error.
+    NotReported,
+    Failed(String),
+}
+
+/// Basic health reporting rejects `DescribeInstancesHealth` with an
+/// "enhanced health" message.
+pub fn is_enhanced_health_error(msg: &str) -> bool {
+    msg.to_ascii_lowercase().contains("enhanced")
+}
+
+pub async fn fetch_health_detail(client: EbClient, env_id: String, cluster: bool) -> EbHealthDetail {
+    let (instances, instances_truncated) = if cluster {
+        (Err(EbInstancesNote::NotReported), false)
+    } else {
+        fetch_instances_health(&client, &env_id).await
+    };
+    let actions = client
+        .describe_environment_managed_actions()
+        .environment_id(&env_id)
+        .send()
+        .await
+        .map(|o| o.managed_actions().iter().map(EbManagedAction::from_sdk).collect())
+        .map_err(|e| crate::error::sdk_error_message(&e));
+    EbHealthDetail { instances, instances_truncated, actions }
+}
+
+async fn fetch_instances_health(
+    client: &EbClient,
+    env_id: &str,
+) -> (std::result::Result<Vec<EbInstanceHealth>, EbInstancesNote>, bool) {
+    let mut out: Vec<EbInstanceHealth> = Vec::new();
+    let mut token: Option<String> = None;
+    let mut truncated = false;
+    loop {
+        let resp = match client
+            .describe_instances_health()
+            .environment_id(env_id)
+            .attribute_names(aws_sdk_elasticbeanstalk::types::InstancesHealthAttribute::All)
+            .set_next_token(token.clone())
+            .send()
+            .await
+        {
+            Ok(r) => r,
+            Err(e) => {
+                let msg = crate::error::sdk_error_message(&e);
+                return (
+                    Err(if is_enhanced_health_error(&msg) {
+                        EbInstancesNote::NotReported
+                    } else {
+                        EbInstancesNote::Failed(msg)
+                    }),
+                    false,
+                );
+            }
+        };
+        out.extend(resp.instance_health_list().iter().map(EbInstanceHealth::from_sdk));
+        token = crate::aws::pagination::next_page_token(resp.next_token(), &token);
+        if out.len() >= MAX_INSTANCES_HEALTH {
+            truncated = token.is_some() || out.len() > MAX_INSTANCES_HEALTH;
+            out.truncate(MAX_INSTANCES_HEALTH);
+            break;
+        }
+        if token.is_none() {
+            break;
+        }
+    }
+    // Worst first: red / yellow before green, then by id.
+    let rank = |c: &Option<String>| match c.as_deref().map(str::to_ascii_lowercase).as_deref() {
+        Some("red") => 0,
+        Some("yellow") => 1,
+        Some("grey") | None => 2,
+        _ => 3,
+    };
+    out.sort_by(|a, b| rank(&a.color).cmp(&rank(&b.color)).then_with(|| a.id.cmp(&b.id)));
+    (Ok(out), truncated)
+}
+
 #[derive(Debug, Clone)]
 pub struct EbEvent {
     pub time: Option<String>,
@@ -1247,5 +1408,51 @@ mod tests {
         );
         assert_eq!(v.id(), "storefront@v42");
         assert_eq!(v.name(), "v42");
+    }
+    #[test]
+    fn instance_health_reads_cpu_load_and_deployment() {
+        use aws_sdk_elasticbeanstalk::types::{CpuUtilization, Deployment, SingleInstanceHealth, SystemStatus};
+        let i = EbInstanceHealth::from_sdk(
+            &SingleInstanceHealth::builder()
+                .instance_id("i-0abc123")
+                .color("Yellow")
+                .health_status("Warning")
+                .causes("High CPU")
+                .system(
+                    SystemStatus::builder()
+                        .cpu_utilization(CpuUtilization::builder().idle(12.5).build())
+                        .load_average(1.5)
+                        .load_average(1.2)
+                        .build(),
+                )
+                .deployment(Deployment::builder().version_label("v9").status("Deployed").build())
+                .build(),
+        );
+        assert_eq!(i.id, "i-0abc123");
+        assert_eq!(i.cpu_busy, Some(87.5));
+        assert_eq!(i.load, vec![1.5, 1.2]);
+        assert_eq!(i.version_label.as_deref(), Some("v9"));
+        assert_eq!(i.causes, vec!["High CPU".to_string()]);
+    }
+
+    #[test]
+    fn managed_action_keeps_type_status_and_window() {
+        use aws_sdk_elasticbeanstalk::types::{ActionStatus, ActionType, ManagedAction};
+        let a = EbManagedAction::from_sdk(
+            &ManagedAction::builder()
+                .action_type(ActionType::PlatformUpdate)
+                .status(ActionStatus::Scheduled)
+                .action_description("Update to 4.1.2")
+                .build(),
+        );
+        assert_eq!(a.kind, "PlatformUpdate");
+        assert_eq!(a.status, "Scheduled");
+        assert_eq!(a.description.as_deref(), Some("Update to 4.1.2"));
+    }
+
+    #[test]
+    fn basic_health_errors_are_recognised_by_their_enhanced_health_wording() {
+        assert!(is_enhanced_health_error("Enhanced health reporting is not enabled for this environment"));
+        assert!(!is_enhanced_health_error("AccessDenied: not authorized"));
     }
 }

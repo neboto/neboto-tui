@@ -204,6 +204,20 @@ async fn beanstalk_fixtures_deserialize_with_a_cluster_mode_environment() {
         .await
         .expect("DescribeEnvironmentHealth");
     assert_eq!(health.color(), Some("Red"));
+    let inst = eb
+        .describe_instances_health()
+        .environment_id("e-p0rtalstd1")
+        .send()
+        .await
+        .expect("DescribeInstancesHealth");
+    assert_eq!(inst.instance_health_list().len(), 2);
+    let acts = eb
+        .describe_environment_managed_actions()
+        .environment_id("e-p0rtalstd1")
+        .send()
+        .await
+        .expect("DescribeEnvironmentManagedActions");
+    assert_eq!(acts.managed_actions().len(), 1);
     let versions = eb.describe_application_versions().send().await.expect("DescribeApplicationVersions");
     assert_eq!(versions.application_versions().len(), 3);
 }
