@@ -107,6 +107,21 @@ async fn ecs_json_fixtures_deserialize_and_match_per_request() {
         .expect("DescribeTasks");
     assert_eq!(stopped.tasks()[0].containers()[0].exit_code(), Some(1));
 
+    let history = crate::aws::services::ecs::fetch_service_deployments(
+        ecs.clone(),
+        "arn:aws:ecs:us-east-1:123456789012:cluster/acme-prod".to_string(),
+        "arn:aws:ecs:us-east-1:123456789012:service/acme-prod/orders-worker".to_string(),
+    )
+    .await
+    .expect("deployment history");
+    assert_eq!(history.len(), 2);
+    assert_eq!(history[0].status, "ROLLBACK_SUCCESSFUL");
+    assert!(history[0].rollback.is_some());
+    assert_eq!(
+        history[0].target_task_definition.as_deref().map(|t| t.rsplit('/').next().unwrap()),
+        Some("orders-worker:15")
+    );
+
     let none = ecs.list_container_instances().send().await.expect("empty JSON");
     assert!(none.container_instance_arns().is_empty());
 }

@@ -109,6 +109,14 @@ pub struct LazyStore {
     pub eps_connections: LazyMap<crate::aws::services::vpc::EpsConnections>,
     /// An endpoint service's allowed principals, keyed by `vpce-svc-` id.
     pub eps_permissions: LazyMap<Vec<crate::aws::services::vpc::EpsPermission>>,
+    /// A Client VPN endpoint's authorization rules, keyed by `cvpn-endpoint-` id.
+    pub cvpn_rules: LazyMap<crate::aws::services::vpc::CvpnList<crate::aws::services::vpc::CvpnRule>>,
+    /// A Client VPN endpoint's routes, keyed by endpoint id.
+    pub cvpn_routes: LazyMap<crate::aws::services::vpc::CvpnList<crate::aws::services::vpc::CvpnRoute>>,
+    /// A Client VPN endpoint's associated subnets, keyed by endpoint id.
+    pub cvpn_networks: LazyMap<crate::aws::services::vpc::CvpnList<crate::aws::services::vpc::CvpnTarget>>,
+    /// A Client VPN endpoint's connections, keyed by endpoint id.
+    pub cvpn_connections: LazyMap<crate::aws::services::vpc::CvpnList<crate::aws::services::vpc::CvpnConnection>>,
 
     // ── SSM ──────────────────────────────────────────────────────────────
     /// Parameter history + tags (one fetch, two sections), keyed by name.
@@ -201,6 +209,8 @@ pub struct LazyStore {
     /// Last-14-days events (instance or cluster), keyed by `kind:id` so an
     /// instance and cluster sharing a name can't collide.
     pub rds_events: LazyMap<Vec<crate::aws::services::rds::RdsEvent>>,
+    /// A cluster's custom endpoints, keyed by cluster id.
+    pub rds_cluster_endpoints: LazyMap<Vec<crate::aws::services::rds::RdsClusterEndpoint>>,
     /// An instance's native DB log files `(files, total)`, keyed by DB id.
     pub rds_log_files: LazyMap<(Vec<crate::aws::services::rds::RdsLogFile>, usize)>,
     /// A parameter group's parameters `(params, total)`, keyed by
@@ -437,12 +447,27 @@ pub struct LazyStore {
     /// A file system's access points, keyed by file-system id.
     pub efs_access_points: LazyMap<Vec<crate::aws::services::efs::EfsAccessPoint>>,
 
+    // ── Redshift cluster sections, keyed by cluster id ───────────────────
+    pub redshift_logging: LazyMap<crate::aws::services::redshift::RedshiftLoggingStatus>,
+    pub redshift_parameters: LazyMap<Vec<crate::aws::services::redshift::RedshiftGroupParams>>,
+    pub redshift_schedules: LazyMap<crate::aws::services::redshift::RedshiftSchedules>,
+    pub redshift_limits: LazyMap<Vec<crate::aws::services::redshift::RedshiftUsageLimit>>,
+    pub redshift_endpoints: LazyMap<crate::aws::services::redshift::RedshiftEndpoints>,
+
     // ── ElastiCache / OpenSearch ─────────────────────────────────────────
     /// A cache's tags (node-based or serverless), keyed by ARN.
     pub elasticache_tags: LazyMap<Vec<(String, String)>>,
     /// A serverless cache's snapshots, newest first, keyed by cache name.
     pub elasticache_serverless_snapshots:
         LazyMap<Vec<crate::aws::services::elasticache::ServerlessSnapshot>>,
+    /// A parameter group's non-default parameters and the total found, keyed by
+    /// group name.
+    pub elasticache_parameters:
+        LazyMap<(Vec<crate::aws::services::elasticache::ElastiCacheParameter>, usize)>,
+    /// A cache's events, newest first, keyed by `EventSource::key`.
+    pub elasticache_events: LazyMap<Vec<crate::aws::services::elasticache::ElastiCacheEvent>>,
+    /// A node-based cache's service updates, keyed by `EventSource::key`.
+    pub elasticache_updates: LazyMap<Vec<crate::aws::services::elasticache::ElastiCacheUpdate>>,
     /// A domain's tags, keyed by ARN.
     pub opensearch_tags: LazyMap<Vec<(String, String)>>,
 
@@ -643,6 +668,12 @@ pub struct LazyStore {
     pub iam_credential_report: LazyMap<crate::aws::services::iam::IamCredentialReport>,
     /// Access Advisor report, keyed by the role / user / group / policy ARN.
     pub iam_last_accessed: LazyMap<crate::aws::services::iam::IamLastAccessed>,
+    /// An unused-access finding's `GetFindingV2` details, keyed `analyzer ARN|finding id`.
+    pub unused_finding_details: LazyMap<crate::aws::services::iam::UnusedFindingDetails>,
+    /// An unused-permission finding's recommendation, keyed like the details.
+    pub unused_finding_recommendation: LazyMap<crate::aws::services::iam::FindingRecommendation>,
+    /// An analyzer's archive rules, keyed by analyzer ARN.
+    pub analyzer_archive_rules: LazyMap<Vec<crate::aws::services::iam::AnalyzerArchiveRule>>,
     /// An account's parents/OUs + attached SCPs, keyed by account id.
     pub org_account_details: LazyMap<crate::aws::services::organizations::OrgAccountDetails>,
     /// An SCP's document + attached targets, keyed by policy id.
@@ -772,6 +803,10 @@ pub struct LazyStore {
     pub ecs_taskdef_details: LazyMap<Box<crate::aws::services::ecs::EcsTaskDefinitionDetails>>,
     /// A cluster's capacity providers (Fargate excluded), keyed by cluster ARN.
     pub ecs_capacity_providers: LazyMap<Vec<crate::aws::services::ecs::EcsCapacityProviderInfo>>,
+    /// A cluster's EC2 container instances, keyed by cluster ARN.
+    pub ecs_container_instances: LazyMap<crate::aws::services::ecs::EcsContainerInstances>,
+    /// A service's deployment history, newest first, keyed by service ARN.
+    pub ecs_service_deployments: LazyMap<Vec<crate::aws::services::ecs::EcsServiceDeployment>>,
 
     // ── FSx ──────────────────────────────────────────────────────────────
     /// A file system's volumes, keyed by file-system id.

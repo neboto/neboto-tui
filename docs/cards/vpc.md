@@ -9,7 +9,7 @@ A Virtual Private Cloud is your own private network in AWS. You carve it into su
 - **Internet gateway and NAT gateway**: the internet gateway gives public subnets a way in and out. A NAT gateway lets private subnets reach out without being reachable.
 - **Network ACL**: a stateless filter on a subnet. Security groups are stateful and sit on resources.
 - **VPC endpoint**: private access to an AWS service (or a service another account publishes) without going over the internet. This is PrivateLink.
-- **Peering and VPN**: peering joins two VPCs. A VPN connection joins a VPC to an outside network through a virtual private gateway and a customer gateway.
+- **Peering and VPN**: peering joins two VPCs. A VPN connection joins a VPC to an outside network through a virtual private gateway and a customer gateway. A Client VPN endpoint lets individual users connect in from their own devices.
 
 ## In neboto
 
@@ -21,7 +21,7 @@ A Virtual Private Cloud is your own private network in AWS. You carve it into su
 - **Security Groups**: has its own card.
 - **Network ACLs**: inbound and outbound rules and the subnets they cover.
 - **Endpoints**: your endpoints, plus the endpoint services you publish. A published service shows its connections (a connection waiting for your acceptance is flagged), its allowed principals, and a wildcard principal is flagged.
-- **VPN**: VPN connections with their tunnels and routes, virtual private gateways and customer gateways.
+- **VPN**: VPN connections with their tunnels and routes, virtual private gateways and customer gateways, and Client VPN endpoints. An endpoint's pane shows how users authenticate (references only), split tunnel, DNS and connection logging, and warns when logging is off or a rule lets every client reach 0.0.0.0/0. Its authorization rules, routes, associated subnets and live connections are read when you open them. Connections show usernames and client IPs, as the console does.
 - **DHCP Options**: the option sets and the VPCs that use each.
 - **N**: on a resource that has security groups, such as an endpoint, opens the network-access lens, which merges the security group rules with the subnet's network ACLs.
 

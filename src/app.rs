@@ -120,6 +120,7 @@ pub fn has_sub_tabs(service: ServiceType) -> bool {
             | ServiceType::Glue
             | ServiceType::Ses
             | ServiceType::Fms
+            | ServiceType::ElastiCache
             | ServiceType::CloudFront
             | ServiceType::CloudTrail
             | ServiceType::ControlTower
@@ -328,7 +329,7 @@ impl VpcView {
             VpcView::NetworkAcls => "NetworkAcl",
             // Grouped: the consumer side and the services this account publishes.
             VpcView::Endpoints => "VPC Endpoint|Endpoint Service",
-            VpcView::VpnConnections => "VPN Connection|VPN Gateway|Customer Gateway",
+            VpcView::VpnConnections => "VPN Connection|VPN Gateway|Customer Gateway|Client VPN Endpoint",
             VpcView::DhcpOptions => "DHCP Options"}
     }
 }
@@ -353,7 +354,7 @@ macro_rules! sub_tab_table {
             Route53 => r53_view: R53View [Zones, Records, HealthChecks],
             CloudFront => cf_view: CloudFrontView [Distributions, Functions, Policies, Oacs],
             CloudWatch => cw_view: CwView [Alarms, LogGroups, Dashboards, Metrics, CrossAccount, Streams, Insights, AccountPolicies],
-            RDS => rds_view: RdsView [Instances, Clusters, Snapshots, ParamGroups, OptionGroups, SubnetGroups, Proxies],
+            RDS => rds_view: RdsView [Instances, Clusters, Snapshots, ParamGroups, OptionGroups, SubnetGroups, Proxies, Global],
             DocumentDB => docdb_view: DocDbView [Clusters, Instances, Snapshots, ParamGroups, SubnetGroups],
             Neptune => neptune_view: NeptuneView [Clusters, Instances, Snapshots, ParamGroups, SubnetGroups],
             IAM => iam_view: IamView [Roles, Policies, Users, Groups, AccessAnalyzer, IdentityProviders, Account, InstanceProfiles],
@@ -364,7 +365,7 @@ macro_rules! sub_tab_table {
             GuardDuty => guardduty_view: GuardDutyView [Findings, Summary, Coverage, Filters, Lists, Accounts, Malware, Detectors],
             SecurityHub => securityhub_view: SecurityHubView [Overview, Findings, Controls, Standards, Insights, Automations, Integrations, Configuration, Accounts],
             Cognito => cognito_view: CognitoView [UserPools, IdentityPools, Users],
-            Inspector => inspector_view: InspectorView [Findings, Resources, Coverage],
+            Inspector => inspector_view: InspectorView [Findings, Resources, Coverage, Filters, Members],
             Fsx => fsx_view: FsxView [FileSystems, Volumes, Svms, Snapshots, DataRepos],
             S3Tables => s3tables_view: S3TablesView [Buckets, Tables],
             Bedrock => bedrock_view: BedrockView [FoundationModels, InferenceProfiles, Guardrails, KnowledgeBases, Agents, Prompts, Flows, CustomModels, ImportedModels],
@@ -395,6 +396,7 @@ macro_rules! sub_tab_table {
             Ses => ses_view: SesView [Identities, ConfigurationSets, Suppression],
             CloudTrail => cloudtrail_view: CloudTrailView [Events, Trails, Insights],
             Fms => fms_view: FmsView [Policies, AppsLists, ProtocolsLists, ResourceSets],
+            ElastiCache => elasticache_view: ElastiCacheView [Caches, Backups, Users, SubnetGroups, ParamGroups, GlobalDatastores],
         )
     };
 }
@@ -1165,6 +1167,33 @@ impl FmsView {
     }
 }
 
+/// Sub-tab view for ElastiCache.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum ElastiCacheView {
+    /// Replication groups, standalone cache clusters and serverless caches.
+    Caches,
+    /// Node-based and serverless snapshots.
+    Backups,
+    /// RBAC users and user groups.
+    Users,
+    SubnetGroups,
+    ParamGroups,
+    GlobalDatastores}
+
+impl ElastiCacheView {
+    /// Pipe-separated alternatives are allowed (grouped tabs) — see
+    /// `type_filter_matches`.
+    pub fn resource_type_filter(&self) -> &'static str {
+        match self {
+            ElastiCacheView::Caches => "ElastiCache Cluster|ElastiCache Serverless Cache",
+            ElastiCacheView::Backups => "ElastiCache Snapshot",
+            ElastiCacheView::Users => "ElastiCache User|ElastiCache User Group",
+            ElastiCacheView::SubnetGroups => "ElastiCache Subnet Group",
+            ElastiCacheView::ParamGroups => "ElastiCache Parameter Group",
+            ElastiCacheView::GlobalDatastores => "ElastiCache Global Datastore"}
+    }
+}
+
 /// Sub-tab view for the Glue service.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum GlueView {
@@ -1281,7 +1310,8 @@ pub enum RdsView {
     ParamGroups,
     OptionGroups,
     SubnetGroups,
-    Proxies}
+    Proxies,
+    Global}
 
 impl RdsView {
     pub fn resource_type_filter(&self) -> &'static str {
@@ -1292,7 +1322,8 @@ impl RdsView {
             RdsView::ParamGroups => "RDS Parameter Group",
             RdsView::OptionGroups => "RDS Option Group",
             RdsView::SubnetGroups => "RDS Subnet Group",
-            RdsView::Proxies => "RDS Proxy"}
+            RdsView::Proxies => "RDS Proxy",
+            RdsView::Global => "RDS Global Database"}
     }
 }
 
@@ -1373,6 +1404,7 @@ pub enum JumpView {
     Glue(GlueView),
     Ses(SesView),
     Fms(FmsView),
+    ElastiCache(ElastiCacheView),
     Redshift(RedshiftView),
     Changes(ChangesView),
     ControlTower(ControlTowerView),
@@ -2094,14 +2126,18 @@ impl AgentCoreView {
 pub enum InspectorView {
     Findings,
     Resources,
-    Coverage}
+    Coverage,
+    Filters,
+    Members}
 
 impl InspectorView {
     pub fn resource_type_filter(&self) -> &'static str {
         match self {
             InspectorView::Findings => "Inspector Finding",
             InspectorView::Resources => "Inspector Resource",
-            InspectorView::Coverage => "Inspector Coverage"}
+            InspectorView::Coverage => "Inspector Coverage",
+            InspectorView::Filters => "Inspector Filter",
+            InspectorView::Members => "Inspector Member"}
     }
 }
 
@@ -2286,7 +2322,7 @@ impl IamView {
             IamView::Policies => "IAM Policy",
             IamView::Users => "IAM User",
             IamView::Groups => "IAM Group",
-            IamView::AccessAnalyzer => "Access Analyzer Finding",
+            IamView::AccessAnalyzer => "Access Analyzer Finding|Access Analyzer Unused Finding",
             IamView::IdentityProviders => "Identity Provider",
             IamView::Account => "IAM Account Settings",
             IamView::InstanceProfiles => "IAM Instance Profile"}
@@ -2910,6 +2946,7 @@ pub struct App {
     // Firewall Manager sub-tab view + per-type detail sections + the phase-0
     // admin posture (folded into policy Overviews + the non-admin empty state).
     pub fms_view: FmsView,
+    pub elasticache_view: ElastiCacheView,
     pub fms_admin: Option<crate::aws::services::fms::FmsAdminInfo>,
 
     // Glue sub-tab view + per-type detail sections (all sub-tabs load eagerly;
@@ -3724,6 +3761,7 @@ impl App {
 
             athena_view: AthenaView::Workgroups,
             fms_view: FmsView::Policies,
+            elasticache_view: ElastiCacheView::Caches,
             fms_admin: None,
             glue_view: GlueView::Databases,
 
@@ -6472,6 +6510,11 @@ impl App {
                     self.update_search();
                     return Ok(());
                 }
+                KeyCode::Char('8') => {
+                    self.rds_view = RdsView::Global;
+                    self.update_search();
+                    return Ok(());
+                }
                 KeyCode::Tab => {
                     self.rds_view = match self.rds_view {
                         RdsView::Instances => RdsView::Clusters,
@@ -6480,19 +6523,21 @@ impl App {
                         RdsView::ParamGroups => RdsView::OptionGroups,
                         RdsView::OptionGroups => RdsView::SubnetGroups,
                         RdsView::SubnetGroups => RdsView::Proxies,
-                        RdsView::Proxies => RdsView::Instances};
+                        RdsView::Proxies => RdsView::Global,
+                        RdsView::Global => RdsView::Instances};
                     self.update_search();
                     return Ok(());
                 }
                 KeyCode::BackTab => {
                     self.rds_view = match self.rds_view {
-                        RdsView::Instances => RdsView::Proxies,
+                        RdsView::Instances => RdsView::Global,
                         RdsView::Clusters => RdsView::Instances,
                         RdsView::Snapshots => RdsView::Clusters,
                         RdsView::ParamGroups => RdsView::Snapshots,
                         RdsView::OptionGroups => RdsView::ParamGroups,
                         RdsView::SubnetGroups => RdsView::OptionGroups,
-                        RdsView::Proxies => RdsView::SubnetGroups};
+                        RdsView::Proxies => RdsView::SubnetGroups,
+                        RdsView::Global => RdsView::Proxies};
                     self.update_search();
                     return Ok(());
                 }
@@ -6892,6 +6937,39 @@ impl App {
                 self.controltower_view = v;
                 self.update_search();
                 return Ok(());
+            }
+        }
+
+        // ElastiCache (Caches / Backups / Users / Subnet Groups / Parameter Groups /
+        // Global Datastores) sub-tab switching
+        if !self.search_active && self.current_service == Some(ServiceType::ElastiCache) {
+            let views = [
+                ElastiCacheView::Caches,
+                ElastiCacheView::Backups,
+                ElastiCacheView::Users,
+                ElastiCacheView::SubnetGroups,
+                ElastiCacheView::ParamGroups,
+                ElastiCacheView::GlobalDatastores,
+            ];
+            match key.code {
+                KeyCode::Char(c @ '1'..='6') => {
+                    let idx = c as usize - '1' as usize;
+                    self.elasticache_view = views[idx];
+                    self.update_search();
+                    return Ok(());
+                }
+                KeyCode::Tab | KeyCode::BackTab => {
+                    let cur = views.iter().position(|v| *v == self.elasticache_view).unwrap_or(0);
+                    let next = if key.code == KeyCode::Tab {
+                        (cur + 1) % views.len()
+                    } else {
+                        (cur + views.len() - 1) % views.len()
+                    };
+                    self.elasticache_view = views[next];
+                    self.update_search();
+                    return Ok(());
+                }
+                _ => {}
             }
         }
 
@@ -7595,19 +7673,33 @@ impl App {
                     self.update_search();
                     return Ok(());
                 }
+                KeyCode::Char('4') => {
+                    self.inspector_view = InspectorView::Filters;
+                    self.update_search();
+                    return Ok(());
+                }
+                KeyCode::Char('5') => {
+                    self.inspector_view = InspectorView::Members;
+                    self.update_search();
+                    return Ok(());
+                }
                 KeyCode::Tab => {
                     self.inspector_view = match self.inspector_view {
                         InspectorView::Findings => InspectorView::Resources,
                         InspectorView::Resources => InspectorView::Coverage,
-                        InspectorView::Coverage => InspectorView::Findings};
+                        InspectorView::Coverage => InspectorView::Filters,
+                        InspectorView::Filters => InspectorView::Members,
+                        InspectorView::Members => InspectorView::Findings};
                     self.update_search();
                     return Ok(());
                 }
                 KeyCode::BackTab => {
                     self.inspector_view = match self.inspector_view {
-                        InspectorView::Findings => InspectorView::Coverage,
+                        InspectorView::Findings => InspectorView::Members,
                         InspectorView::Resources => InspectorView::Findings,
-                        InspectorView::Coverage => InspectorView::Resources};
+                        InspectorView::Coverage => InspectorView::Resources,
+                        InspectorView::Filters => InspectorView::Coverage,
+                        InspectorView::Members => InspectorView::Filters};
                     self.update_search();
                     return Ok(());
                 }
@@ -9163,6 +9255,7 @@ impl App {
             Some(ServiceType::Ses) => Some(self.ses_view.resource_type_filter()),
             Some(ServiceType::CloudTrail) => Some(self.cloudtrail_view.resource_type_filter()),
             Some(ServiceType::Fms) => Some(self.fms_view.resource_type_filter()),
+            Some(ServiceType::ElastiCache) => Some(self.elasticache_view.resource_type_filter()),
             _ => None}
     }
 
@@ -13709,6 +13802,170 @@ impl App {
         );
     }
 
+    /// The selected cache as a `DescribeEvents` source: (source, id).
+    fn selected_elasticache_event_source(
+        &self,
+    ) -> Option<(crate::aws::services::elasticache::EventSource, String)> {
+        use crate::aws::services::elasticache::{CacheKind, EventSource};
+        if let Some(c) = self.get_selected_resource().and_then(|r| {
+            r.as_any().downcast_ref::<crate::aws::services::elasticache::ElastiCacheCluster>()
+        }) {
+            let source = match c.kind {
+                CacheKind::ReplicationGroup => EventSource::ReplicationGroup,
+                CacheKind::CacheCluster => EventSource::CacheCluster,
+            };
+            return Some((source, c.id.clone()));
+        }
+        self.selected_elasticache_serverless()
+            .map(|c| (EventSource::ServerlessCache, c.name))
+    }
+
+    /// Lazy-load the selected cache's events (last 14 days).
+    pub(crate) fn trigger_elasticache_events_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        let Some((source, id)) = self.selected_elasticache_event_source() else {
+            return;
+        };
+        let client = self.aws_clients.elasticache_client();
+        self.trigger_lazy(
+            |app| &mut app.lazy.elasticache_events,
+            source.key(&id),
+            event_tx,
+            async move {
+                crate::aws::services::elasticache::fetch_elasticache_events(client, source, id)
+                    .await
+                    .map_err(|e| format!("Events unavailable: {}", e.message()))
+            },
+        );
+    }
+
+    /// Lazy-load the selected node-based cache's service updates.
+    pub(crate) fn trigger_elasticache_updates_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        use crate::aws::services::elasticache::CacheKind;
+        let Some((source, id, is_group)) = self.get_selected_resource().and_then(|r| {
+            r.as_any()
+                .downcast_ref::<crate::aws::services::elasticache::ElastiCacheCluster>()
+                .map(|c| {
+                    let is_group = c.kind == CacheKind::ReplicationGroup;
+                    let source = if is_group {
+                        crate::aws::services::elasticache::EventSource::ReplicationGroup
+                    } else {
+                        crate::aws::services::elasticache::EventSource::CacheCluster
+                    };
+                    (source, c.id.clone(), is_group)
+                })
+        }) else {
+            return;
+        };
+        let client = self.aws_clients.elasticache_client();
+        self.trigger_lazy(
+            |app| &mut app.lazy.elasticache_updates,
+            source.key(&id),
+            event_tx,
+            async move {
+                crate::aws::services::elasticache::fetch_elasticache_updates(client, is_group, id)
+                    .await
+                    .map_err(|e| format!("Updates unavailable: {}", e.message()))
+            },
+        );
+    }
+
+    /// Lazy-load the selected parameter group's non-default parameters.
+    pub(crate) fn trigger_elasticache_parameters_load(
+        &mut self,
+        event_tx: &mpsc::UnboundedSender<Event>,
+    ) {
+        let Some(name) = self.get_selected_resource().and_then(|r| {
+            r.as_any()
+                .downcast_ref::<crate::aws::services::elasticache::ElastiCacheParamGroup>()
+                .map(|g| g.name.clone())
+        }) else {
+            return;
+        };
+        let client = self.aws_clients.elasticache_client();
+        self.trigger_lazy(
+            |app| &mut app.lazy.elasticache_parameters,
+            name.clone(),
+            event_tx,
+            async move {
+                crate::aws::services::elasticache::fetch_elasticache_parameters(client, name)
+                    .await
+                    .map_err(|e| format!("Parameters unavailable: {}", e.message()))
+            },
+        );
+    }
+
+    /// Ids of the node-based caches whose `pick` field equals `name` (the
+    /// "Used By" rows of a subnet / parameter group pane), from the list
+    /// already in memory, so no extra fetch.
+    fn elasticache_users_of(
+        &self,
+        name: &str,
+        pick: impl Fn(&crate::aws::services::elasticache::ElastiCacheCluster) -> Option<&str>,
+    ) -> Vec<String> {
+        let mut ids: Vec<String> = self
+            .resources
+            .iter()
+            .filter_map(|r| {
+                r.as_any().downcast_ref::<crate::aws::services::elasticache::ElastiCacheCluster>()
+            })
+            .filter(|c| pick(c) == Some(name))
+            .map(|c| c.id.clone())
+            .collect();
+        ids.sort();
+        ids
+    }
+
+    /// Section rows for the ElastiCache sub-tab types other than the caches.
+    fn elasticache_tab_section_lines(&self, resource: &dyn Resource) -> Option<Vec<(String, String)>> {
+        use crate::aws::services::elasticache as ec;
+        use crate::ui::widgets::details_pane as dp;
+        let idx = self.detail_section_idx;
+        let any = resource.as_any();
+        if let Some(s) = any.downcast_ref::<ec::ElastiCacheSnapshot>() {
+            return Some(dp::elasticache_snapshot_section_lines(
+                s,
+                ec::ElastiCacheSnapshotDetailSection::from_index(idx),
+            ));
+        }
+        if let Some(u) = any.downcast_ref::<ec::ElastiCacheUser>() {
+            return Some(dp::elasticache_user_section_lines(
+                u,
+                ec::ElastiCacheUserDetailSection::from_index(idx),
+            ));
+        }
+        if let Some(g) = any.downcast_ref::<ec::ElastiCacheUserGroup>() {
+            return Some(dp::elasticache_user_group_section_lines(
+                g,
+                ec::ElastiCacheUserGroupDetailSection::from_index(idx),
+            ));
+        }
+        if let Some(g) = any.downcast_ref::<ec::ElastiCacheSubnetGroup>() {
+            let used_by = self.elasticache_users_of(&g.name, |c| c.subnet_group.as_deref());
+            return Some(dp::elasticache_subnet_group_section_lines(
+                g,
+                ec::ElastiCacheSubnetGroupDetailSection::from_index(idx),
+                &used_by,
+            ));
+        }
+        if let Some(g) = any.downcast_ref::<ec::ElastiCacheParamGroup>() {
+            let used_by = self.elasticache_users_of(&g.name, |c| c.parameter_group.as_deref());
+            return Some(dp::elasticache_param_group_section_lines(
+                g,
+                ec::ElastiCacheParamGroupDetailSection::from_index(idx),
+                &used_by,
+                self.lazy.elasticache_parameters.get(&g.name),
+            ));
+        }
+        if let Some(g) = any.downcast_ref::<ec::ElastiCacheGlobal>() {
+            return Some(dp::elasticache_global_section_lines(
+                g,
+                ec::ElastiCacheGlobalDetailSection::from_index(idx),
+                self.current_region.as_str(),
+            ));
+        }
+        None
+    }
+
     /// Tags for either cache type: both are keyed by ARN.
     pub(crate) fn trigger_elasticache_tags_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
         let arn = self
@@ -13818,6 +14075,96 @@ impl App {
                 },
             );
         }
+    }
+
+    // ── Redshift lazy cluster sections ───────────────────────────────────────
+
+    fn selected_redshift_cluster(&self) -> Option<crate::aws::services::redshift::RedshiftCluster> {
+        self.get_selected_resource().and_then(|r| {
+            r.as_any()
+                .downcast_ref::<crate::aws::services::redshift::RedshiftCluster>()
+                .cloned()
+        })
+    }
+
+    pub(crate) fn trigger_redshift_logging_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        let Some(c) = self.selected_redshift_cluster() else {
+            return;
+        };
+        let client = self.aws_clients.redshift_client();
+        let id = c.id.clone();
+        self.trigger_lazy(
+            |app| &mut app.lazy.redshift_logging,
+            id.clone(),
+            event_tx,
+            async move {
+                crate::aws::services::redshift::fetch_logging_status(client, id)
+                    .await
+                    .map_err(|e| format!("Audit logging unavailable: {}", e))
+            },
+        );
+    }
+
+    pub(crate) fn trigger_redshift_parameters_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        let Some(c) = self.selected_redshift_cluster() else {
+            return;
+        };
+        let client = self.aws_clients.redshift_client();
+        let id = c.id.clone();
+        let groups: Vec<String> = c.parameter_groups.iter().map(|(n, _)| n.clone()).collect();
+        self.trigger_lazy(
+            |app| &mut app.lazy.redshift_parameters,
+            id,
+            event_tx,
+            async move { Ok(crate::aws::services::redshift::fetch_user_parameters(client, groups).await) },
+        );
+    }
+
+    pub(crate) fn trigger_redshift_schedules_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        let Some(c) = self.selected_redshift_cluster() else {
+            return;
+        };
+        let client = self.aws_clients.redshift_client();
+        let id = c.id.clone();
+        let schedule = c.snapshot_schedule.clone();
+        self.trigger_lazy(
+            |app| &mut app.lazy.redshift_schedules,
+            id.clone(),
+            event_tx,
+            async move { Ok(crate::aws::services::redshift::fetch_schedules(client, id, schedule).await) },
+        );
+    }
+
+    pub(crate) fn trigger_redshift_limits_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        let Some(c) = self.selected_redshift_cluster() else {
+            return;
+        };
+        let client = self.aws_clients.redshift_client();
+        let id = c.id.clone();
+        self.trigger_lazy(
+            |app| &mut app.lazy.redshift_limits,
+            id.clone(),
+            event_tx,
+            async move {
+                crate::aws::services::redshift::fetch_usage_limits(client, id)
+                    .await
+                    .map_err(|e| format!("Usage limits unavailable: {}", e))
+            },
+        );
+    }
+
+    pub(crate) fn trigger_redshift_endpoints_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        let Some(c) = self.selected_redshift_cluster() else {
+            return;
+        };
+        let client = self.aws_clients.redshift_client();
+        let id = c.id.clone();
+        self.trigger_lazy(
+            |app| &mut app.lazy.redshift_endpoints,
+            id.clone(),
+            event_tx,
+            async move { Ok(crate::aws::services::redshift::fetch_endpoints(client, id).await) },
+        );
     }
 
     // ── Redshift selection helpers + metric triggers ─────────────────────────
@@ -14913,6 +15260,93 @@ impl App {
                 async move { crate::aws::services::vpc::fetch_eps_permissions(&client, &id).await },
             );
         }
+    }
+
+    fn selected_cvpn_endpoint_id(&self) -> Option<String> {
+        self.get_selected_resource()?
+            .as_any()
+            .downcast_ref::<crate::aws::services::vpc::ClientVpnEndpoint>()
+            .map(|e| e.id.clone())
+    }
+
+    /// A Client VPN endpoint's authorization rules (Overview + Authorization).
+    pub(crate) fn trigger_cvpn_rules_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        if let Some(id) = self.selected_cvpn_endpoint_id() {
+            let client = self.aws_clients.ec2_vpc_client();
+            self.trigger_lazy(
+                |app| &mut app.lazy.cvpn_rules,
+                id.clone(),
+                event_tx,
+                async move {
+                    crate::aws::services::vpc::fetch_cvpn_rules(&client, &id)
+                        .await
+                        .map_err(|e| format!("Authorization rules unavailable: {e}"))
+                },
+            );
+        }
+    }
+
+    pub(crate) fn trigger_cvpn_routes_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        if let Some(id) = self.selected_cvpn_endpoint_id() {
+            let client = self.aws_clients.ec2_vpc_client();
+            self.trigger_lazy(
+                |app| &mut app.lazy.cvpn_routes,
+                id.clone(),
+                event_tx,
+                async move {
+                    crate::aws::services::vpc::fetch_cvpn_routes(&client, &id)
+                        .await
+                        .map_err(|e| format!("Routes unavailable: {e}"))
+                },
+            );
+        }
+    }
+
+    pub(crate) fn trigger_cvpn_networks_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        if let Some(id) = self.selected_cvpn_endpoint_id() {
+            let client = self.aws_clients.ec2_vpc_client();
+            self.trigger_lazy(
+                |app| &mut app.lazy.cvpn_networks,
+                id.clone(),
+                event_tx,
+                async move {
+                    crate::aws::services::vpc::fetch_cvpn_targets(&client, &id)
+                        .await
+                        .map_err(|e| format!("Target networks unavailable: {e}"))
+                },
+            );
+        }
+    }
+
+    pub(crate) fn trigger_cvpn_connections_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        if let Some(id) = self.selected_cvpn_endpoint_id() {
+            let client = self.aws_clients.ec2_vpc_client();
+            self.trigger_lazy(
+                |app| &mut app.lazy.cvpn_connections,
+                id.clone(),
+                event_tx,
+                async move {
+                    crate::aws::services::vpc::fetch_cvpn_connections(&client, &id)
+                        .await
+                        .map_err(|e| format!("Connections unavailable: {e}"))
+                },
+            );
+        }
+    }
+
+    /// A Client VPN endpoint's `Log Group` row names a CloudWatch log group
+    /// (a bare name, not an ARN), so the generic classifier can't route it.
+    pub fn cvpn_row_jump_target(&self, key: &str, value: &str) -> Option<JumpTarget> {
+        let ep = self
+            .get_selected_resource()?
+            .as_any()
+            .downcast_ref::<crate::aws::services::vpc::ClientVpnEndpoint>()?;
+        let v = value.trim();
+        (key.trim() == "Log Group" && !v.is_empty() && ep.log_group.as_deref() == Some(v)).then(|| JumpTarget {
+            service: ServiceType::CloudWatch,
+            view: JumpView::Cw(CwView::LogGroups),
+            id: v.to_string(),
+        })
     }
 
     fn is_selected_nat_gateway(&self) -> bool {
@@ -16126,6 +16560,54 @@ impl App {
                 crate::aws::services::ecs::fetch_capacity_providers(client, names)
                     .await
                     .map_err(|e| format!("Capacity providers unavailable: {}", e))
+            },
+        );
+    }
+
+    /// Lazy `ListContainerInstances` + `DescribeContainerInstances` for the
+    /// cluster pane's Container Instances section, keyed by cluster ARN.
+    /// A cluster that registered none (Fargate-only) makes no call.
+    pub(crate) fn trigger_ecs_container_instances_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        let Some(arn) = self.get_selected_resource().and_then(|r| {
+            r.as_any()
+                .downcast_ref::<crate::aws::services::ecs::EcsCluster>()
+                .filter(|c| c.container_instances > 0)
+                .map(|c| c.cluster_arn.clone())
+        }) else {
+            return;
+        };
+        let client = self.aws_clients.ecs_client();
+        self.trigger_lazy(
+            |app| &mut app.lazy.ecs_container_instances,
+            arn.clone(),
+            event_tx,
+            async move {
+                crate::aws::services::ecs::fetch_container_instances(client, arn)
+                    .await
+                    .map_err(|e| format!("Container instances unavailable: {}", e.message()))
+            },
+        );
+    }
+
+    /// Lazy deployment history for the service pane's Deploy History section,
+    /// keyed by service ARN.
+    pub(crate) fn trigger_ecs_service_history_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        let Some((cluster, service)) = self.get_selected_resource().and_then(|r| {
+            r.as_any()
+                .downcast_ref::<crate::aws::services::ecs::EcsServiceInfo>()
+                .map(|s| (s.cluster_arn.clone(), s.service_arn.clone()))
+        }) else {
+            return;
+        };
+        let client = self.aws_clients.ecs_client();
+        self.trigger_lazy(
+            |app| &mut app.lazy.ecs_service_deployments,
+            service.clone(),
+            event_tx,
+            async move {
+                crate::aws::services::ecs::fetch_service_deployments(client, cluster, service)
+                    .await
+                    .map_err(|e| format!("Deployment history unavailable: {}", e.message()))
             },
         );
     }
@@ -20770,6 +21252,60 @@ impl App {
         );
     }
 
+    /// The selected unused-access Access Analyzer finding.
+    fn selected_unused_finding(&self) -> Option<crate::aws::services::iam::AccessAnalyzerUnusedFinding> {
+        self.get_selected_resource().and_then(|r| {
+            r.as_any()
+                .downcast_ref::<crate::aws::services::iam::AccessAnalyzerUnusedFinding>()
+                .cloned()
+        })
+    }
+
+    /// `GetFindingV2` for the selected unused-access finding (last accessed,
+    /// key id, unused actions). Idempotent: the lazy map guards repeats.
+    pub(crate) fn trigger_unused_finding_details_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        let Some(f) = self.selected_unused_finding() else { return };
+        let client = self.aws_clients.accessanalyzer_client();
+        let (arn, id) = (f.analyzer_arn.clone(), f.id.clone());
+        self.trigger_lazy(
+            |app| &mut app.lazy.unused_finding_details,
+            f.lazy_key(),
+            event_tx,
+            async move { crate::aws::services::iam::fetch_unused_finding_details(client, arn, id).await },
+        );
+    }
+
+    /// The "Unused access" section: the details, plus the recommendation for
+    /// an unused-permission finding.
+    pub(crate) fn trigger_unused_finding_unused_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        self.trigger_unused_finding_details_load(event_tx);
+        let Some(f) = self.selected_unused_finding() else { return };
+        if !f.has_recommendation() {
+            return;
+        }
+        let client = self.aws_clients.accessanalyzer_client();
+        let (arn, id) = (f.analyzer_arn.clone(), f.id.clone());
+        self.trigger_lazy(
+            |app| &mut app.lazy.unused_finding_recommendation,
+            f.lazy_key(),
+            event_tx,
+            async move { crate::aws::services::iam::fetch_finding_recommendation(client, arn, id).await },
+        );
+    }
+
+    /// `ListArchiveRules` for the selected unused-access finding's analyzer.
+    pub(crate) fn trigger_analyzer_archive_rules_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        let Some(f) = self.selected_unused_finding() else { return };
+        let client = self.aws_clients.accessanalyzer_client();
+        let arn = f.analyzer_arn.clone();
+        self.trigger_lazy(
+            |app| &mut app.lazy.analyzer_archive_rules,
+            arn.clone(),
+            event_tx,
+            async move { crate::aws::services::iam::fetch_analyzer_archive_rules(client, arn).await },
+        );
+    }
+
     /// Trigger a lazy-load of the policy document + attachments for the selected policy.
     pub(crate) fn trigger_iam_policy_details_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
         if let Some(policy) = self
@@ -21296,6 +21832,7 @@ impl App {
             JumpView::Glue(x) => self.glue_view = *x,
             JumpView::Ses(x) => self.ses_view = *x,
             JumpView::Fms(x) => self.fms_view = *x,
+            JumpView::ElastiCache(x) => self.elasticache_view = *x,
             JumpView::Redshift(x) => self.redshift_view = *x,
             JumpView::Changes(x) => self.changes_view = *x,
             JumpView::ControlTower(x) => self.controltower_view = *x,
@@ -22092,6 +22629,7 @@ impl App {
             Some(ServiceType::Glue) => JumpView::Glue(self.glue_view),
             Some(ServiceType::Ses) => JumpView::Ses(self.ses_view),
             Some(ServiceType::Fms) => JumpView::Fms(self.fms_view),
+            Some(ServiceType::ElastiCache) => JumpView::ElastiCache(self.elasticache_view),
             Some(ServiceType::Redshift) => JumpView::Redshift(self.redshift_view),
             Some(ServiceType::Changes) => JumpView::Changes(self.changes_view),
             Some(ServiceType::ControlTower) => JumpView::ControlTower(self.controltower_view),
@@ -23745,6 +24283,32 @@ impl App {
         }
     }
 
+    /// ElastiCache rows → sibling sub-tabs, keyed by the row's label (cache,
+    /// subnet group, parameter group and user ids have no recognisable prefix).
+    /// The labels are the `EC_ROW_*` constants in the pane code.
+    pub fn elasticache_row_jump_target(&self, key: &str, value: &str) -> Option<JumpTarget> {
+        use crate::ui::widgets::details_pane as dp;
+        if self.current_service != Some(ServiceType::ElastiCache) {
+            return None;
+        }
+        let value = value.trim();
+        if value.is_empty() || value == "—" || value.starts_with('·') {
+            return None;
+        }
+        let view = match key.trim() {
+            k if k == dp::EC_ROW_CACHE || k == dp::EC_ROW_MEMBER => ElastiCacheView::Caches,
+            k if k == dp::EC_ROW_SUBNET_GROUP => ElastiCacheView::SubnetGroups,
+            k if k == dp::EC_ROW_PARAM_GROUP => ElastiCacheView::ParamGroups,
+            k if k == dp::EC_ROW_USER_GROUP || k == dp::EC_ROW_USER => ElastiCacheView::Users,
+            _ => return None,
+        };
+        Some(JumpTarget {
+            service: ServiceType::ElastiCache,
+            view: JumpView::ElastiCache(view),
+            id: value.to_string(),
+        })
+    }
+
     /// RDS rows → sibling sub-tabs. Instance/cluster/snapshot identifiers have
     /// no recognizable prefix, so rows are keyed by their label: cluster
     /// members ("Writer"/"Reader") and replica rows jump to Instances,
@@ -24062,8 +24626,10 @@ impl App {
                     .or_else(|| self.apigw_row_jump_target(k, v))
                     .or_else(|| self.cf_row_jump_target(k, v))
                     .or_else(|| self.ssm_row_jump_target(k, v))
+                    .or_else(|| self.cvpn_row_jump_target(k, v))
                     .or_else(|| self.r53_row_jump_target(k, v))
                     .or_else(|| self.rds_row_jump_target(k, v))
+                    .or_else(|| self.elasticache_row_jump_target(k, v))
                     .or_else(|| self.org_row_jump_target(k, v))
                     .or_else(|| self.sh_row_jump_target(k, v))
                     .or_else(|| self.eb_row_jump_target(k, v))
@@ -28121,11 +28687,22 @@ impl App {
                 .as_any()
                 .downcast_ref::<crate::aws::services::elasticache::ElastiCacheCluster>()
             {
+                use crate::aws::services::elasticache::{CacheKind, EventSource};
+                let key = match c.kind {
+                    CacheKind::ReplicationGroup => EventSource::ReplicationGroup,
+                    CacheKind::CacheCluster => EventSource::CacheCluster,
+                }
+                .key(&c.id);
                 return crate::ui::widgets::details_pane::elasticache_section_lines(
                     c,
                     crate::aws::services::elasticache::ElastiCacheDetailSection::from_index(self.detail_section_idx),
+                    self.lazy.elasticache_updates.get(&key),
+                    self.lazy.elasticache_events.get(&key),
                     self.lazy.elasticache_tags.get(&c.arn),
                 );
+            }
+            if let Some(rows) = self.elasticache_tab_section_lines(resource) {
+                return rows;
             }
             if let Some(c) = resource
                 .as_any()
@@ -28137,6 +28714,9 @@ impl App {
                         self.detail_section_idx,
                     ),
                     self.lazy.elasticache_serverless_snapshots.get(&c.name),
+                    self.lazy.elasticache_events.get(
+                        &crate::aws::services::elasticache::EventSource::ServerlessCache.key(&c.name),
+                    ),
                     self.lazy.elasticache_tags.get(&c.arn),
                 );
             }
@@ -28288,6 +28868,13 @@ impl App {
                 return crate::ui::widgets::details_pane::redshift_cluster_section_lines(
                     c,
                     crate::aws::services::redshift::RedshiftClusterDetailSection::from_index(self.detail_section_idx),
+                    crate::ui::widgets::details_pane::RedshiftLazy {
+                        logging: self.lazy.redshift_logging.get(&c.id),
+                        parameters: self.lazy.redshift_parameters.get(&c.id),
+                        schedules: self.lazy.redshift_schedules.get(&c.id),
+                        limits: self.lazy.redshift_limits.get(&c.id),
+                        endpoints: self.lazy.redshift_endpoints.get(&c.id),
+                    },
                 );
             }
             if let Some(w) = resource
@@ -29322,6 +29909,19 @@ impl App {
                     crate::aws::services::vpc::VpnConnectionDetailSection::from_index(self.detail_section_idx),
                 );
             }
+            if let Some(ep) = resource
+                .as_any()
+                .downcast_ref::<crate::aws::services::vpc::ClientVpnEndpoint>()
+            {
+                return crate::ui::widgets::details_pane::client_vpn_endpoint_section_lines(
+                    ep,
+                    crate::aws::services::vpc::ClientVpnEndpointDetailSection::from_index(self.detail_section_idx),
+                    self.lazy.cvpn_rules.get(&ep.id),
+                    self.lazy.cvpn_routes.get(&ep.id),
+                    self.lazy.cvpn_networks.get(&ep.id),
+                    self.lazy.cvpn_connections.get(&ep.id),
+                );
+            }
             if let Some(rule) = resource
                 .as_any()
                 .downcast_ref::<crate::aws::services::awsconfig::ConfigRule>()
@@ -29817,6 +30417,7 @@ impl App {
                     self.lazy
                         .rds_events
                         .get(&Self::rds_events_key(&cluster.cluster_identifier, true)),
+                    self.lazy.rds_cluster_endpoints.get(&cluster.cluster_identifier),
                 );
             }
             if let Some(lb) = resource
@@ -29867,6 +30468,7 @@ impl App {
                     cluster,
                     crate::aws::services::ecs::EcsClusterDetailSection::from_index(self.detail_section_idx),
                     self.lazy.ecs_capacity_providers.get(&cluster.cluster_arn),
+                    self.lazy.ecs_container_instances.get(&cluster.cluster_arn),
                 );
             }
             if let Some(svc) = resource
@@ -29883,6 +30485,7 @@ impl App {
                         t.cluster_arn == svc.cluster_arn
                             && t.service_name.as_deref() == Some(svc.service_name.as_str())
                     }),
+                    self.lazy.ecs_service_deployments.get(&svc.service_arn),
                 );
             }
             if let Some(td) = resource
@@ -30083,6 +30686,18 @@ impl App {
                 return crate::ui::widgets::details_pane::access_analyzer_section_lines(
                     finding,
                     crate::aws::services::iam::AccessAnalyzerDetailSection::from_index(self.detail_section_idx),
+                );
+            }
+            if let Some(finding) = resource
+                .as_any()
+                .downcast_ref::<crate::aws::services::iam::AccessAnalyzerUnusedFinding>()
+            {
+                return crate::ui::widgets::details_pane::access_analyzer_unused_section_lines(
+                    finding,
+                    crate::aws::services::iam::AccessAnalyzerUnusedDetailSection::from_index(self.detail_section_idx),
+                    self.lazy.unused_finding_details.get(&finding.lazy_key()),
+                    self.lazy.unused_finding_recommendation.get(&finding.lazy_key()),
+                    self.lazy.analyzer_archive_rules.get(&finding.analyzer_arn),
                 );
             }
             if let Some(idp) = resource
@@ -31885,6 +32500,34 @@ impl App {
                 crate::aws::services::rds::fetch_rds_events(client, fetch_id, is_cluster)
                     .await
                     .map_err(crate::error::Error::message)
+            },
+        );
+    }
+
+    /// Lazy-load the selected RDS cluster's custom endpoints (Endpoints
+    /// section). Only RDS/Aurora clusters: DocumentDB has no custom endpoints.
+    pub(crate) fn trigger_rds_cluster_endpoints_load(
+        &mut self,
+        event_tx: &mpsc::UnboundedSender<Event>,
+    ) {
+        let Some(id) = self.get_selected_resource().and_then(|r| {
+            r.as_any()
+                .downcast_ref::<crate::aws::services::rds::RdsCluster>()
+                .filter(|c| c.listed_as == crate::aws::services::rds::RdsFamily::Rds)
+                .map(|c| c.cluster_identifier.clone())
+        }) else {
+            return;
+        };
+        let client = self.aws_clients.rds_client();
+        let fetch_id = id.clone();
+        self.trigger_lazy(
+            |app| &mut app.lazy.rds_cluster_endpoints,
+            id,
+            event_tx,
+            async move {
+                crate::aws::services::rds::fetch_rds_cluster_endpoints(client, fetch_id)
+                    .await
+                    .map_err(|e| format!("Custom endpoints unavailable: {}", e.message()))
             },
         );
     }

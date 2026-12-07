@@ -1,0 +1,4 @@
+{"serviceRevisions": [
+  {"serviceRevisionArn": "arn:aws:ecs:{{region}}:{{account}}:service-revision/acme-prod/orders-worker/9000000000000000001", "serviceArn": "arn:aws:ecs:{{region}}:{{account}}:service/acme-prod/orders-worker", "clusterArn": "arn:aws:ecs:{{region}}:{{account}}:cluster/acme-prod", "taskDefinition": "arn:aws:ecs:{{region}}:{{account}}:task-definition/orders-worker:14", "launchType": "FARGATE", "createdAt": {{epoch:now-9d}}},
+  {"serviceRevisionArn": "arn:aws:ecs:{{region}}:{{account}}:service-revision/acme-prod/orders-worker/9000000000000000002", "serviceArn": "arn:aws:ecs:{{region}}:{{account}}:service/acme-prod/orders-worker", "clusterArn": "arn:aws:ecs:{{region}}:{{account}}:cluster/acme-prod", "taskDefinition": "arn:aws:ecs:{{region}}:{{account}}:task-definition/orders-worker:15", "launchType": "FARGATE", "createdAt": {{epoch:now-26m}}}
+], "failures": []}

@@ -19,6 +19,7 @@ IAM is the account's own identity system. Besides roles and policies it holds lo
 - Profiles marks an instance profile with no role as "no role": an instance using it gets no credentials.
 - Providers lists SAML and OIDC providers together. For a SAML provider only the size of the metadata document is kept.
 - Analyzer shows external-access findings from IAM Access Analyzer. A missing analyzer or a permission gap leaves the tab empty and never breaks the rest of IAM.
+- Analyzer also shows unused-access findings (an idle role, access key, password or permission) from an unused-access analyzer. Open one for when it was last used, the unused actions, a recommended policy if one was generated in the console, and the analyzer's archive rules.
 
 ## Learn more
 

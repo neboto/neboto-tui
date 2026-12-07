@@ -353,6 +353,15 @@ impl AwsService for VpcService {
             }
         }
 
+        // Phase 9b: Client VPN endpoints (best-effort) — the remote-access
+        // half of the VPN tab. Details are lazy per endpoint.
+        stream_phase!(
+            self.client.describe_client_vpn_endpoints(),
+            client_vpn_endpoints,
+            ClientVpnEndpoint,
+            "Client VPN endpoints"
+        );
+
         // Phase 10: DHCP options sets (best-effort)
         stream_phase!(
             self.client.describe_dhcp_options(),
@@ -2600,6 +2609,485 @@ impl Resource for VpnConnection {
     }
 }
 
+// ── Client VPN endpoint ───────────────────────────────────────────────────────
+
+/// How a Client VPN endpoint authenticates users. References only: a directory
+/// id, a SAML provider ARN or an ACM root-certificate ARN, never a credential.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CvpnAuth {
+    /// `directory-service-authentication` / `certificate-authentication` /
+    /// `federated-authentication`.
+    pub kind: String,
+    /// `(label, value)` rows: directory id, SAML provider ARN, root cert ARN.
+    pub refs: Vec<(String, String)>,
+}
+
+/// A Client VPN endpoint (`cvpn-endpoint-…`), the remote-access way into a VPC.
+/// Authorization rules, routes, target networks and live connections are lazy.
+#[derive(Clone, Debug)]
+pub struct ClientVpnEndpoint {
+    pub id: String,
+    pub description: Option<String>,
+    /// `pending-associate` / `available` / `deleting` / `deleted`.
+    pub state: String,
+    pub state_message: Option<String>,
+    pub created: Option<String>,
+    pub dns_name: Option<String>,
+    pub client_cidr: String,
+    pub dns_servers: Vec<String>,
+    pub split_tunnel: Option<bool>,
+    pub vpn_protocol: Option<String>,
+    pub transport_protocol: Option<String>,
+    pub vpn_port: Option<i32>,
+    pub server_certificate_arn: Option<String>,
+    pub auth: Vec<CvpnAuth>,
+    pub log_enabled: bool,
+    pub log_group: Option<String>,
+    pub log_stream: Option<String>,
+    pub vpc_id: Option<String>,
+    pub security_group_ids: Vec<String>,
+    pub session_timeout_hours: Option<i32>,
+    pub self_service_portal_url: Option<String>,
+    pub tags: HashMap<String, String>,
+}
+
+/// `2024-01-02T03:04:05.000Z` → `2024-01-02 03:04` (Client VPN timestamps are strings).
+pub fn cvpn_ts(s: &str) -> String {
+    let s = s.trim();
+    match s.split_once('T') {
+        Some((d, t)) => format!("{d} {}", t.get(..5).unwrap_or(t)),
+        None => s.to_string(),
+    }
+}
+
+fn nonempty_string(s: Option<&str>) -> Option<String> {
+    s.filter(|s| !s.is_empty()).map(str::to_string)
+}
+
+impl ClientVpnEndpoint {
+    pub fn from_sdk(e: &aws_sdk_ec2::types::ClientVpnEndpoint) -> Self {
+        let auth = e
+            .authentication_options()
+            .iter()
+            .map(|a| {
+                let mut refs = Vec::new();
+                if let Some(d) = a.active_directory().and_then(|d| d.directory_id()) {
+                    refs.push(("Directory ID".to_string(), d.to_string()));
+                }
+                if let Some(c) = a
+                    .mutual_authentication()
+                    .and_then(|c| c.client_root_certificate_chain())
+                {
+                    refs.push(("Root Certificate".to_string(), c.to_string()));
+                }
+                if let Some(f) = a.federated_authentication() {
+                    if let Some(p) = f.saml_provider_arn() {
+                        refs.push(("SAML Provider".to_string(), p.to_string()));
+                    }
+                    if let Some(p) = f.self_service_saml_provider_arn() {
+                        refs.push(("Self-Service SAML Provider".to_string(), p.to_string()));
+                    }
+                }
+                CvpnAuth {
+                    kind: a.r#type().map(|t| t.as_str().to_string()).unwrap_or_default(),
+                    refs,
+                }
+            })
+            .collect();
+        let log = e.connection_log_options();
+        Self {
+            id: e.client_vpn_endpoint_id().unwrap_or_default().to_string(),
+            description: nonempty_string(e.description()),
+            state: e
+                .status()
+                .and_then(|s| s.code())
+                .map(|c| c.as_str().to_string())
+                .unwrap_or_default(),
+            state_message: nonempty_string(e.status().and_then(|s| s.message())),
+            created: e.creation_time().map(cvpn_ts),
+            dns_name: nonempty_string(e.dns_name()),
+            client_cidr: e.client_cidr_block().unwrap_or_default().to_string(),
+            dns_servers: e.dns_servers().to_vec(),
+            split_tunnel: e.split_tunnel(),
+            vpn_protocol: e.vpn_protocol().map(|p| p.as_str().to_string()),
+            transport_protocol: e.transport_protocol().map(|p| p.as_str().to_string()),
+            vpn_port: e.vpn_port(),
+            server_certificate_arn: nonempty_string(e.server_certificate_arn()),
+            auth,
+            log_enabled: log.and_then(|l| l.enabled()).unwrap_or(false),
+            log_group: nonempty_string(log.and_then(|l| l.cloudwatch_log_group())),
+            log_stream: nonempty_string(log.and_then(|l| l.cloudwatch_log_stream())),
+            vpc_id: nonempty_string(e.vpc_id()),
+            security_group_ids: e.security_group_ids().to_vec(),
+            session_timeout_hours: e.session_timeout_hours(),
+            self_service_portal_url: nonempty_string(e.self_service_portal_url()),
+            tags: ec2_tags(e.tags()),
+        }
+    }
+
+    /// Short auth summary for the list: `mutual TLS`, `SAML`, `directory`.
+    pub fn auth_summary(&self) -> String {
+        let names: Vec<&str> = self
+            .auth
+            .iter()
+            .map(|a| match a.kind.as_str() {
+                "certificate-authentication" => "mutual TLS",
+                "federated-authentication" => "SAML",
+                "directory-service-authentication" => "directory",
+                other => other,
+            })
+            .collect();
+        if names.is_empty() {
+            "—".to_string()
+        } else {
+            names.join(" + ")
+        }
+    }
+}
+
+crate::sections! {
+    pub enum ClientVpnEndpointDetailSection,
+    pub static CLIENT_VPN_ENDPOINT_SECTIONS = [
+        Overview "Overview" => crate::app::App::trigger_cvpn_rules_load,
+        Authorization "Authorization" => crate::app::App::trigger_cvpn_rules_load,
+        Routes "Routes" => crate::app::App::trigger_cvpn_routes_load,
+        Networks "Networks" => crate::app::App::trigger_cvpn_networks_load,
+        Connections "Connections" => crate::app::App::trigger_cvpn_connections_load,
+        Tags "Tags",
+    ]
+}
+
+impl Resource for ClientVpnEndpoint {
+    fn references(&self) -> Vec<(String, String)> {
+        let mut refs = sg_refs(self.security_group_ids.clone());
+        if let Some(v) = &self.vpc_id {
+            refs.push(("VPC".to_string(), v.clone()));
+        }
+        if let Some(c) = &self.server_certificate_arn {
+            refs.push(("Server Certificate".to_string(), c.clone()));
+        }
+        refs
+    }
+    fn security_group_ids(&self) -> Vec<String> {
+        self.security_group_ids.clone()
+    }
+    fn detail_sections(&self) -> Option<&'static crate::sections::SectionDescriptor> {
+        Some(&CLIENT_VPN_ENDPOINT_SECTIONS)
+    }
+    fn cli_command(&self) -> Option<String> {
+        Some(format!(
+            "aws ec2 describe-client-vpn-endpoints --client-vpn-endpoint-ids {}",
+            crate::aws::resource::shell_quote(self.id())
+        ))
+    }
+    fn cli_actions(&self) -> Vec<crate::aws::cli_actions::CliAction> {
+        use crate::aws::cli_actions::{CliAction, CliTier};
+        let id = crate::aws::resource::shell_quote(&self.id);
+        [
+            "describe-client-vpn-authorization-rules",
+            "describe-client-vpn-routes",
+            "describe-client-vpn-target-networks",
+            "describe-client-vpn-connections",
+        ]
+        .into_iter()
+        .map(|op| {
+            CliAction::new(
+                CliTier::Inspect,
+                op,
+                format!("aws ec2 {op} --client-vpn-endpoint-id {id}"),
+            )
+        })
+        .collect()
+    }
+    fn id(&self) -> &str {
+        &self.id
+    }
+    fn name(&self) -> &str {
+        name_or(&self.tags, &self.id)
+    }
+    fn resource_type(&self) -> &str {
+        "Client VPN Endpoint"
+    }
+    fn list_summary(&self) -> Option<String> {
+        Some(format!("{} · {}", self.client_cidr, self.auth_summary()))
+    }
+    fn state(&self) -> ResourceState {
+        match self.state.as_str() {
+            "available" => ResourceState::Available,
+            // Created but no subnet associated yet: nobody can connect.
+            "pending-associate" => ResourceState::Pending,
+            "deleting" => ResourceState::Deleting,
+            "deleted" => ResourceState::Terminated,
+            other => ResourceState::Unknown(other.to_string()),
+        }
+    }
+    fn state_label(&self) -> String {
+        native_state_label(&self.state, || self.state())
+    }
+    fn tags(&self) -> &HashMap<String, String> {
+        &self.tags
+    }
+    fn search_text(&self) -> String {
+        append_tags(
+            format!(
+                "{} {} {} {} {}",
+                self.id,
+                self.description.as_deref().unwrap_or(""),
+                self.client_cidr,
+                self.vpc_id.as_deref().unwrap_or(""),
+                self.dns_name.as_deref().unwrap_or("")
+            ),
+            &self.tags,
+        )
+    }
+    fn details(&self) -> Vec<(String, String)> {
+        vec![
+            ("ID".to_string(), self.id.clone()),
+            ("State".to_string(), self.state.clone()),
+            ("Client CIDR".to_string(), self.client_cidr.clone()),
+            ("Authentication".to_string(), self.auth_summary()),
+        ]
+    }
+    fn console_url(&self, region: &str) -> Option<String> {
+        Some(format!(
+            "https://{region}.console.aws.amazon.com/vpcconsole/home?region={region}#ClientVPNEndpointDetails:clientVpnEndpointId={}",
+            self.id
+        ))
+    }
+    fn clone_box(&self) -> Box<dyn Resource> {
+        Box::new(self.clone())
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+pub const MAX_CVPN_RULES: usize = 500;
+pub const MAX_CVPN_ROUTES: usize = 500;
+pub const MAX_CVPN_TARGETS: usize = 100;
+pub const MAX_CVPN_CONNECTIONS: usize = 200;
+
+/// A lazy Client VPN list and whether the fetch stopped at its cap.
+#[derive(Clone, Debug)]
+pub struct CvpnList<T> {
+    pub items: Vec<T>,
+    pub truncated: bool,
+}
+
+/// One authorization rule: who (an AD/IdP group, or everyone) may reach which CIDR.
+#[derive(Clone, Debug)]
+pub struct CvpnRule {
+    pub group_id: Option<String>,
+    pub access_all: bool,
+    pub destination: String,
+    pub description: Option<String>,
+    /// `authorizing` / `active` / `failed` / `revoking`.
+    pub status: String,
+    pub status_message: Option<String>,
+}
+
+impl CvpnRule {
+    /// Every client, anywhere: the rule a reviewer wants flagged.
+    pub fn is_open_to_all(&self) -> bool {
+        self.access_all && self.destination == "0.0.0.0/0"
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct CvpnRoute {
+    pub destination: String,
+    pub target_subnet: Option<String>,
+    /// `add-route` (hand-made) or `associate` (made by a subnet association).
+    pub origin: String,
+    pub status: String,
+    pub status_message: Option<String>,
+    pub description: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct CvpnTarget {
+    pub association_id: String,
+    pub subnet_id: String,
+    pub vpc_id: Option<String>,
+    /// `associating` / `associated` / `association-failed` / `disassociating` / …
+    pub status: String,
+    pub status_message: Option<String>,
+    pub security_groups: Vec<String>,
+}
+
+/// A live (or recently ended) client session. Usernames and client IPs are what
+/// the console shows too.
+#[derive(Clone, Debug)]
+pub struct CvpnConnection {
+    pub id: String,
+    pub username: Option<String>,
+    pub common_name: Option<String>,
+    pub client_ip: Option<String>,
+    pub established: Option<String>,
+    pub ended: Option<String>,
+    /// `active` / `failed-to-terminate` / `terminating` / `terminated`.
+    pub status: String,
+    pub ingress_bytes: Option<String>,
+    pub egress_bytes: Option<String>,
+}
+
+impl CvpnConnection {
+    pub fn is_active(&self) -> bool {
+        self.status == "active"
+    }
+}
+
+pub async fn fetch_cvpn_rules(
+    client: &Ec2Client,
+    endpoint_id: &str,
+) -> std::result::Result<CvpnList<CvpnRule>, String> {
+    let mut pages = client
+        .describe_client_vpn_authorization_rules()
+        .client_vpn_endpoint_id(endpoint_id)
+        .into_paginator()
+        .send();
+    let mut items = Vec::new();
+    let mut truncated = false;
+    'pages: while let Some(page) = pages.next().await {
+        let page = page.map_err(|e| crate::error::sdk_error_message(&e))?;
+        for r in page.authorization_rules() {
+            if items.len() >= MAX_CVPN_RULES {
+                truncated = true;
+                break 'pages;
+            }
+            items.push(CvpnRule {
+                group_id: nonempty_string(r.group_id()),
+                access_all: r.access_all().unwrap_or(false),
+                destination: r.destination_cidr().unwrap_or("—").to_string(),
+                description: nonempty_string(r.description()),
+                status: r
+                    .status()
+                    .and_then(|s| s.code())
+                    .map(|c| c.as_str().to_string())
+                    .unwrap_or_default(),
+                status_message: nonempty_string(r.status().and_then(|s| s.message())),
+            });
+        }
+    }
+    Ok(CvpnList { items, truncated })
+}
+
+pub async fn fetch_cvpn_routes(
+    client: &Ec2Client,
+    endpoint_id: &str,
+) -> std::result::Result<CvpnList<CvpnRoute>, String> {
+    let mut pages = client
+        .describe_client_vpn_routes()
+        .client_vpn_endpoint_id(endpoint_id)
+        .into_paginator()
+        .send();
+    let mut items = Vec::new();
+    let mut truncated = false;
+    'pages: while let Some(page) = pages.next().await {
+        let page = page.map_err(|e| crate::error::sdk_error_message(&e))?;
+        for r in page.routes() {
+            if items.len() >= MAX_CVPN_ROUTES {
+                truncated = true;
+                break 'pages;
+            }
+            items.push(CvpnRoute {
+                destination: r.destination_cidr().unwrap_or("—").to_string(),
+                target_subnet: nonempty_string(r.target_subnet()),
+                origin: r.origin().unwrap_or_default().to_string(),
+                status: r
+                    .status()
+                    .and_then(|s| s.code())
+                    .map(|c| c.as_str().to_string())
+                    .unwrap_or_default(),
+                status_message: nonempty_string(r.status().and_then(|s| s.message())),
+                description: nonempty_string(r.description()),
+            });
+        }
+    }
+    Ok(CvpnList { items, truncated })
+}
+
+pub async fn fetch_cvpn_targets(
+    client: &Ec2Client,
+    endpoint_id: &str,
+) -> std::result::Result<CvpnList<CvpnTarget>, String> {
+    let mut pages = client
+        .describe_client_vpn_target_networks()
+        .client_vpn_endpoint_id(endpoint_id)
+        .into_paginator()
+        .send();
+    let mut items = Vec::new();
+    let mut truncated = false;
+    'pages: while let Some(page) = pages.next().await {
+        let page = page.map_err(|e| crate::error::sdk_error_message(&e))?;
+        for t in page.client_vpn_target_networks() {
+            if items.len() >= MAX_CVPN_TARGETS {
+                truncated = true;
+                break 'pages;
+            }
+            items.push(CvpnTarget {
+                association_id: t.association_id().unwrap_or("—").to_string(),
+                subnet_id: t.target_network_id().unwrap_or("—").to_string(),
+                vpc_id: nonempty_string(t.vpc_id()),
+                status: t
+                    .status()
+                    .and_then(|s| s.code())
+                    .map(|c| c.as_str().to_string())
+                    .unwrap_or_default(),
+                status_message: nonempty_string(t.status().and_then(|s| s.message())),
+                security_groups: t.security_groups().to_vec(),
+            });
+        }
+    }
+    Ok(CvpnList { items, truncated })
+}
+
+pub async fn fetch_cvpn_connections(
+    client: &Ec2Client,
+    endpoint_id: &str,
+) -> std::result::Result<CvpnList<CvpnConnection>, String> {
+    let mut pages = client
+        .describe_client_vpn_connections()
+        .client_vpn_endpoint_id(endpoint_id)
+        .into_paginator()
+        .send();
+    let mut items = Vec::new();
+    let mut truncated = false;
+    'pages: while let Some(page) = pages.next().await {
+        let page = page.map_err(|e| crate::error::sdk_error_message(&e))?;
+        for c in page.connections() {
+            if items.len() >= MAX_CVPN_CONNECTIONS {
+                truncated = true;
+                break 'pages;
+            }
+            items.push(CvpnConnection {
+                id: c.connection_id().unwrap_or("—").to_string(),
+                username: nonempty_string(c.username()),
+                common_name: nonempty_string(c.common_name()),
+                client_ip: nonempty_string(c.client_ip()),
+                established: c.connection_established_time().map(cvpn_ts),
+                ended: nonempty_string(c.connection_end_time())
+                    .filter(|t| t != "-")
+                    .map(|t| cvpn_ts(&t)),
+                status: c
+                    .status()
+                    .and_then(|s| s.code())
+                    .map(|c| c.as_str().to_string())
+                    .unwrap_or_default(),
+                ingress_bytes: nonempty_string(c.ingress_bytes()),
+                egress_bytes: nonempty_string(c.egress_bytes()),
+            });
+        }
+    }
+    // Live sessions first, then newest.
+    items.sort_by(|a, b| {
+        b.is_active()
+            .cmp(&a.is_active())
+            .then_with(|| b.established.cmp(&a.established))
+    });
+    Ok(CvpnList { items, truncated })
+}
+
 // ── DHCP Options Set ──────────────────────────────────────────────────────────
 
 /// A DHCP options set (`dopt-…`). No lifecycle state — the interesting payload
@@ -3856,5 +4344,99 @@ mod tests {
         assert!(matches!(pl("create-in-progress").state(), ResourceState::Pending));
         assert!(matches!(pl("create-failed").state(), ResourceState::Unavailable));
         assert!(matches!(pl("delete-complete").state(), ResourceState::Unavailable));
+    }
+    fn cvpn_sdk() -> aws_sdk_ec2::types::ClientVpnEndpoint {
+        use aws_sdk_ec2::types::{
+            CertificateAuthentication, ClientVpnAuthentication, ClientVpnAuthenticationType,
+            ClientVpnEndpoint as Sdk, ClientVpnEndpointStatus, ClientVpnEndpointStatusCode,
+            ConnectionLogResponseOptions, DirectoryServiceAuthentication, FederatedAuthentication,
+        };
+        Sdk::builder()
+            .client_vpn_endpoint_id("cvpn-endpoint-0abc")
+            .client_cidr_block("10.100.0.0/22")
+            .status(
+                ClientVpnEndpointStatus::builder()
+                    .code(ClientVpnEndpointStatusCode::PendingAssociate)
+                    .build(),
+            )
+            .split_tunnel(true)
+            .vpc_id("vpc-1")
+            .security_group_ids("sg-1")
+            .server_certificate_arn("arn:aws:acm:us-east-1:123456789012:certificate/abc")
+            .authentication_options(
+                ClientVpnAuthentication::builder()
+                    .r#type(ClientVpnAuthenticationType::CertificateAuthentication)
+                    .mutual_authentication(
+                        CertificateAuthentication::builder()
+                            .client_root_certificate_chain("arn:aws:acm:us-east-1:123456789012:certificate/root")
+                            .build(),
+                    )
+                    .build(),
+            )
+            .authentication_options(
+                ClientVpnAuthentication::builder()
+                    .r#type(ClientVpnAuthenticationType::FederatedAuthentication)
+                    .federated_authentication(
+                        FederatedAuthentication::builder()
+                            .saml_provider_arn("arn:aws:iam::123456789012:saml-provider/idp")
+                            .build(),
+                    )
+                    .build(),
+            )
+            .authentication_options(
+                ClientVpnAuthentication::builder()
+                    .r#type(ClientVpnAuthenticationType::DirectoryServiceAuthentication)
+                    .active_directory(DirectoryServiceAuthentication::builder().directory_id("d-123").build())
+                    .build(),
+            )
+            .connection_log_options(
+                ConnectionLogResponseOptions::builder()
+                    .enabled(true)
+                    .cloudwatch_log_group("/vpn/clients")
+                    .build(),
+            )
+            .build()
+    }
+
+    #[test]
+    fn a_client_vpn_endpoint_keeps_auth_references_and_never_resolves_them() {
+        let ep = ClientVpnEndpoint::from_sdk(&cvpn_sdk());
+        assert_eq!(ep.auth.len(), 3);
+        assert_eq!(ep.auth[0].refs[0].0, "Root Certificate");
+        assert_eq!(ep.auth[1].refs[0].1, "arn:aws:iam::123456789012:saml-provider/idp");
+        assert_eq!(ep.auth[2].refs[0], ("Directory ID".to_string(), "d-123".to_string()));
+        assert_eq!(ep.auth_summary(), "mutual TLS + SAML + directory");
+        assert!(ep.log_enabled);
+        assert_eq!(ep.log_group.as_deref(), Some("/vpn/clients"));
+    }
+
+    #[test]
+    fn a_client_vpn_endpoint_with_no_subnet_is_pending() {
+        let ep = ClientVpnEndpoint::from_sdk(&cvpn_sdk());
+        assert!(matches!(ep.state(), ResourceState::Pending));
+        assert_eq!(ep.state_label(), "pending-associate");
+        assert!(ep.references().iter().any(|(_, v)| v == "vpc-1"));
+        assert!(ep.security_group_ids().contains(&"sg-1".to_string()));
+    }
+
+    #[test]
+    fn client_vpn_timestamps_drop_seconds_and_the_t() {
+        assert_eq!(cvpn_ts("2024-01-02T03:04:05.000Z"), "2024-01-02 03:04");
+        assert_eq!(cvpn_ts("-"), "-");
+    }
+
+    #[test]
+    fn a_rule_for_all_clients_to_everywhere_is_open() {
+        let rule = |all, dest: &str| CvpnRule {
+            group_id: None,
+            access_all: all,
+            destination: dest.into(),
+            description: None,
+            status: "active".into(),
+            status_message: None,
+        };
+        assert!(rule(true, "0.0.0.0/0").is_open_to_all());
+        assert!(!rule(true, "10.0.0.0/16").is_open_to_all());
+        assert!(!rule(false, "0.0.0.0/0").is_open_to_all());
     }
 }

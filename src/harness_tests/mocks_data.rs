@@ -672,6 +672,74 @@ pub(super) fn mocks() -> Vec<Mock> {
             )),
         ),
         (
+            ServiceType::ElastiCache,
+            "ElastiCacheSnapshot",
+            Box::new(svc::elasticache::ElastiCacheSnapshot::from_node(
+                &aws_sdk_elasticache::types::Snapshot::builder()
+                    .snapshot_name("mock-snapshot")
+                    .replication_group_id("mock-cache")
+                    .snapshot_status("available")
+                    .snapshot_source("automated")
+                    .build(),
+            )),
+        ),
+        (
+            ServiceType::ElastiCache,
+            "ElastiCacheUser",
+            Box::new(svc::elasticache::ElastiCacheUser::from_sdk(
+                &aws_sdk_elasticache::types::User::builder()
+                    .user_id("mock-user")
+                    .user_name("mock-user")
+                    .status("active")
+                    .engine("redis")
+                    .access_string("on ~* +@all")
+                    .build(),
+            )),
+        ),
+        (
+            ServiceType::ElastiCache,
+            "ElastiCacheUserGroup",
+            Box::new(svc::elasticache::ElastiCacheUserGroup::from_sdk(
+                &aws_sdk_elasticache::types::UserGroup::builder()
+                    .user_group_id("mock-user-group")
+                    .status("active")
+                    .engine("redis")
+                    .user_ids("mock-user")
+                    .build(),
+            )),
+        ),
+        (
+            ServiceType::ElastiCache,
+            "ElastiCacheSubnetGroup",
+            Box::new(svc::elasticache::ElastiCacheSubnetGroup::from_sdk(
+                &aws_sdk_elasticache::types::CacheSubnetGroup::builder()
+                    .cache_subnet_group_name("mock-subnet-group")
+                    .vpc_id("vpc-0abc")
+                    .build(),
+            )),
+        ),
+        (
+            ServiceType::ElastiCache,
+            "ElastiCacheParamGroup",
+            Box::new(svc::elasticache::ElastiCacheParamGroup::from_sdk(
+                &aws_sdk_elasticache::types::CacheParameterGroup::builder()
+                    .cache_parameter_group_name("mock-param-group")
+                    .cache_parameter_group_family("redis7")
+                    .build(),
+            )),
+        ),
+        (
+            ServiceType::ElastiCache,
+            "ElastiCacheGlobal",
+            Box::new(svc::elasticache::ElastiCacheGlobal::from_sdk(
+                &aws_sdk_elasticache::types::GlobalReplicationGroup::builder()
+                    .global_replication_group_id("abcde-mock-global")
+                    .engine("valkey")
+                    .status("available")
+                    .build(),
+            )),
+        ),
+        (
             ServiceType::Efs,
             "EfsFileSystem",
             Box::new(svc::efs::EfsFileSystem::from_sdk(

@@ -1,0 +1,23 @@
+{"serviceDeployments": [
+  {
+    "serviceDeploymentArn": "arn:aws:ecs:{{region}}:{{account}}:service-deployment/acme-prod/orders-worker/TFmsvmGLCjWHwEc-2",
+    "serviceArn": "arn:aws:ecs:{{region}}:{{account}}:service/acme-prod/orders-worker",
+    "clusterArn": "arn:aws:ecs:{{region}}:{{account}}:cluster/acme-prod",
+    "createdAt": {{epoch:now-26m}}, "startedAt": {{epoch:now-25m}}, "finishedAt": {{epoch:now-12m}},
+    "status": "ROLLBACK_SUCCESSFUL", "statusReason": "Circuit breaker threshold exceeded: tasks failed to start.",
+    "lifecycleStage": "CLEAN_UP",
+    "sourceServiceRevisions": [{"arn": "arn:aws:ecs:{{region}}:{{account}}:service-revision/acme-prod/orders-worker/9000000000000000001", "requestedTaskCount": 2, "runningTaskCount": 2, "pendingTaskCount": 0}],
+    "targetServiceRevision": {"arn": "arn:aws:ecs:{{region}}:{{account}}:service-revision/acme-prod/orders-worker/9000000000000000002", "requestedTaskCount": 2, "runningTaskCount": 0, "pendingTaskCount": 0},
+    "rollback": {"reason": "Circuit breaker triggered", "startedAt": {{epoch:now-14m}}, "serviceRevisionArn": "arn:aws:ecs:{{region}}:{{account}}:service-revision/acme-prod/orders-worker/9000000000000000001"},
+    "deploymentCircuitBreaker": {"status": "TRIGGERED", "failureCount": 10, "threshold": 10}
+  },
+  {
+    "serviceDeploymentArn": "arn:aws:ecs:{{region}}:{{account}}:service-deployment/acme-prod/orders-worker/TFmsvmGLCjWHwEc-1",
+    "serviceArn": "arn:aws:ecs:{{region}}:{{account}}:service/acme-prod/orders-worker",
+    "clusterArn": "arn:aws:ecs:{{region}}:{{account}}:cluster/acme-prod",
+    "createdAt": {{epoch:now-9d}}, "startedAt": {{epoch:now-9d}}, "finishedAt": {{epoch:now-9d+6m}},
+    "status": "SUCCESSFUL", "lifecycleStage": "CLEAN_UP",
+    "sourceServiceRevisions": [],
+    "targetServiceRevision": {"arn": "arn:aws:ecs:{{region}}:{{account}}:service-revision/acme-prod/orders-worker/9000000000000000001", "requestedTaskCount": 2, "runningTaskCount": 2, "pendingTaskCount": 0}
+  }
+], "failures": []}

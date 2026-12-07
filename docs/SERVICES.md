@@ -862,7 +862,8 @@ the service you're touching.
   embeds the same segment followed by `:policyName/…` and is not the group.
   A provider the cluster lists but the call doesn't return (deleted while
   still attached) gets a ⚠ row rather than vanishing.
-- **ElastiCache** (`@elasticache`) — one list of three row shapes: replication groups and standalone cache clusters (`ElastiCacheCluster`, enriched from `DescribeCacheClusters`), and **serverless caches** (`ElastiCacheServerless`, `DescribeServerlessCaches`, its own type and pane since it has no nodes). The console lists them together too. The API docs list serverless `status` in uppercase while the node-based APIs return lowercase, so `state()` matches either. Serverless has no `m` metrics yet: they aren't keyed by `CacheClusterId`, so they need their own spec. Users/groups, backups, subnet and parameter groups and global datastores (#396) would need sub-tabs.
+- **ECS container instances and deploy history** (#400) — two lazy sections, no new list or sub-tab. **Container Instances** is on the *cluster* pane (the Capacity Providers precedent: EC2 capacity is a property of the cluster and most clusters have none, so a cluster-wide sub-tab would be empty for Fargate shops). `ListContainerInstances` + `DescribeContainerInstances` (100 per call, with the health include), capped at 200 with a note. Skipped entirely, with an explanatory row, when `registeredContainerInstancesCount` is 0. Sorted agent-down first, then draining. `EC2 Instance` rows hold a bare `i-…` id so Enter jumps through the generic EC2 arm. CPU and memory are the INTEGER `Resource`s named `CPU` / `MEMORY`; a missing one renders `—`, never 0. **Deploy History** is on the *service* pane, last section so existing digit keys keep their meaning: `ListServiceDeployments` (already newest-first, 20) then `DescribeServiceDeployments`; the target is only a service-revision ARN, so one best-effort `DescribeServiceRevisions` names its task definition (a failure leaves the revision ARN). History exists only for deployments made since AWS launched the feature. Left out: ECS daemons and Express Mode (new features, own lists).
+- **ElastiCache** (`@elasticache`) — one list of three row shapes: replication groups and standalone cache clusters (`ElastiCacheCluster`, enriched from `DescribeCacheClusters`), and **serverless caches** (`ElastiCacheServerless`, `DescribeServerlessCaches`, its own type and pane since it has no nodes). The console lists them together too. The API docs list serverless `status` in uppercase while the node-based APIs return lowercase, so `state()` matches either. Serverless has no `m` metrics yet: they aren't keyed by `CacheClusterId`, so they need their own spec. It is a **six-tab** service (`ElastiCacheView`): Caches (the three row shapes above, a pipe-separated filter), Backups (`ElastiCacheSnapshot`, node-based `DescribeSnapshots` plus `DescribeServerlessCacheSnapshots` with no cache filter, one type with a `serverless` flag; the node-based snapshot has no create time of its own, so it takes the newest of its node snapshots'), Users (`ElastiCacheUser` + `ElastiCacheUserGroup`, one tab; passwords are never returned, only `password_count`, and an access string's `>`/`#` password rules are hidden defensively), Subnet Groups, Parameter Groups (lazy `DescribeCacheParameters` with `Source=user`: only what differs from the default; empty is a real answer), Global Datastores (`DescribeGlobalReplicationGroups` with `ShowMemberInfo`). The Global Datastore call is region-agnostic but answers from the current region, so a member in another region is shown as `Remote Replication Group` and doesn't jump; the phase is **silent** on failure (a region without the feature would otherwise warn on every load), so the tab's empty state names the possible reasons. Every extra list is a later phase that warns on failure. The cache panes also gain lazy **Events** (`DescribeEvents`, 14-day maximum, keyed `rg:`/`cc:`/`sl:` + id because a group and a cluster can share an id) and, for node-based caches, **Updates** (`DescribeUpdateActions` by replication group or cluster id; settled actions are only counted). Row labels `Cache`, `Subnet Group`, `Parameter Group`, `User Group`, `User` and `Replication Group` are keyed by `elasticache_row_jump_target`. No tags yet on the new types.
 - **EKS** (`@eks`) — the showcase: eight-section split pane. **Tier 1
   (AWS-API depth) only** — live Kubernetes workloads (pods/nodes via the cluster
   API server) are deliberately out of scope. Add-on "update-available" costs one
@@ -988,9 +989,9 @@ the service you're touching.
   lazy `DescribePipe` (`lazy.eb_pipe_detail` — filter patterns, role, logging,
   KMS, tags). `arn_jump_target` routes `events`/`scheduler`/`pipes` ARNs to the
   right sub-tab (`JumpView::Eb`).
-- **RDS** (`@rds`) — seven sub-tabs: Instances / Clusters / **Snapshots** (3) /
+- **RDS** (`@rds`) — eight sub-tabs: Instances / Clusters / **Snapshots** (3) /
   **Param Groups** (4) / **Option Groups** (5) / **Subnet Groups** (6) /
-  **Proxies** (7), all streamed as best-effort batches after the
+  **Proxies** (7) / **Global** (8), all streamed as best-effort batches after the
   instances+clusters core.
   Snapshots unify `DescribeDBSnapshots` + `DescribeDBClusterSnapshots`
   (self-owned) into one `RdsSnapshot` (**automated/awsbackup snapshots are
@@ -1025,6 +1026,20 @@ the service you're touching.
   "Cluster"/"Source Cluster"/"Replication Source" → Clusters, "Snapshot" →
   Snapshots, "Parameter Group"/"Option Group"/"Subnet Group" → their
   sub-tabs, status suffixes stripped).
+- **RDS Global** (Global sub-tab, key 8, #401) — `DescribeGlobalClusters` is the
+  last best-effort phase of the RDS-only load (one call; a denial warns). Flat
+  `details()`, no split pane: members are `primary · <region>` /
+  `secondary · <region>` rows (writer first) valued with the cluster name,
+  parsed from the member ARN. Member keys are deliberately not the `Cluster` /
+  `Writer` jump labels, since a secondary lives in another region and a
+  same-region jump would resolve the wrong row. A recorded `FailoverState` adds a
+  ⚠ Failover block. **Custom cluster endpoints** are a lazy `DescribeDBClusterEndpoints`
+  on the cluster Endpoints section (`lazy.rds_cluster_endpoints`, keyed by
+  cluster id), filtered server-side to `db-cluster-endpoint-type=custom` +
+  `db-cluster-id` so the built-in reader/writer don't repeat and "none" is an
+  empty list, not an error. RDS clusters only: DocumentDB rows skip the hook and the block.
+  An empty `static_members` means "every instance not excluded", rendered as
+  `all instances`.
 - **RDS Proxy** (Proxies sub-tab, key 7, #106) — `DescribeDBProxies` is the
   last best-effort phase of the load. Pane: Overview (eager — network, TLS,
   role, idle timeout, debug logging, auth entries) / **Targets** (lazy
@@ -1879,6 +1894,21 @@ the service you're touching.
   health, IOPS); on a workgroup `AWS/Redshift-Serverless` (dim `Workgroup`:
   RPU capacity, compute-seconds billing proxy, connections, queries
   running/queued) — both share one `redshift_metrics_time_range`.
+  **Cluster lazy sections** (Logging / Parameters / Schedules / Limits /
+  Endpoints, all keyed by cluster id on `LazyStore`): `DescribeLoggingStatus`
+  (logging off renders `✗ Disabled`, the audit-trail finding);
+  `DescribeClusterParameters` is called **per attached group with
+  `Source=user`** so only non-default values come back (the full list is
+  ~100 rows of defaults); `DescribeScheduledActions` is filtered by
+  `ClusterIdentifier` (a filter returns an empty list where an id list would
+  error) and the snapshot schedule is read by the id already on the cluster.
+  Sections that make two calls (schedules, endpoints + grants) keep a
+  `Result` per call, so one failing reads `⚠ … unknown`, never "none".
+  `DescribeEndpointAuthorization` is asked with `Grantee=false` (grants this
+  account made). Usage-limit amounts are minutes for `time` limits and TB for
+  `data-scanned`. **Left for later** (#404): subnet groups, datashares, event
+  subscriptions, zero-ETL integrations, snapshot copy grants, resource policy
+  and Advisor recommendations. Never call `GetClusterCredentials*`.
 - **Firewall Manager** (`@fms`, `fms.rs`) — browse-only, four sub-tabs
   streamed as sequential error-tolerant batches: **Policies** (`ListPolicies`
   → per-policy `GetPolicy` **and** `ListComplianceStatus`, both best-effort in
@@ -2589,9 +2619,25 @@ the service you're touching.
 - **IAM Access Analyzer** (Analyzer sub-tab, key 5) — an **extension** of the
   IAM service (second client + a late streaming step), **not** a new
   `ServiceType`; fully error-tolerant so no-analyzer / permission gaps never
-  break the core IAM load. v1 external-access findings only (the phase skips
-  unused-access analyzers, whose `ListFindings` errors; `ListFindingsV2`
-  would cover both kinds if that ever gets built).
+  break the core IAM load. **Two finding paths, split by analyzer type**:
+  external-access analyzers (`ACCOUNT` / `ORGANIZATION`) stay on v1
+  `ListFindings` (`AccessAnalyzerFinding`: principal, actions, conditions —
+  richer than v2's summary, and `@audit`'s public-access relay downcasts it);
+  unused-access analyzers (`*_UNUSED_ACCESS`, which reject v1) go through
+  `ListFindingsV2` filtered to `status = ACTIVE` (`AccessAnalyzerUnusedFinding`,
+  type string `Access Analyzer Unused Finding`; the tab's filter is the pipe
+  pair). Its list failure **warns** (a missing `ListFindingsV2` grant must not
+  read as "no unused access") and is capped at 2000 per analyzer. The v2
+  summary carries no usage data, so last-accessed comes from a lazy
+  `GetFindingV2` (every `finding_details` variant flattened); the
+  recommendation is a lazy `GetFindingRecommendation`, UnusedPermission
+  findings only, and `ResourceNotFoundException` means "none generated" —
+  `GenerateFindingRecommendation` starts a job and is never called. Archive
+  rules come from `ListArchiveRules` (keyed by analyzer ARN, takes the *name*);
+  its summary already holds the filter, so `GetArchiveRule` adds nothing.
+  Internal-access analyzers (`*_INTERNAL_ACCESS`) are still skipped. `@audit`
+  is untouched: it reads only `AccessAnalyzerFinding`, and its
+  "no analyzer" check already ignores unused-access analyzers.
 - **Security groups** — EC2 `SecurityGroup` and VPC `VpcSecurityGroup` share one
   Inbound/Outbound/Used-By/Tags split pane. "Used By" (ENIs) is lazy.
   A group with any **inbound** `0.0.0.0/0` / `::/0` rule is the one SG with a
@@ -2633,6 +2679,21 @@ the service you're touching.
   enableDnsHostnames flags — a lazy per-VPC `DescribeVpcAttribute` pair
   (`lazy.vpc_dns_attrs`; triggered on drill-in too, since Overview is the
   default section).
+  - **Client VPN endpoints** (`ClientVpnEndpoint`, #420) — no 11th key: they
+    join tab 9 (VPN) by the pipe filter, since it is already where remote
+    access lives. Six sections: Overview (lazy, shares the rules hook so it
+    can say `⚠ N rule(s) let every client reach 0.0.0.0/0`; a failed rules
+    fetch reads `unknown — see ⚠ below`, never "no rules"), Authorization,
+    Routes, Networks, Connections (each one lazy per-endpoint `Describe…`,
+    keyed by endpoint id, capped: rules/routes 500, subnets 100, connections
+    200) and Tags. Auth is **references only** (directory id, SAML provider
+    ARN, ACM root-cert ARN; the ARNs jump through the generic classifier).
+    `Log Group` is a bare name, so `cvpn_row_jump_target` routes it to
+    CloudWatch. Status codes are lowercase-dashed (`pending-associate` is
+    "created, no subnet yet": can't connect). All timestamps are ISO strings,
+    formatted by `cvpn_ts`, not `DateTime`. The connections API returns
+    ended sessions too; live ones sort first. `cvpn-endpoint-` ids jump to
+    tab 9. No `m` metrics (`AWS/ClientVPN` would need its own spec).
   - **DHCP options sets** — eager Overview / VPCs / Tags split pane; the VPCs
     section filters sibling `Vpc` rows by `dhcp_options_id` (no fetch), and the
     VPC pane's Overview folds the resolved options in as a "DNS / DHCP" group
@@ -3494,6 +3555,15 @@ the service you're touching.
     `fixable` / `exploitable` / `unscored` words when they hold); a group's
     blob is its findings' blobs. Findings carry the affected resource's tags,
     so `tag:` filters and the ownership ribbon work.
+  - **Filters** (key 4, `ListFilters`) are the suppression rules: action
+    `SUPPRESS` reads as a warning state, `NONE` is a saved view.
+    `flatten_criteria` walks **every** populated `FilterCriteria` field (one
+    macro list per value shape; a new SDK field is one word there). **Members**
+    (key 5, `ListMembers` with `only_associated(false)`) is administrator-only;
+    a not-the-administrator answer is recognised by its wording
+    (`is_not_admin_error`) and stays silent, the tab's empty state explains it.
+    EPSS / exploit-observed are already on the finding from `ListFindings`
+    (`epss`, `exploitabilityDetails`), so `BatchGetFindingDetails` was not added.
   - `e` (raw) is the whole finding as API-shaped camelCase JSON (`raw_json`),
     hand-built because the SDK type isn't `Serialize` — add new SDK fields
     there too.

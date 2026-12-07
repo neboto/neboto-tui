@@ -129,6 +129,10 @@ pub static FIXTURES: &[Fixture] = &[
     fx!("ecs", "DescribeCapacityProviders", "DescribeCapacityProviders.json"),
     fx!("ecs", "ListServices", "ListServices.json"),
     fx!("ecs", "DescribeServices", "DescribeServices.json"),
+    // orders-worker's Deploy History: the failed rollout that rolled back.
+    fx!("ecs", "ListServiceDeployments", when ["orders-worker"], "ListServiceDeployments-worker.json"),
+    fx!("ecs", "DescribeServiceDeployments", when ["orders-worker"], "DescribeServiceDeployments-worker.json"),
+    fx!("ecs", "DescribeServiceRevisions", when ["orders-worker"], "DescribeServiceRevisions-worker.json"),
     fx!("ecs", "ListTaskDefinitions", "ListTaskDefinitions.json"),
     fx!("ecs", "DescribeTaskDefinition", when ["orders-worker:15"], "DescribeTaskDefinition-worker-15.json"),
     fx!("ecs", "DescribeTaskDefinition", when ["orders-worker"], "DescribeTaskDefinition-worker-14.json"),

@@ -21,7 +21,10 @@ use crate::aws::services::global_accelerator::GaAccelerator;
 use crate::aws::services::eks::EksCluster;
 use crate::aws::services::efs::EfsFileSystem;
 use crate::aws::services::elasticache::{
-    CacheKind, ElastiCacheCluster, ElastiCacheServerless, ServerlessSnapshot, SERVERLESS_SNAPSHOT_CAP,
+    CacheKind, ElastiCacheCluster, ElastiCacheEvent, ElastiCacheGlobal, ElastiCacheParamGroup,
+    ElastiCacheParameter, ElastiCacheServerless, ElastiCacheSnapshot, ElastiCacheSubnetGroup,
+    ElastiCacheUpdate, ElastiCacheUser, ElastiCacheUserGroup, ServerlessSnapshot, ELASTICACHE_EVENT_CAP,
+    SERVERLESS_SNAPSHOT_CAP,
 };
 use crate::aws::services::opensearch::OpenSearchDomain;
 use crate::aws::services::msk::MskCluster;
@@ -32,7 +35,10 @@ use crate::aws::services::controltower::{
 };
 use crate::aws::services::invoicing::Invoice;
 use crate::aws::services::kinesis::{FirehoseStream, KinesisStream};
-use crate::aws::services::redshift::{RedshiftCluster, RedshiftWorkgroup};
+use crate::aws::services::redshift::{
+    RedshiftCluster, RedshiftEndpoints, RedshiftGroupParams, RedshiftLoggingStatus, RedshiftSchedules,
+    RedshiftUsageLimit, RedshiftWorkgroup,
+};
 use crate::aws::services::athena::{
     fmt_millis, AthenaDatabase, AthenaNamedQuery, AthenaQueryExecution, AthenaWorkgroup,
 };
@@ -60,7 +66,7 @@ use crate::aws::services::waf::{WafInsights, WafTraffic, WafWebAcl};
 use crate::aws::services::cloudwatch::{CwAlarm, CwCompositeAlarm, CwDashboard, CwLogGroup};
 use crate::aws::services::ec2::{Ec2Instance, NetworkInterface};
 use crate::aws::services::ecs::{EcsCluster, EcsServiceInfo, EcsTask, EcsTaskDefinition};
-use crate::aws::services::iam::{AccessAnalyzerFinding, IamAccountSettings, IamGroup, IamIdentityProvider, IamPolicy, IamRole, IamUser};
+use crate::aws::services::iam::{AccessAnalyzerFinding, AccessAnalyzerUnusedFinding, AnalyzerArchiveRule, FindingRecommendation, UnusedFindingDetails, IamAccountSettings, IamGroup, IamIdentityProvider, IamPolicy, IamRole, IamUser};
 use crate::aws::services::lambda::LambdaFunction;
 use crate::aws::services::organizations::{OrgAccount, OrgScp, OrgUnit};
 use crate::aws::services::asg::AsgGroup;
@@ -89,7 +95,7 @@ use crate::aws::services::health::HealthEventDetailSection;
 use crate::aws::services::asg::AsgGroupDetailSection;
 use crate::aws::services::config::SecretDetailSection;
 use crate::aws::services::elb::{LoadBalancerDetailSection, TargetGroupDetailSection};
-use crate::aws::services::iam::{AccessAnalyzerDetailSection, IamAccountDetailSection, IamGroupDetailSection, IamIdpDetailSection, IamPolicyDetailSection, IamRoleDetailSection, IamUserDetailSection};
+use crate::aws::services::iam::{AccessAnalyzerDetailSection, AccessAnalyzerUnusedDetailSection, IamAccountDetailSection, IamGroupDetailSection, IamIdpDetailSection, IamPolicyDetailSection, IamRoleDetailSection, IamUserDetailSection};
 use crate::aws::services::messaging::{SnsTopicDetailSection, SqsQueueDetailSection};
 use crate::aws::services::organizations::{
     OrgAccountDetailSection, OrgScpDetailSection, OrgUnitDetailSection,
@@ -114,7 +120,11 @@ use crate::aws::services::athena::{AthenaDatabaseDetailSection, AthenaQueryDetai
 use crate::aws::services::direct_connect::{DxConnectionDetailSection, DxGatewayDetailSection, DxVifDetailSection};
 use crate::aws::services::efs::EfsFileSystemDetailSection;
 use crate::aws::services::eks::EksClusterDetailSection;
-use crate::aws::services::elasticache::{ElastiCacheDetailSection, ElastiCacheServerlessDetailSection};
+use crate::aws::services::elasticache::{
+    ElastiCacheDetailSection, ElastiCacheGlobalDetailSection, ElastiCacheParamGroupDetailSection,
+    ElastiCacheServerlessDetailSection, ElastiCacheSnapshotDetailSection,
+    ElastiCacheSubnetGroupDetailSection, ElastiCacheUserDetailSection, ElastiCacheUserGroupDetailSection,
+};
 use crate::aws::services::eventbridge::{EbEventBusDetailSection, EbPipeDetailSection, EbRuleDetailSection, EbScheduleDetailSection};
 use crate::aws::services::fms::{FmsPolicyDetailSection, FmsResourceSetDetailSection};
 use crate::aws::services::fsx::FsxDetailSection;
@@ -836,6 +846,30 @@ fn render_details_pane_inner(app: &App, area: Rect, frame: &mut Frame) {
         render_elasticache_serverless_split(app, c, area, frame);
         return;
     }
+    if let Some(c) = resource.and_then(|r| r.as_any().downcast_ref::<ElastiCacheSnapshot>()) {
+        render_elasticache_snapshot_split(app, c, area, frame);
+        return;
+    }
+    if let Some(c) = resource.and_then(|r| r.as_any().downcast_ref::<ElastiCacheUser>()) {
+        render_elasticache_user_split(app, c, area, frame);
+        return;
+    }
+    if let Some(c) = resource.and_then(|r| r.as_any().downcast_ref::<ElastiCacheUserGroup>()) {
+        render_elasticache_user_group_split(app, c, area, frame);
+        return;
+    }
+    if let Some(c) = resource.and_then(|r| r.as_any().downcast_ref::<ElastiCacheSubnetGroup>()) {
+        render_elasticache_subnet_group_split(app, c, area, frame);
+        return;
+    }
+    if let Some(c) = resource.and_then(|r| r.as_any().downcast_ref::<ElastiCacheParamGroup>()) {
+        render_elasticache_param_group_split(app, c, area, frame);
+        return;
+    }
+    if let Some(c) = resource.and_then(|r| r.as_any().downcast_ref::<ElastiCacheGlobal>()) {
+        render_elasticache_global_split(app, c, area, frame);
+        return;
+    }
     if let Some(c) = resource.and_then(|r| r.as_any().downcast_ref::<MskCluster>()) {
         render_msk_split(app, c, area, frame);
         return;
@@ -1480,6 +1514,10 @@ fn render_details_pane_inner(app: &App, area: Rect, frame: &mut Frame) {
         render_vpn_connection_split(app, vpn, area, frame);
         return;
     }
+    if let Some(ep) = resource.and_then(|r| r.as_any().downcast_ref::<crate::aws::services::vpc::ClientVpnEndpoint>()) {
+        render_client_vpn_endpoint_split(app, ep, area, frame);
+        return;
+    }
     if let Some(rule) = resource.and_then(|r| r.as_any().downcast_ref::<ConfigRule>()) {
         render_config_rule_split(app, rule, area, frame);
         return;
@@ -1808,6 +1846,12 @@ fn render_details_pane_inner(app: &App, area: Rect, frame: &mut Frame) {
         resource.and_then(|r| r.as_any().downcast_ref::<AccessAnalyzerFinding>())
     {
         render_access_analyzer_split(app, finding, area, frame);
+        return;
+    }
+    if let Some(finding) =
+        resource.and_then(|r| r.as_any().downcast_ref::<AccessAnalyzerUnusedFinding>())
+    {
+        render_access_analyzer_unused_split(app, finding, area, frame);
         return;
     }
     if let Some(policy) = resource.and_then(|r| r.as_any().downcast_ref::<IamPolicy>()) {
@@ -3394,6 +3438,9 @@ pub fn resource_jump_target(
             if after("eigw-") {
                 return mk(ServiceType::VPC, JumpView::Vpc(VpcView::Gateways), tok);
             }
+            if after("cvpn-endpoint-") {
+                return mk(ServiceType::VPC, JumpView::Vpc(VpcView::VpnConnections), tok);
+            }
             if after("vgw-") {
                 return mk(
                     ServiceType::VPC,
@@ -4812,8 +4859,10 @@ fn jump_indicator(app: &App, key: &str, value: &str) -> Option<bool> {
         .or_else(|| app.apigw_row_jump_target(key, value))
         .or_else(|| app.cf_row_jump_target(key, value))
         .or_else(|| app.ssm_row_jump_target(key, value))
+        .or_else(|| app.cvpn_row_jump_target(key, value))
         .or_else(|| app.r53_row_jump_target(key, value))
         .or_else(|| app.rds_row_jump_target(key, value))
+        .or_else(|| app.elasticache_row_jump_target(key, value))
         .or_else(|| app.org_row_jump_target(key, value))
         .or_else(|| app.sh_row_jump_target(key, value))
         .or_else(|| app.eb_row_jump_target(key, value))

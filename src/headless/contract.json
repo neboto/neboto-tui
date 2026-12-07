@@ -294,6 +294,11 @@
       "Overview",
       "Access"
     ],
+    "Access Analyzer Unused Finding": [
+      "Overview",
+      "Unused access",
+      "Archive rules"
+    ],
     "AgentCore API Key Provider": [
       "Overview",
       "Secret",
@@ -573,6 +578,14 @@
     "Catalog Control": [
       "Details"
     ],
+    "Client VPN Endpoint": [
+      "Overview",
+      "Authorization",
+      "Routes",
+      "Networks",
+      "Connections",
+      "Tags"
+    ],
     "CloudFront Distribution": [
       "Overview",
       "Origins",
@@ -809,7 +822,8 @@
       "Overview",
       "Settings",
       "Tags",
-      "Capacity Providers"
+      "Capacity Providers",
+      "Container Instances"
     ],
     "ECS Service": [
       "Overview",
@@ -818,7 +832,8 @@
       "Networking",
       "Events",
       "Tags",
-      "Optimizer"
+      "Optimizer",
+      "Deploy History"
     ],
     "ECS Task": [
       "Overview",
@@ -846,13 +861,41 @@
       "Overview",
       "Nodes",
       "Network",
+      "Updates",
+      "Events",
       "Tags"
+    ],
+    "ElastiCache Global Datastore": [
+      "Overview",
+      "Members"
+    ],
+    "ElastiCache Parameter Group": [
+      "Overview",
+      "Parameters"
     ],
     "ElastiCache Serverless Cache": [
       "Overview",
       "Network",
       "Snapshots",
+      "Events",
       "Tags"
+    ],
+    "ElastiCache Snapshot": [
+      "Overview",
+      "Configuration"
+    ],
+    "ElastiCache Subnet Group": [
+      "Overview",
+      "Subnets"
+    ],
+    "ElastiCache User": [
+      "Overview",
+      "Access"
+    ],
+    "ElastiCache User Group": [
+      "Overview",
+      "Users",
+      "Caches"
     ],
     "Enabled Baseline": [
       "Overview",
@@ -1364,6 +1407,11 @@
       "Overview",
       "Network",
       "Config",
+      "Logging",
+      "Parameters",
+      "Schedules",
+      "Limits",
+      "Endpoints",
       "Tags"
     ],
     "Redshift Workgroup": [

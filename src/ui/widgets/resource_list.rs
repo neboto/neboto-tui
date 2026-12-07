@@ -514,6 +514,39 @@ pub fn render_resource_list(app: &App, area: Rect, frame: &mut Frame) {
                         .to_string(),
                 )
             }
+            // Inspector members: administrator only, and the load stays silent
+            // about the not-an-administrator answer.
+            else if app.current_service == Some(crate::aws::service::ServiceType::Inspector)
+                && app.inspector_view == crate::app::InspectorView::Members
+                && app.list_state_filter.is_none()
+            {
+                (
+                    "No member accounts visible".to_string(),
+                    "only the Inspector administrator can list members · P switch profile"
+                        .to_string(),
+                )
+            }
+            // ElastiCache Global Datastores: the load stays silent when the
+            // call fails (not every region offers the feature).
+            else if app.current_service == Some(crate::aws::service::ServiceType::ElastiCache)
+                && app.elasticache_view == crate::app::ElastiCacheView::GlobalDatastores
+                && app.list_state_filter.is_none()
+            {
+                (
+                    "No Global Datastores".to_string(),
+                    "none here, or the region doesn't offer them, or elasticache:DescribeGlobalReplicationGroups isn't allowed"
+                        .to_string(),
+                )
+            }
+            else if app.current_service == Some(crate::aws::service::ServiceType::Inspector)
+                && app.inspector_view == crate::app::InspectorView::Filters
+                && app.list_state_filter.is_none()
+            {
+                (
+                    "No suppression rules or saved filters".to_string(),
+                    "nothing is hiding findings in this region".to_string(),
+                )
+            }
             // The Controls tab needs `ListSecurityControlDefinitions` +
             // `BatchGetSecurityControls`, which the older Security Hub
             // read policies don't grant — the phase warns and moves on, so
