@@ -204,6 +204,16 @@ pub(super) fn mocks() -> Vec<Mock> {
             )),
         ),
         (
+            ServiceType::VPC,
+            "ClientVpnEndpoint",
+            Box::new(svc::vpc::ClientVpnEndpoint::from_sdk(
+                &aws_sdk_ec2::types::ClientVpnEndpoint::builder()
+                    .client_vpn_endpoint_id("cvpn-endpoint-0123456789abcdef0")
+                    .client_cidr_block("10.100.0.0/22")
+                    .build(),
+            )),
+        ),
+        (
             ServiceType::Asg,
             "AsgGroup",
             Box::new(svc::asg::AsgGroup::from_sdk(

@@ -1769,3 +1769,380 @@ pub fn nat_gateway_section_lines(
         NatGatewayDetailSection::Tags => tag_rows(&nat.tags),
     }
 }
+
+// ── Client VPN endpoint split pane ─────────────────────────────────────────────
+
+pub(super) fn render_client_vpn_endpoint_split(
+    app: &App,
+    ep: &crate::aws::services::vpc::ClientVpnEndpoint,
+    area: Rect,
+    frame: &mut Frame,
+) {
+    let subtitle = format!("{} · {} · {}", ep.state_label(), ep.client_cidr, ep.auth_summary());
+    render_simple_split(
+        app,
+        area,
+        frame,
+        "Client VPN Endpoint",
+        ep.name(),
+        &subtitle,
+        &descriptor_tabs(app, &crate::aws::services::vpc::CLIENT_VPN_ENDPOINT_SECTIONS),
+    );
+}
+
+/// `"1 rule"` / `"3 rules"`, with a `+` when the fetch hit its cap.
+fn cvpn_count(n: usize, truncated: bool, noun: &str) -> String {
+    let plus = if truncated { "+" } else { "" };
+    format!("{n}{plus} {noun}{}", if n == 1 && !truncated { "" } else { "s" })
+}
+
+fn cvpn_rule_who(r: &crate::aws::services::vpc::CvpnRule) -> String {
+    match (&r.group_id, r.access_all) {
+        (_, true) => "All clients".to_string(),
+        (Some(g), false) => format!("Group {g}"),
+        (None, false) => "—".to_string(),
+    }
+}
+
+fn cvpn_status_text(status: &str, message: &Option<String>) -> String {
+    match message {
+        Some(m) => format!("{status} ({m})"),
+        None => status.to_string(),
+    }
+}
+
+type CvpnLazy<'a, T> = Option<&'a crate::lazy::Lazy<crate::aws::services::vpc::CvpnList<T>>>;
+
+pub fn client_vpn_endpoint_section_lines(
+    ep: &crate::aws::services::vpc::ClientVpnEndpoint,
+    section: crate::aws::services::vpc::ClientVpnEndpointDetailSection,
+    rules: CvpnLazy<crate::aws::services::vpc::CvpnRule>,
+    routes: CvpnLazy<crate::aws::services::vpc::CvpnRoute>,
+    networks: CvpnLazy<crate::aws::services::vpc::CvpnTarget>,
+    connections: CvpnLazy<crate::aws::services::vpc::CvpnConnection>,
+) -> Vec<(String, String)> {
+    use crate::aws::services::vpc::ClientVpnEndpointDetailSection as S;
+    use crate::lazy::Lazy;
+    let kv = |k: &str, v: String| (k.to_string(), v);
+    let blank = || (String::new(), String::new());
+    match section {
+        S::Overview => {
+            let mut rows = vec![
+                kv("Endpoint ID", ep.id.clone()),
+                kv("State", cvpn_status_text(&ep.state, &ep.state_message)),
+            ];
+            if ep.state == "pending-associate" {
+                rows.push(kv("", "⚠ No subnet is associated yet, so no client can connect".to_string()));
+            }
+            if let Some(d) = &ep.description {
+                rows.push(kv("Description", d.clone()));
+            }
+            if let Some(c) = &ep.created {
+                rows.push(kv("Created", c.clone()));
+            }
+            if let Some(d) = &ep.dns_name {
+                rows.push(kv("DNS Name", d.clone()));
+            }
+            if let Some(u) = &ep.self_service_portal_url {
+                rows.push(kv("Self-Service Portal", u.clone()));
+            }
+
+            rows.push(blank());
+            rows.push(kv("Access", String::new()));
+            for a in &ep.auth {
+                rows.push(kv("Authentication", a.kind.clone()));
+                for (label, value) in &a.refs {
+                    rows.push(kv(label, value.clone()));
+                }
+            }
+            if ep.auth.is_empty() {
+                rows.push(kv("Authentication", "—".to_string()));
+            }
+            match rules {
+                None | Some(Lazy::Loading) => rows.push(kv("Authorization Rules", "Loading…".to_string())),
+                Some(Lazy::Error(e)) => {
+                    rows.push(kv("Authorization Rules", "unknown — see ⚠ below".to_string()));
+                    rows.extend(error_rows(e));
+                }
+                Some(Lazy::Loaded(l)) => {
+                    let open = l
+                        .items
+                        .iter()
+                        .filter(|r| r.status != "failed" && r.is_open_to_all())
+                        .count();
+                    rows.push(kv("Authorization Rules", cvpn_count(l.items.len(), l.truncated, "rule")));
+                    if l.items.is_empty() {
+                        rows.push(kv("", "⚠ No rules: no client can reach anything".to_string()));
+                    }
+                    if open > 0 {
+                        rows.push(kv(
+                            "Open Access",
+                            format!("⚠ {open} rule(s) let every client reach 0.0.0.0/0"),
+                        ));
+                    }
+                }
+            }
+            rows.push(kv(
+                "Session Timeout",
+                match ep.session_timeout_hours {
+                    Some(h) => format!("{h} h"),
+                    None => "—".to_string(),
+                },
+            ));
+
+            rows.push(blank());
+            rows.push(kv("Network", String::new()));
+            rows.push(kv("Client CIDR", ep.client_cidr.clone()));
+            rows.push(kv(
+                "Split Tunnel",
+                match ep.split_tunnel {
+                    Some(true) => "✓ enabled — only routes in the table go through the VPN".to_string(),
+                    Some(false) => "disabled — all client traffic goes through the VPN".to_string(),
+                    None => "—".to_string(),
+                },
+            ));
+            rows.push(kv(
+                "DNS Servers",
+                if ep.dns_servers.is_empty() {
+                    "— (the VPC resolver)".to_string()
+                } else {
+                    ep.dns_servers.join(", ")
+                },
+            ));
+            let proto = [ep.vpn_protocol.clone(), ep.transport_protocol.clone(), ep.vpn_port.map(|p| p.to_string())]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(" ");
+            if !proto.is_empty() {
+                rows.push(kv("Transport", proto));
+            }
+            if let Some(v) = &ep.vpc_id {
+                rows.push(kv("VPC", v.clone()));
+            }
+            for sg in &ep.security_group_ids {
+                rows.push(kv("Security Group", sg.clone()));
+            }
+
+            rows.push(blank());
+            rows.push(kv("Logging", String::new()));
+            if ep.log_enabled {
+                rows.push(kv("Connection Logging", "✓ enabled".to_string()));
+                if let Some(g) = &ep.log_group {
+                    rows.push(kv("Log Group", g.clone()));
+                }
+                if let Some(s) = &ep.log_stream {
+                    rows.push(kv("Log Stream", s.clone()));
+                }
+            } else {
+                rows.push(kv("Connection Logging", "⚠ disabled — no record of who connected".to_string()));
+            }
+
+            if let Some(c) = &ep.server_certificate_arn {
+                rows.push(blank());
+                rows.push(kv("Server Certificate", c.clone()));
+            }
+            rows
+        }
+        S::Authorization => match rules {
+            None | Some(Lazy::Loading) => vec![kv("", "Loading…".to_string())],
+            Some(Lazy::Error(e)) => error_rows(e),
+            Some(Lazy::Loaded(l)) => {
+                if l.items.is_empty() {
+                    return vec![kv("", "No authorization rules: no client can reach any network".to_string())];
+                }
+                let mut rows = vec![kv("Rules", cvpn_count(l.items.len(), l.truncated, "rule")), blank()];
+                for r in &l.items {
+                    let mut v = format!("→ {}  ·  {}", r.destination, cvpn_status_text(&r.status, &r.status_message));
+                    if let Some(d) = &r.description {
+                        v.push_str(&format!("  ·  {d}"));
+                    }
+                    if r.is_open_to_all() && r.status != "failed" {
+                        v = format!("⚠ {v}");
+                    }
+                    rows.push(kv(&cvpn_rule_who(r), v));
+                }
+                rows
+            }
+        },
+        S::Routes => match routes {
+            None | Some(Lazy::Loading) => vec![kv("", "Loading…".to_string())],
+            Some(Lazy::Error(e)) => error_rows(e),
+            Some(Lazy::Loaded(l)) => {
+                if l.items.is_empty() {
+                    return vec![kv("", "No routes".to_string())];
+                }
+                let mut rows = vec![kv("Routes", cvpn_count(l.items.len(), l.truncated, "route")), blank()];
+                for r in &l.items {
+                    let via = r.target_subnet.clone().unwrap_or_else(|| "—".to_string());
+                    let mut v = format!(
+                        "→ {via}  ·  {}  ·  {}",
+                        r.origin,
+                        cvpn_status_text(&r.status, &r.status_message)
+                    );
+                    if let Some(d) = &r.description {
+                        v.push_str(&format!("  ·  {d}"));
+                    }
+                    rows.push(kv(&r.destination, v));
+                }
+                rows
+            }
+        },
+        S::Networks => match networks {
+            None | Some(Lazy::Loading) => vec![kv("", "Loading…".to_string())],
+            Some(Lazy::Error(e)) => error_rows(e),
+            Some(Lazy::Loaded(l)) => {
+                if l.items.is_empty() {
+                    return vec![kv("", "No subnets associated: no client can connect".to_string())];
+                }
+                let mut rows = Vec::new();
+                for t in &l.items {
+                    rows.push(kv("Subnet", t.subnet_id.clone()));
+                    rows.push(kv("  Status", cvpn_status_text(&t.status, &t.status_message)));
+                    rows.push(kv("  Association", t.association_id.clone()));
+                    if let Some(v) = &t.vpc_id {
+                        rows.push(kv("  VPC", v.clone()));
+                    }
+                    for sg in &t.security_groups {
+                        rows.push(kv("  Security Group", sg.clone()));
+                    }
+                    rows.push(blank());
+                }
+                if l.truncated {
+                    rows.push(kv(
+                        "",
+                        format!("· list capped at {} associations", crate::aws::services::vpc::MAX_CVPN_TARGETS),
+                    ));
+                }
+                rows
+            }
+        },
+        S::Connections => match connections {
+            None | Some(Lazy::Loading) => vec![kv("", "Loading…".to_string())],
+            Some(Lazy::Error(e)) => error_rows(e),
+            Some(Lazy::Loaded(l)) => {
+                if l.items.is_empty() {
+                    return vec![kv("", "No connections".to_string())];
+                }
+                let active = l.items.iter().filter(|c| c.is_active()).count();
+                let plus = if l.truncated { "+" } else { "" };
+                let mut rows = vec![
+                    kv("Connections", format!("{}{plus} ({active} active)", l.items.len())),
+                    blank(),
+                ];
+                for c in &l.items {
+                    let who = c
+                        .username
+                        .clone()
+                        .or_else(|| c.common_name.clone())
+                        .unwrap_or_else(|| c.id.clone());
+                    let mut parts = vec![c.client_ip.clone().unwrap_or_else(|| "—".to_string())];
+                    if let Some(t) = &c.established {
+                        parts.push(format!("since {t}"));
+                    }
+                    if let Some(t) = &c.ended {
+                        parts.push(format!("ended {t}"));
+                    }
+                    parts.push(c.status.clone());
+                    rows.push(kv(&who, parts.join("  ·  ")));
+                }
+                if l.truncated {
+                    rows.push(blank());
+                    rows.push(kv(
+                        "",
+                        format!("· list capped at {} connections", crate::aws::services::vpc::MAX_CVPN_CONNECTIONS),
+                    ));
+                }
+                rows
+            }
+        },
+        S::Tags => tag_rows(&ep.tags),
+    }
+}
+
+#[cfg(test)]
+mod client_vpn_tests {
+    use super::*;
+    use crate::aws::services::vpc::{
+        ClientVpnEndpoint, ClientVpnEndpointDetailSection as S, CvpnConnection, CvpnList, CvpnRule,
+    };
+    use crate::lazy::Lazy;
+
+    fn ep() -> ClientVpnEndpoint {
+        ClientVpnEndpoint::from_sdk(
+            &aws_sdk_ec2::types::ClientVpnEndpoint::builder()
+                .client_vpn_endpoint_id("cvpn-endpoint-0abc")
+                .client_cidr_block("10.100.0.0/22")
+                .build(),
+        )
+    }
+
+    fn open_rule() -> CvpnRule {
+        CvpnRule {
+            group_id: None,
+            access_all: true,
+            destination: "0.0.0.0/0".into(),
+            description: None,
+            status: "active".into(),
+            status_message: None,
+        }
+    }
+
+    fn lines(
+        section: S,
+        rules: Option<&Lazy<CvpnList<CvpnRule>>>,
+        conns: Option<&Lazy<CvpnList<CvpnConnection>>>,
+    ) -> Vec<(String, String)> {
+        client_vpn_endpoint_section_lines(&ep(), section, rules, None, None, conns)
+    }
+
+    fn text(rows: &[(String, String)]) -> String {
+        rows.iter().map(|(k, v)| format!("{k}|{v}")).collect::<Vec<_>>().join("\n")
+    }
+
+    #[test]
+    fn the_authorization_section_covers_loading_error_and_loaded() {
+        assert!(text(&lines(S::Authorization, None, None)).contains("Loading…"));
+        let err = Lazy::Error("Authorization rules unavailable: denied".into());
+        assert!(text(&lines(S::Authorization, Some(&err), None)).contains("⚠ Authorization rules unavailable"));
+        let ok = Lazy::Loaded(CvpnList { items: vec![open_rule()], truncated: false });
+        let t = text(&lines(S::Authorization, Some(&ok), None));
+        assert!(t.contains("All clients|⚠ → 0.0.0.0/0"), "{t}");
+    }
+
+    #[test]
+    fn a_failed_rules_fetch_reads_unknown_in_the_overview_not_none() {
+        let err = Lazy::Error("Authorization rules unavailable: denied".into());
+        let t = text(&lines(S::Overview, Some(&err), None));
+        assert!(t.contains("Authorization Rules|unknown"), "{t}");
+        assert!(!t.contains("No rules"));
+    }
+
+    #[test]
+    fn the_overview_flags_open_access_and_missing_logging() {
+        let ok = Lazy::Loaded(CvpnList { items: vec![open_rule()], truncated: false });
+        let t = text(&lines(S::Overview, Some(&ok), None));
+        assert!(t.contains("Open Access|⚠ 1 rule(s)"), "{t}");
+        assert!(t.contains("Connection Logging|⚠ disabled"), "{t}");
+    }
+
+    #[test]
+    fn the_connections_section_lists_users_and_flags_the_cap() {
+        let c = CvpnConnection {
+            id: "cvpn-connection-1".into(),
+            username: Some("alice".into()),
+            common_name: None,
+            client_ip: Some("10.100.0.5".into()),
+            established: Some("2024-01-02 03:04".into()),
+            ended: None,
+            status: "active".into(),
+            ingress_bytes: None,
+            egress_bytes: None,
+        };
+        let ok = Lazy::Loaded(CvpnList { items: vec![c], truncated: true });
+        let t = text(&lines(S::Connections, None, Some(&ok)));
+        assert!(t.contains("alice|10.100.0.5  ·  since 2024-01-02 03:04  ·  active"), "{t}");
+        assert!(t.contains("1+ (1 active)") && t.contains("list capped"), "{t}");
+        assert!(text(&lines(S::Connections, None, None)).contains("Loading…"));
+    }
+}

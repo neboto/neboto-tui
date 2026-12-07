@@ -578,6 +578,14 @@
     "Catalog Control": [
       "Details"
     ],
+    "Client VPN Endpoint": [
+      "Overview",
+      "Authorization",
+      "Routes",
+      "Networks",
+      "Connections",
+      "Tags"
+    ],
     "CloudFront Distribution": [
       "Overview",
       "Origins",
