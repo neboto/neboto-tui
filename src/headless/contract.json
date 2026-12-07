@@ -452,7 +452,8 @@
       "Activities",
       "Tags",
       "Optimizer",
-      "Lifecycle"
+      "Lifecycle",
+      "Scaling"
     ],
     "Backup Plan": [
       "Rules",

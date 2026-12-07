@@ -2726,6 +2726,14 @@ the service you're touching.
   `WarmPoolConfiguration` — that's `Ok(None)`, "No warm pool", not an error.
   An unset `MaxGroupPreparedCapacity` means "the group's max size", which is
   how it's rendered. Warm instances use the Instances section's table shape.
+- **Auto Scaling Scaling section** (#399) — lazy, keyed by group name: four
+  independent calls (`DescribePolicies`, `DescribeScheduledActions`,
+  `DescribeInstanceRefreshes` capped at the newest 10, and
+  `DescribeNotificationConfigurations`, grouped per topic) kept as separate
+  `Result`s in `AsgScaling`. Policy alarm rows carry the alarm ARN as the
+  value, so the generic ARN classifier jumps to the Alarms tab. A policy
+  with no `Enabled` is on. Rejected: the predictive scaling forecast
+  (`GetPredictiveScalingForecast`), low value for a read-only browser.
 - **EC2 instance Load Balancing section** (key 4,
   `elb::fetch_instance_lb_membership`) — "is this instance behind a load
   balancer?". **There is no reverse API** (nothing answers "which target

@@ -319,6 +319,10 @@ pub static FIXTURES: &[Fixture] = &[
     fx!("codebuild", "ListBuilds", "ListBuilds.json"),
     fx!("codebuild", "BatchGetBuilds", when ["orders-worker-image"], "BatchGetBuilds.json"),
     fx!("autoscaling", "DescribeScalingActivities", "DescribeScalingActivities.xml"),
+    fx!("autoscaling", "DescribePolicies", "DescribePolicies.xml"),
+    fx!("autoscaling", "DescribeScheduledActions", "DescribeScheduledActions.xml"),
+    fx!("autoscaling", "DescribeInstanceRefreshes", "DescribeInstanceRefreshes.xml"),
+    fx!("autoscaling", "DescribeNotificationConfigurations", "DescribeNotificationConfigurations.xml"),
     fx!("rds", "DescribeEvents", "DescribeEvents.xml"),
     // ── Elastic Beanstalk (awsQuery) ─────────────────────────────────────────
     // One app, two environments: `portal-legacy` (Standard, Red — its ALB is

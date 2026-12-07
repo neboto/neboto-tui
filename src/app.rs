@@ -29630,6 +29630,7 @@ impl App {
                     self.selected_optimizer_state(),
                     self.co_enrollment.as_ref(),
                     self.lazy.asg_lifecycle.get(&group.name),
+                    self.lazy.asg_scaling.get(&group.name),
                 );
             }
             if let Some(cluster) = resource
@@ -34383,6 +34384,29 @@ impl App {
                 crate::aws::services::asg::fetch_asg_lifecycle(client, group_name)
                     .await
                     .map_err(|e| format!("Lifecycle unavailable: {}", e))
+            },
+        );
+    }
+
+    /// Lazy policies, scheduled actions, refreshes and notifications for the
+    /// selected group's Scaling section.
+    pub(crate) fn trigger_asg_scaling_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        let Some(group_name) = self.get_selected_resource().and_then(|r| {
+            r.as_any()
+                .downcast_ref::<crate::aws::services::asg::AsgGroup>()
+                .map(|g| g.name.clone())
+        }) else {
+            return;
+        };
+        let client = self.aws_clients.asg_client();
+        self.trigger_lazy(
+            |app| &mut app.lazy.asg_scaling,
+            group_name.clone(),
+            event_tx,
+            async move {
+                crate::aws::services::asg::fetch_asg_scaling(client, group_name)
+                    .await
+                    .map_err(|e| format!("Scaling unavailable: {}", e))
             },
         );
     }
