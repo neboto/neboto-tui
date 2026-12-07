@@ -34406,7 +34406,7 @@ impl App {
             async move {
                 crate::aws::services::asg::fetch_asg_scaling(client, group_name)
                     .await
-                    .map_err(|e| format!("Scaling unavailable: {}", e))
+                    .map_err(|e| format!("Scaling unavailable: {}", e.message()))
             },
         );
     }
