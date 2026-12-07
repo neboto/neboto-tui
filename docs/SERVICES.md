@@ -1808,7 +1808,14 @@ the service you're touching.
   envs, links) / **Health** (lazy `DescribeEnvironmentHealth` with
   `AttributeNames=All`; it **needs enhanced health reporting** and errors
   otherwise — the trigger rewrites that error to say so; Cluster envs report
-  no per-instance health by design) / **Events** (lazy `DescribeEvents`, one
+  no per-instance health by design; the same section also lists
+  `DescribeInstancesHealth` (paged, capped at `MAX_INSTANCES_HEALTH`, worst
+  first, `Instance` rows jump to EC2 via the generic `i-` classifier) and
+  `DescribeEnvironmentManagedActions` (pending platform updates + window) in
+  one lazy `eb_health_detail`. Each half fails on its own into an inline row;
+  basic-health "enhanced" errors and Cluster envs (call skipped) render an
+  explanatory `·` row, not an error. Managed actions are still queried for
+  Cluster envs — unverified against a live Cluster Mode env) / **Events** (lazy `DescribeEvents`, one
   page of `MAX_EVENTS`, newest first as returned) / **Configuration** (lazy
   `DescribeConfigurationSettings`, grouped by namespace (+ resource name);
   Cluster envs show `aws:elasticbeanstalk:eks*` — the **cluster / node /

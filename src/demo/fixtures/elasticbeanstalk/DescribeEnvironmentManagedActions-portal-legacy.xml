@@ -1,0 +1,14 @@
+<DescribeEnvironmentManagedActionsResponse xmlns="http://elasticbeanstalk.amazonaws.com/docs/2010-12-01/">
+  <DescribeEnvironmentManagedActionsResult>
+    <ManagedActions>
+      <member>
+        <ActionId>mact-demo0001</ActionId>
+        <ActionDescription>Platform update to the latest minor version of the Node.js 20 platform</ActionDescription>
+        <ActionType>PlatformUpdate</ActionType>
+        <Status>Scheduled</Status>
+        <WindowStartTime>{{iso:now+5d}}</WindowStartTime>
+      </member>
+    </ManagedActions>
+  </DescribeEnvironmentManagedActionsResult>
+  <ResponseMetadata><RequestId>neboto-demo</RequestId></ResponseMetadata>
+</DescribeEnvironmentManagedActionsResponse>
