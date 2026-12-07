@@ -1,0 +1,8 @@
+<DescribeInstanceRefreshesResponse xmlns="http://autoscaling.amazonaws.com/doc/2011-01-01/">
+  <DescribeInstanceRefreshesResult>
+    <InstanceRefreshes>
+      <member><InstanceRefreshId>demo-refresh-0001</InstanceRefreshId><AutoScalingGroupName>awseb-e-p0rtalstd1-stack-AWSEBAutoScalingGroup-7Q2W3E4R5T6Y</AutoScalingGroupName><Status>Successful</Status><StartTime>{{iso:now-26h}}</StartTime><EndTime>{{iso:now-25h}}</EndTime><PercentageComplete>100</PercentageComplete><InstancesToUpdate>0</InstancesToUpdate></member>
+    </InstanceRefreshes>
+  </DescribeInstanceRefreshesResult>
+  <ResponseMetadata><RequestId>5e6f7a8b-demo-4c9d-0e1f-000000000012</RequestId></ResponseMetadata>
+</DescribeInstanceRefreshesResponse>

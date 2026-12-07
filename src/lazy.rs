@@ -188,6 +188,9 @@ pub struct LazyStore {
     /// Reserved + provisioned concurrency and async-invoke destinations
     /// (Config section), keyed by function ARN.
     pub lambda_concurrency: LazyMap<crate::aws::services::lambda::LambdaConcurrency>,
+    /// Function URLs, resource policy, runtime/recursion/code-signing
+    /// settings (Access section), keyed by function ARN.
+    pub lambda_access: LazyMap<crate::aws::services::lambda::LambdaAccess>,
     /// Every published version of a layer (Versions section), keyed by the
     /// unversioned layer ARN.
     pub lambda_layer_versions: LazyMap<Vec<crate::aws::services::lambda::LambdaLayerVersion>>,
@@ -490,6 +493,8 @@ pub struct LazyStore {
     // ── Elastic Beanstalk (all keyed by environment id) ──────────────────
     /// Environment Health section (`DescribeEnvironmentHealth`).
     pub eb_health: LazyMap<crate::aws::services::beanstalk::EbHealth>,
+    /// Health section's instances and managed actions.
+    pub eb_health_detail: LazyMap<crate::aws::services::beanstalk::EbHealthDetail>,
     /// Environment Events section (`DescribeEvents`, newest page).
     pub eb_events: LazyMap<Vec<crate::aws::services::beanstalk::EbEvent>>,
     /// Environment Configuration section (`DescribeConfigurationSettings`).
@@ -598,6 +603,9 @@ pub struct LazyStore {
     pub ec2_instance_user_data: LazyMap<Option<String>>,
     /// A burstable instance's CPU credit mode (`standard` / `unlimited`), keyed by instance id.
     pub ec2_credit_spec: LazyMap<String>,
+    /// An instance's status checks and scheduled events, keyed by instance id.
+    /// `Loaded(None)` = AWS returned no status row (not running).
+    pub ec2_instance_status: LazyMap<Option<crate::aws::services::ec2::InstanceStatusInfo>>,
     /// An instance's system console output (`GetConsoleOutput`), keyed by
     /// instance id. `Loaded(None)` = AWS has posted nothing for it yet.
     pub ec2_instance_console: LazyMap<Option<crate::aws::services::ec2::ConsoleOutput>>,
@@ -609,6 +617,9 @@ pub struct LazyStore {
     pub sg_network_interfaces: LazyMap<Vec<crate::aws::services::ec2::SgEni>>,
     /// An EBS volume's snapshots, keyed by volume id.
     pub ebs_snapshots: LazyMap<Vec<crate::aws::services::ec2::EbsSnapshot>>,
+    /// A volume's latest resize / type change, keyed by volume id.
+    /// `Loaded(None)` = no modification on record.
+    pub ebs_modification: LazyMap<Option<crate::aws::services::ec2::VolumeModification>>,
     /// An AMI's launch permissions (sharing), keyed by image id.
     pub ami_permissions: LazyMap<Vec<String>>,
     /// A launch template's versions (Versions + Data sections), keyed by
@@ -697,6 +708,10 @@ pub struct LazyStore {
     // ── DynamoDB ─────────────────────────────────────────────────────────
     /// A table's TTL status `(enabled, attribute)`, keyed by table name.
     pub ddb_ttl: LazyMap<(bool, Option<String>)>,
+    /// A table's point-in-time-recovery state, keyed by table name.
+    pub ddb_pitr: LazyMap<crate::aws::services::dynamodb::DdbPitr>,
+    /// A table's backups, newest first, keyed by table name.
+    pub ddb_backups: LazyMap<Vec<crate::aws::services::dynamodb::DdbBackup>>,
     /// A table's tags, keyed by table name.
     pub ddb_tags: LazyMap<HashMap<String, String>>,
 
@@ -809,6 +824,12 @@ pub struct LazyStore {
     pub cognito_clients: LazyMap<Vec<crate::aws::services::cognito::CognitoAppClient>>,
     /// A user pool's groups and their members, keyed by pool id.
     pub cognito_groups: LazyMap<crate::aws::services::cognito::CognitoGroups>,
+    /// A user pool's MFA configuration + threat protection, keyed by pool id.
+    pub cognito_security: LazyMap<crate::aws::services::cognito::CognitoSecurity>,
+    /// A user pool's identity providers + resource servers, keyed by pool id.
+    pub cognito_federation: LazyMap<crate::aws::services::cognito::CognitoFederation>,
+    /// An identity pool's IAM roles + role mappings, keyed by identity pool id.
+    pub cognito_identity_roles: LazyMap<crate::aws::services::cognito::CognitoIdentityRoles>,
     /// A backup plan's rules + selections, keyed by plan id.
     pub backup_plan_details: LazyMap<crate::aws::services::backup::BackupPlanDetails>,
     /// A vault's recovery points, keyed by vault name.
@@ -890,6 +911,8 @@ pub struct LazyStore {
     pub asg_activities: LazyMap<Vec<crate::aws::services::asg::ScalingActivity>>,
     /// An Auto Scaling group's lifecycle hooks + warm pool, keyed by group name.
     pub asg_lifecycle: LazyMap<crate::aws::services::asg::AsgLifecycle>,
+    /// An Auto Scaling group's policies, scheduled actions, instance refreshes and notifications, keyed by group name.
+    pub asg_scaling: LazyMap<crate::aws::services::asg::AsgScaling>,
 }
 
 impl LazyStore {

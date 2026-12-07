@@ -220,7 +220,7 @@ fn events_rows_align_across_severities() {
     let rows = eb_environment_section_lines(
         &env(false),
         EbEnvironmentDetailSection::Events,
-        EbEnvLazy { health: None, events: Some(&evs), config: None, resources: None },
+        EbEnvLazy { health: None, health_detail: None, events: Some(&evs), config: None, resources: None },
     );
     let offsets: Vec<usize> = rows
         .iter()
@@ -228,4 +228,106 @@ fn events_rows_align_across_severities() {
         .collect();
     assert_eq!(offsets.len(), 3, "rows: {rows:?}");
     assert!(offsets.iter().all(|&o| o == offsets[0]), "offsets {offsets:?} in {rows:?}");
+}
+
+fn health_lazy_rows(
+    e: &EbEnvironment,
+    detail: Option<&Lazy<crate::aws::services::beanstalk::EbHealthDetail>>,
+) -> Vec<(String, String)> {
+    use crate::ui::widgets::details_pane::{eb_environment_section_lines, EbEnvLazy};
+    let health = Lazy::Loaded(crate::aws::services::beanstalk::EbHealth::default());
+    eb_environment_section_lines(
+        e,
+        EbEnvironmentDetailSection::Health,
+        EbEnvLazy { health: Some(&health), health_detail: detail, events: None, config: None, resources: None },
+    )
+}
+
+fn instance(id: &str, color: &str) -> crate::aws::services::beanstalk::EbInstanceHealth {
+    crate::aws::services::beanstalk::EbInstanceHealth {
+        id: id.to_string(),
+        color: Some(color.to_string()),
+        health_status: Some("Warning".to_string()),
+        causes: vec!["Instance CPU utilization above 85%".to_string()],
+        cpu_busy: Some(91.0),
+        load: vec![2.5, 1.1],
+        ..Default::default()
+    }
+}
+
+/// An instance's id is a plain `Instance` row, which the generic value
+/// classifier already routes to the EC2 Instances tab.
+#[test]
+fn health_section_lists_instances_that_jump_to_ec2() {
+    use crate::aws::services::beanstalk::EbHealthDetail;
+    let d = Lazy::Loaded(EbHealthDetail {
+        instances: Ok(vec![instance("i-0abc123def4567890", "Yellow")]),
+        instances_truncated: false,
+        actions: Ok(vec![]),
+    });
+    let rows = health_lazy_rows(&env(false), Some(&d));
+    let (k, v) = rows.iter().find(|(k, _)| k.trim() == "Instance").expect("instance row");
+    assert_eq!(v, "i-0abc123def4567890");
+    assert!(rows.iter().any(|(k, v)| k.trim() == "Cause" && v.contains("CPU")), "rows: {rows:?}");
+    assert!(rows.iter().any(|(k, v)| k.trim() == "Load" && v.contains("CPU 91%")), "rows: {rows:?}");
+    let t = crate::ui::widgets::details_pane::resource_jump_target(k, v, ServiceType::Beanstalk).expect("jumps");
+    assert_eq!(t.service, ServiceType::EC2);
+}
+
+/// Basic health reporting (and Cluster Mode) has no per-instance health;
+/// that is explained in a row, never rendered as an error.
+#[test]
+fn health_section_explains_missing_instance_health_instead_of_erroring() {
+    use crate::aws::services::beanstalk::{EbHealthDetail, EbInstancesNote};
+    let d = Lazy::Loaded(EbHealthDetail {
+        instances: Err(EbInstancesNote::NotReported),
+        instances_truncated: false,
+        actions: Ok(vec![]),
+    });
+    for cluster in [false, true] {
+        let rows = health_lazy_rows(&env(cluster), Some(&d));
+        assert!(rows.iter().any(|(_, v)| v.contains("enhanced health reporting")), "rows: {rows:?}");
+        assert!(rows.iter().all(|(k, _)| !k.contains('⚠')), "no error row: {rows:?}");
+    }
+}
+
+#[test]
+fn health_section_shows_managed_actions_with_their_window() {
+    use crate::aws::services::beanstalk::{EbHealthDetail, EbManagedAction};
+    let d = Lazy::Loaded(EbHealthDetail {
+        instances: Ok(vec![]),
+        instances_truncated: false,
+        actions: Ok(vec![EbManagedAction {
+            kind: "PlatformUpdate".into(),
+            status: "Scheduled".into(),
+            description: Some("Update to 4.1.2".into()),
+            window_start: Some("2026-12-14 03:00:00".into()),
+        }]),
+    });
+    let rows = health_lazy_rows(&env(false), Some(&d));
+    assert!(rows.iter().any(|(k, v)| k.trim() == "Platform Update" && v == "Scheduled"), "rows: {rows:?}");
+    assert!(rows.iter().any(|(k, v)| k.trim() == "Window Start" && v == "2026-12-14 03:00:00"), "rows: {rows:?}");
+
+    let none = Lazy::Loaded(EbHealthDetail { instances: Ok(vec![]), instances_truncated: false, actions: Ok(vec![]) });
+    let rows = health_lazy_rows(&env(false), Some(&none));
+    assert!(rows.iter().any(|(_, v)| v.contains("no pending managed actions")), "rows: {rows:?}");
+}
+
+#[test]
+fn health_detail_covers_loading_error_and_a_failed_half() {
+    use crate::aws::services::beanstalk::{EbHealthDetail, EbInstancesNote};
+    let rows = health_lazy_rows(&env(false), Some(&Lazy::Loading));
+    assert!(rows.iter().any(|(_, v)| v == "Loading…"));
+    let rows = health_lazy_rows(&env(false), None);
+    assert!(rows.iter().any(|(_, v)| v == "Loading…"));
+    let rows = health_lazy_rows(&env(false), Some(&Lazy::Error("boom".into())));
+    assert!(rows.iter().any(|(k, _)| k.contains("boom")));
+    let half = Lazy::Loaded(EbHealthDetail {
+        instances: Err(EbInstancesNote::Failed("AccessDenied".into())),
+        instances_truncated: false,
+        actions: Err("AccessDenied".into()),
+    });
+    let rows = health_lazy_rows(&env(false), Some(&half));
+    assert!(rows.iter().any(|(k, _)| k.contains("Instance health unavailable")));
+    assert!(rows.iter().any(|(k, _)| k.contains("Managed actions unavailable")));
 }

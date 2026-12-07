@@ -12,9 +12,10 @@ Auto Scaling keeps a group of EC2 instances at the size you ask for. It replaces
 
 ## In neboto
 
-- One list of groups. The pane has Overview, Capacity, Instances, Activities, Tags, Optimizer and Lifecycle.
+- One list of groups. The pane has Capacity, Instances, Activities, Tags, Optimizer, Lifecycle and Scaling.
 - **Activities**: the recent scaling history, fetched when you open it. The place to look when a group will not grow or keeps replacing instances.
 - **Lifecycle**: hooks and the warm pool. A group with no warm pool reads as "No warm pool", not as an error.
+- **Scaling**: why capacity changes. Scaling policies (target value and metric, or steps) with the CloudWatch alarms that fire them, scheduled actions, the latest instance refreshes with percent complete, and SNS notifications. Alarm rows can be followed with Enter.
 - Instance ids in the Instances table can be followed with Enter.
 
 ## Learn more

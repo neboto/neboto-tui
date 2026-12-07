@@ -86,6 +86,7 @@ pub fn asg_group_section_lines(
     optimizer: Option<&Lazy<Option<crate::aws::services::computeoptimizer::OptimizerRec>>>,
     enrollment: Option<&crate::aws::services::computeoptimizer::CoEnrollment>,
     lifecycle: Option<&Lazy<crate::aws::services::asg::AsgLifecycle>>,
+    scaling: Option<&Lazy<crate::aws::services::asg::AsgScaling>>,
 ) -> Vec<(String, String)> {
     match section {
         AsgGroupDetailSection::Capacity => asg_capacity_lines(group),
@@ -94,7 +95,136 @@ pub fn asg_group_section_lines(
         AsgGroupDetailSection::Tags => asg_tags_lines(group),
         AsgGroupDetailSection::Optimizer => optimizer_lines(optimizer, enrollment),
         AsgGroupDetailSection::Lifecycle => asg_lifecycle_lines(lifecycle),
+        AsgGroupDetailSection::Scaling => asg_scaling_lines(scaling),
     }
+}
+
+/// A half of the Scaling section: a counted group header, then the rows, or
+/// the half's own error / a "none" note.
+fn scaling_half<T>(
+    rows: &mut Vec<(String, String)>,
+    title: &str,
+    none: &str,
+    res: &std::result::Result<Vec<T>, String>,
+    each: impl Fn(&T, &mut Vec<(String, String)>),
+) {
+    match res {
+        Err(e) => {
+            rows.push((title.to_string(), String::new()));
+            rows.extend(error_rows(e));
+        }
+        Ok(items) if items.is_empty() => {
+            rows.push((title.to_string(), String::new()));
+            rows.push((String::new(), String::new()));
+            rows.push((String::new(), none.to_string()));
+        }
+        Ok(items) => {
+            rows.push((format!("{title} ({})", items.len()), String::new()));
+            rows.push((String::new(), String::new()));
+            for i in items {
+                each(i, rows);
+                rows.push((String::new(), String::new()));
+            }
+        }
+    }
+    rows.push((String::new(), String::new()));
+}
+
+/// Why capacity changes: scaling policies with their alarms, scheduled
+/// actions, recent instance refreshes and SNS notifications. Four calls,
+/// each half keeps its own error.
+pub(super) fn asg_scaling_lines(
+    state: Option<&Lazy<crate::aws::services::asg::AsgScaling>>,
+) -> Vec<(String, String)> {
+    let mut rows = vec![(String::new(), String::new())];
+    let sc = match state {
+        None | Some(Lazy::Loading) => {
+            rows.push((String::new(), "Loading…".to_string()));
+            return rows;
+        }
+        Some(Lazy::Error(e)) => {
+            rows.extend(error_rows(e));
+            return rows;
+        }
+        Some(Lazy::Loaded(sc)) => sc,
+    };
+
+    scaling_half(&mut rows, "Scaling Policies", "No scaling policies", &sc.policies, |p, rows| {
+        let off = if p.enabled { "" } else { " · disabled" };
+        rows.push((p.name.clone(), String::new()));
+        rows.push(("  Type".to_string(), format!("{}{off}", p.policy_type)));
+        rows.extend(p.facts.iter().cloned());
+        for (name, arn) in &p.alarms {
+            // The ARN jumps to the alarm; fall back to the name without one.
+            let v = if arn.is_empty() { name } else { arn };
+            rows.push((format!("  Alarm {name}"), v.clone()));
+        }
+    });
+
+    scaling_half(
+        &mut rows,
+        "Scheduled Actions",
+        "No scheduled actions",
+        &sc.scheduled,
+        |a, rows| {
+            rows.push((a.name.clone(), String::new()));
+            let tz = a.time_zone.as_deref().map(|z| format!(" ({z})")).unwrap_or_default();
+            rows.push(("  Schedule".to_string(), format!("{}{tz}", a.schedule)));
+            if let Some(s) = &a.start {
+                rows.push(("  Starts".to_string(), s.clone()));
+            }
+            if let Some(e) = &a.end {
+                rows.push(("  Ends".to_string(), e.clone()));
+            }
+            let n = |v: Option<i32>| v.map(|v| v.to_string()).unwrap_or_else(|| "—".to_string());
+            rows.push((
+                "  Sets".to_string(),
+                format!("min {} · max {} · desired {}", n(a.min_size), n(a.max_size), n(a.desired)),
+            ));
+        },
+    );
+
+    scaling_half(
+        &mut rows,
+        "Instance Refreshes",
+        "No instance refreshes",
+        &sc.refreshes,
+        |r, rows| {
+            rows.push((r.id.clone(), String::new()));
+            let pct = r.percent.map(|p| format!(" · {p}%")).unwrap_or_default();
+            rows.push(("  Status".to_string(), format!("{}{pct}", r.status)));
+            if let Some(n) = r.instances_to_update {
+                rows.push(("  Instances to update".to_string(), n.to_string()));
+            }
+            if let Some(s) = &r.start {
+                rows.push(("  Started".to_string(), s.clone()));
+            }
+            if let Some(e) = &r.end {
+                rows.push(("  Ended".to_string(), e.clone()));
+            }
+            if let Some(why) = &r.reason {
+                rows.push(("  Reason".to_string(), why.clone()));
+            }
+        },
+    );
+
+    scaling_half(
+        &mut rows,
+        "Notifications",
+        "No SNS notifications",
+        &sc.notifications,
+        |n, rows| {
+            rows.push(("  Topic".to_string(), n.topic_arn.clone()));
+            for t in &n.types {
+                // "autoscaling:EC2_INSTANCE_LAUNCH" → "EC2_INSTANCE_LAUNCH".
+                rows.push((
+                    "  On".to_string(),
+                    t.strip_prefix("autoscaling:").unwrap_or(t).to_string(),
+                ));
+            }
+        },
+    );
+    rows
 }
 
 pub(super) fn asg_capacity_lines(group: &AsgGroup) -> Vec<(String, String)> {
@@ -526,5 +656,137 @@ mod asg_lifecycle_tests {
             .collect();
         assert_eq!(cols.len(), 3, "{rows:?}");
         assert!(cols.iter().all(|c| *c == cols[0]), "{rows:?}");
+    }
+}
+
+#[cfg(test)]
+mod asg_scaling_tests {
+    use super::*;
+    use crate::aws::services::asg::{
+        AsgInstanceRefresh, AsgNotification, AsgPolicy, AsgScaling, AsgScheduledAction,
+    };
+    use aws_sdk_autoscaling::types as t;
+
+    fn text(rows: &[(String, String)]) -> String {
+        rows.iter().map(|(k, v)| format!("{k}={v}\n")).collect()
+    }
+
+    fn empty() -> AsgScaling {
+        AsgScaling {
+            policies: Ok(vec![]),
+            scheduled: Ok(vec![]),
+            refreshes: Ok(vec![]),
+            notifications: Ok(vec![]),
+        }
+    }
+
+    #[test]
+    fn a_target_tracking_policy_reads_its_target_and_metric() {
+        let p = AsgPolicy::from_sdk(
+            &t::ScalingPolicy::builder()
+                .policy_name("cpu50")
+                .policy_type("TargetTrackingScaling")
+                .target_tracking_configuration(
+                    t::TargetTrackingConfiguration::builder()
+                        .target_value(50.0)
+                        .predefined_metric_specification(
+                            t::PredefinedMetricSpecification::builder()
+                                .predefined_metric_type(t::MetricType::AsgAverageCpuUtilization)
+                                .build(),
+                        )
+                        .build(),
+                )
+                .alarms(
+                    t::Alarm::builder()
+                        .alarm_name("TargetTracking-x-AlarmHigh")
+                        .alarm_arn("arn:aws:cloudwatch:us-east-1:1:alarm:TargetTracking-x-AlarmHigh")
+                        .build(),
+                )
+                .build(),
+        );
+        let mut sc = empty();
+        sc.policies = Ok(vec![p]);
+        let t = text(&asg_scaling_lines(Some(&Lazy::Loaded(sc))));
+        assert!(t.contains("  Target value=50"), "{t}");
+        assert!(t.contains("ASGAverageCPUUtilization"), "{t}");
+        assert!(t.contains("  Alarm TargetTracking-x-AlarmHigh=arn:aws:cloudwatch"), "{t}");
+    }
+
+    #[test]
+    fn a_step_policy_lists_each_step_with_its_adjustment() {
+        let p = AsgPolicy::from_sdk(
+            &t::ScalingPolicy::builder()
+                .policy_name("up")
+                .policy_type("StepScaling")
+                .adjustment_type("ChangeInCapacity")
+                .step_adjustments(
+                    t::StepAdjustment::builder()
+                        .metric_interval_lower_bound(0.0)
+                        .metric_interval_upper_bound(10.0)
+                        .scaling_adjustment(1)
+                        .build(),
+                )
+                .step_adjustments(
+                    t::StepAdjustment::builder()
+                        .metric_interval_lower_bound(10.0)
+                        .scaling_adjustment(3)
+                        .build(),
+                )
+                .enabled(false)
+                .build(),
+        );
+        assert_eq!(p.facts[0], ("  Step 0 to 10".to_string(), "+1 instance".to_string()));
+        assert_eq!(p.facts[1], ("  Step 10 and above".to_string(), "+3 instances".to_string()));
+        assert!(!p.enabled);
+    }
+
+    #[test]
+    fn scheduled_actions_and_refreshes_render_their_facts() {
+        let mut sc = empty();
+        sc.scheduled = Ok(vec![AsgScheduledAction {
+            name: "morning".into(),
+            schedule: "cron 0 8 * * MON-FRI".into(),
+            start: None,
+            end: None,
+            time_zone: Some("Australia/Sydney".into()),
+            min_size: Some(2),
+            max_size: None,
+            desired: Some(4),
+        }]);
+        sc.refreshes = Ok(vec![AsgInstanceRefresh {
+            id: "abc".into(),
+            status: "InProgress".into(),
+            reason: None,
+            start: Some("2026-01-01 00:00:00".into()),
+            end: None,
+            percent: Some(40),
+            instances_to_update: Some(5),
+        }]);
+        sc.notifications = Ok(vec![AsgNotification {
+            topic_arn: "arn:aws:sns:us-east-1:1:t".into(),
+            types: vec!["autoscaling:EC2_INSTANCE_LAUNCH".into()],
+        }]);
+        let t = text(&asg_scaling_lines(Some(&Lazy::Loaded(sc))));
+        assert!(t.contains("cron 0 8 * * MON-FRI (Australia/Sydney)"), "{t}");
+        assert!(t.contains("min 2 · max — · desired 4"), "{t}");
+        assert!(t.contains("  Status=InProgress · 40%"), "{t}");
+        assert!(t.contains("  On=EC2_INSTANCE_LAUNCH"), "{t}");
+        assert!(t.contains("No scaling policies"), "{t}");
+    }
+
+    #[test]
+    fn one_denied_half_does_not_hide_the_others() {
+        let mut sc = empty();
+        sc.refreshes = Err("AccessDenied: no".into());
+        let t = text(&asg_scaling_lines(Some(&Lazy::Loaded(sc))));
+        assert!(t.contains("AccessDenied"), "{t}");
+        assert!(t.contains("No scheduled actions"), "{t}");
+    }
+
+    #[test]
+    fn the_scaling_section_covers_loading_and_error() {
+        assert!(text(&asg_scaling_lines(None)).contains("Loading…"));
+        assert!(text(&asg_scaling_lines(Some(&Lazy::Loading))).contains("Loading…"));
+        assert!(text(&asg_scaling_lines(Some(&Lazy::Error("boom".into())))).contains("boom"));
     }
 }

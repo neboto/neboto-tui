@@ -1,0 +1,8 @@
+<DescribeScheduledActionsResponse xmlns="http://autoscaling.amazonaws.com/doc/2011-01-01/">
+  <DescribeScheduledActionsResult>
+    <ScheduledUpdateGroupActions>
+      <member><AutoScalingGroupName>awseb-e-p0rtalstd1-stack-AWSEBAutoScalingGroup-7Q2W3E4R5T6Y</AutoScalingGroupName><ScheduledActionName>weekday-morning</ScheduledActionName><Recurrence>0 8 * * MON-FRI</Recurrence><TimeZone>Australia/Sydney</TimeZone><MinSize>2</MinSize><MaxSize>6</MaxSize><DesiredCapacity>3</DesiredCapacity></member>
+    </ScheduledUpdateGroupActions>
+  </DescribeScheduledActionsResult>
+  <ResponseMetadata><RequestId>5e6f7a8b-demo-4c9d-0e1f-000000000011</RequestId></ResponseMetadata>
+</DescribeScheduledActionsResponse>

@@ -13704,7 +13704,7 @@ impl App {
             async move {
                 crate::aws::services::elasticache::fetch_serverless_snapshots(client, name)
                     .await
-                    .map_err(|e| format!("Snapshots unavailable: {}", e))
+                    .map_err(|e| format!("Snapshots unavailable: {}", e.message()))
             },
         );
     }
@@ -15709,6 +15709,72 @@ impl App {
         );
     }
 
+    /// Lazy Security section on a user pool: MFA config + threat protection.
+    pub(crate) fn trigger_cognito_security_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        let Some(pool_id) = self.get_selected_resource().and_then(|r| {
+            r.as_any()
+                .downcast_ref::<crate::aws::services::cognito::CognitoUserPool>()
+                .map(|p| p.id.clone())
+        }) else {
+            return;
+        };
+        let client = self.aws_clients.cognito_idp_client();
+        self.trigger_lazy(
+            |app| &mut app.lazy.cognito_security,
+            pool_id.clone(),
+            event_tx,
+            async move {
+                crate::aws::services::cognito::fetch_cognito_security(client, pool_id)
+                    .await
+                    .map_err(|e| format!("Security settings unavailable: {}", e.message()))
+            },
+        );
+    }
+
+    /// Lazy Federation section on a user pool: identity providers + resource servers.
+    pub(crate) fn trigger_cognito_federation_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        let Some(pool_id) = self.get_selected_resource().and_then(|r| {
+            r.as_any()
+                .downcast_ref::<crate::aws::services::cognito::CognitoUserPool>()
+                .map(|p| p.id.clone())
+        }) else {
+            return;
+        };
+        let client = self.aws_clients.cognito_idp_client();
+        self.trigger_lazy(
+            |app| &mut app.lazy.cognito_federation,
+            pool_id.clone(),
+            event_tx,
+            async move {
+                crate::aws::services::cognito::fetch_cognito_federation(client, pool_id)
+                    .await
+                    .map_err(|e| format!("Federation settings unavailable: {}", e.message()))
+            },
+        );
+    }
+
+    /// Lazy Roles section on an identity pool: `GetIdentityPoolRoles`.
+    pub(crate) fn trigger_cognito_identity_roles_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        let Some(pool_id) = self.get_selected_resource().and_then(|r| {
+            r.as_any()
+                .downcast_ref::<crate::aws::services::cognito::CognitoIdentityPool>()
+                .map(|p| p.id.clone())
+        }) else {
+            return;
+        };
+        let client = self.aws_clients.cognito_identity_client();
+        self.trigger_lazy(
+            |app| &mut app.lazy.cognito_identity_roles,
+            pool_id.clone(),
+            event_tx,
+            async move {
+                crate::aws::services::cognito::fetch_cognito_identity_roles(client, pool_id)
+                    .await
+                    .map_err(|e| format!("Roles unavailable: {}", e.message()))
+            },
+        );
+    }
+
     fn is_selected_ecr_repo(&self) -> bool {
         self.get_selected_resource()
             .map(|r| r.as_any().downcast_ref::<crate::aws::services::ecr::EcrRepository>().is_some())
@@ -16279,6 +16345,29 @@ impl App {
                 },
             );
         }
+    }
+
+    /// Lazy `DescribeVolumesModifications` for the volume Overview's
+    /// Modification rows.
+    pub(crate) fn trigger_ebs_modification_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        let Some(id) = self.get_selected_resource().and_then(|r| {
+            r.as_any()
+                .downcast_ref::<crate::aws::services::ec2::EbsVolume>()
+                .map(|v| v.volume_id.clone())
+        }) else {
+            return;
+        };
+        let client = self.aws_clients.ec2_client();
+        self.trigger_lazy(
+            |app| &mut app.lazy.ebs_modification,
+            id.clone(),
+            event_tx,
+            async move {
+                crate::aws::services::ec2::fetch_volume_modification(client, id)
+                    .await
+                    .map_err(|e| format!("Modification status unavailable: {}", e.message()))
+            },
+        );
     }
 
     pub(crate) fn trigger_ami_permissions_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
@@ -16973,6 +17062,44 @@ impl App {
                     crate::aws::services::dynamodb::fetch_ddb_ttl(client, table)
                         .await
                         .map_err(|e| format!("TTL status unavailable: {}", e))
+                },
+            );
+        }
+    }
+
+    /// The Overview's on-enter hook: TTL and PITR, one cheap call each.
+    pub(crate) fn trigger_ddb_overview_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        self.trigger_ddb_ttl_load(event_tx);
+        if let Some(t) = self.selected_ddb_table() {
+            let table = t.name.clone();
+            let client = self.aws_clients.dynamodb_client();
+            self.trigger_lazy(
+                |app| &mut app.lazy.ddb_pitr,
+                table.clone(),
+                event_tx,
+                async move {
+                    crate::aws::services::dynamodb::fetch_ddb_pitr(client, table)
+                        .await
+                        .map_err(|e| format!("Point-in-time recovery status unavailable: {}", e.message()))
+                },
+            );
+        }
+    }
+
+    pub(crate) fn trigger_ddb_backups_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        // The section shows the PITR window too.
+        self.trigger_ddb_overview_load(event_tx);
+        if let Some(t) = self.selected_ddb_table() {
+            let table = t.name.clone();
+            let client = self.aws_clients.dynamodb_client();
+            self.trigger_lazy(
+                |app| &mut app.lazy.ddb_backups,
+                table.clone(),
+                event_tx,
+                async move {
+                    crate::aws::services::dynamodb::fetch_ddb_backups(client, table)
+                        .await
+                        .map_err(|e| format!("Backups unavailable: {}", e.message()))
                 },
             );
         }
@@ -24060,6 +24187,37 @@ impl App {
         );
     }
 
+    /// The instance Overview's on-enter hook: CPU credits (T-family only) and
+    /// status checks / scheduled events, each its own idempotent lazy fetch.
+    pub(crate) fn trigger_ec2_overview_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        self.trigger_ec2_credit_spec_load(event_tx);
+        self.trigger_ec2_instance_status_load(event_tx);
+    }
+
+    /// Lazy `DescribeInstanceStatus` for the Overview's Health rows. Only
+    /// running instances have a status row, so others make no call.
+    pub(crate) fn trigger_ec2_instance_status_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        let Some(instance_id) = self.get_selected_resource().and_then(|r| {
+            r.as_any()
+                .downcast_ref::<crate::aws::services::ec2::Ec2Instance>()
+                .filter(|i| i.state == "running")
+                .map(|i| i.instance_id.clone())
+        }) else {
+            return;
+        };
+        let client = self.aws_clients.ec2_client();
+        self.trigger_lazy(
+            |app| &mut app.lazy.ec2_instance_status,
+            instance_id.clone(),
+            event_tx,
+            async move {
+                crate::aws::services::ec2::fetch_instance_status(client, instance_id)
+                    .await
+                    .map_err(crate::error::Error::message)
+            },
+        );
+    }
+
     /// Lazy `DescribeInstanceCreditSpecifications` for the Details section's
     /// CPU Credits row — burstable (T-family) instances only; a no-op otherwise.
     pub(crate) fn trigger_ec2_credit_spec_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
@@ -27137,6 +27295,7 @@ impl App {
                     profile_roles,
                     ssm_status,
                     self.lazy.ec2_credit_spec.get(&instance.instance_id),
+                    self.lazy.ec2_instance_status.get(&instance.instance_id),
                     user_data,
                     console,
                     lb,
@@ -27261,6 +27420,7 @@ impl App {
                     self.lazy.lambda_esms.get(&func.function_arn),
                     self.lazy.lambda_eb_rules.get(&func.function_arn),
                     self.lazy.lambda_concurrency.get(&func.function_arn),
+                    self.lazy.lambda_access.get(&func.function_arn),
                     self.lambda_code_downloading.as_deref() == Some(func.function_name.as_str()),
                     self.selected_optimizer_state(),
                     self.co_enrollment.as_ref(),
@@ -27868,6 +28028,8 @@ impl App {
                     table,
                     crate::aws::services::dynamodb::DdbTableDetailSection::from_index(self.detail_section_idx),
                     self.lazy.ddb_ttl.get(&table.name),
+                    self.lazy.ddb_pitr.get(&table.name),
+                    self.lazy.ddb_backups.get(&table.name),
                     self.lazy.ddb_tags.get(&table.name),
                 );
             }
@@ -28210,6 +28372,7 @@ impl App {
                         EbEnvironmentDetailSection::from_index(self.detail_section_idx),
                         dp::EbEnvLazy {
                             health: self.lazy.eb_health.get(&e.id),
+                            health_detail: self.lazy.eb_health_detail.get(&e.id),
                             events: self.lazy.eb_events.get(&e.id),
                             config: self.lazy.eb_config.get(&e.id),
                             resources: self.lazy.eb_resources.get(&e.id),
@@ -28728,6 +28891,7 @@ impl App {
                     vol,
                     crate::aws::services::ec2::EbsVolumeDetailSection::from_index(self.detail_section_idx),
                     self.lazy.ebs_snapshots.get(&vol.volume_id),
+                    self.lazy.ebs_modification.get(&vol.volume_id),
                     self.selected_optimizer_state(),
                     self.co_enrollment.as_ref(),
                 );
@@ -28865,6 +29029,18 @@ impl App {
                     crate::aws::services::cognito::CognitoUserPoolDetailSection::from_index(self.detail_section_idx),
                     self.lazy.cognito_clients.get(&pool.id),
                     self.lazy.cognito_groups.get(&pool.id),
+                    self.lazy.cognito_security.get(&pool.id),
+                    self.lazy.cognito_federation.get(&pool.id),
+                );
+            }
+            if let Some(pool) = resource
+                .as_any()
+                .downcast_ref::<crate::aws::services::cognito::CognitoIdentityPool>()
+            {
+                return crate::ui::widgets::details_pane::cognito_identity_pool_section_lines(
+                    pool,
+                    crate::aws::services::cognito::CognitoIdentityPoolDetailSection::from_index(self.detail_section_idx),
+                    self.lazy.cognito_identity_roles.get(&pool.id),
                 );
             }
             if let Some(img) = resource
@@ -29680,6 +29856,7 @@ impl App {
                     self.selected_optimizer_state(),
                     self.co_enrollment.as_ref(),
                     self.lazy.asg_lifecycle.get(&group.name),
+                    self.lazy.asg_scaling.get(&group.name),
                 );
             }
             if let Some(cluster) = resource
@@ -31104,6 +31281,31 @@ impl App {
     pub(crate) fn trigger_lambda_overview_enter(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
         self.trigger_lambda_concurrency_load(event_tx);
         self.trigger_lambda_code_load(event_tx);
+        // The Overview flags a public function URL, so it needs the access fetch.
+        self.trigger_lambda_access_load(event_tx);
+    }
+
+    /// Access section: function URLs, resource policy, runtime / recursion /
+    /// code-signing settings, keyed by function ARN.
+    pub(crate) fn trigger_lambda_access_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        use crate::aws::services::lambda::LambdaFunction;
+        let (arn, name) = match self
+            .get_selected_resource()
+            .and_then(|r| r.as_any().downcast_ref::<LambdaFunction>())
+        {
+            Some(f) => (f.function_arn.clone(), f.function_name.clone()),
+            None => return};
+        let client = self.aws_clients.lambda_client();
+        self.trigger_lazy(
+            |app| &mut app.lazy.lambda_access,
+            arn,
+            event_tx,
+            async move {
+                crate::aws::services::lambda::fetch_lambda_access(client, name)
+                    .await
+                    .map_err(crate::error::Error::message)
+            },
+        );
     }
 
     pub(crate) fn trigger_lambda_concurrency_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
@@ -34437,6 +34639,29 @@ impl App {
         );
     }
 
+    /// Lazy policies, scheduled actions, refreshes and notifications for the
+    /// selected group's Scaling section.
+    pub(crate) fn trigger_asg_scaling_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        let Some(group_name) = self.get_selected_resource().and_then(|r| {
+            r.as_any()
+                .downcast_ref::<crate::aws::services::asg::AsgGroup>()
+                .map(|g| g.name.clone())
+        }) else {
+            return;
+        };
+        let client = self.aws_clients.asg_client();
+        self.trigger_lazy(
+            |app| &mut app.lazy.asg_scaling,
+            group_name.clone(),
+            event_tx,
+            async move {
+                crate::aws::services::asg::fetch_asg_scaling(client, group_name)
+                    .await
+                    .map_err(|e| format!("Scaling unavailable: {}", e.message()))
+            },
+        );
+    }
+
     /// The spec-table metrics (`aws::metrics`) for the selection, when its
     /// kind is charted that way rather than by its own `MetricsKind`.
     pub(crate) fn selected_metric_target(&self) -> Option<crate::aws::metrics::MetricTarget> {
@@ -35896,6 +36121,19 @@ impl App {
         };
         let client = self.aws_clients.beanstalk_client();
         let id = env.id.clone();
+        let detail_client = client.clone();
+        let detail_id = env.id.clone();
+        let cluster = env.deployment == crate::aws::services::beanstalk::EbDeploymentType::Cluster;
+        self.trigger_lazy(
+            |app| &mut app.lazy.eb_health_detail,
+            env.id.clone(),
+            event_tx,
+            async move {
+                Ok::<_, String>(
+                    crate::aws::services::beanstalk::fetch_health_detail(detail_client, detail_id, cluster).await,
+                )
+            },
+        );
         self.trigger_lazy(
             |app| &mut app.lazy.eb_health,
             env.id,

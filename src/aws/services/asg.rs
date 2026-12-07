@@ -221,6 +221,7 @@ crate::sections! {
         Tags "Tags",
         Optimizer "Optimizer" => crate::app::App::trigger_optimizer_load,
         Lifecycle "Lifecycle" => crate::app::App::trigger_asg_lifecycle_load,
+        Scaling "Scaling" => crate::app::App::trigger_asg_scaling_load,
     ]
 }
 
@@ -507,6 +508,286 @@ async fn fetch_warm_pool(
         p.instances = instances;
         p
     }))
+}
+
+/// One scaling policy, flattened to what the Scaling section prints.
+#[derive(Debug, Clone)]
+pub struct AsgPolicy {
+    pub name: String,
+    /// `TargetTrackingScaling`, `StepScaling`, `SimpleScaling`, `PredictiveScaling`.
+    pub policy_type: String,
+    pub enabled: bool,
+    /// Indented `(key, value)` facts, in print order.
+    pub facts: Vec<(String, String)>,
+    /// The CloudWatch alarms that fire the policy: `(name, arn)`.
+    pub alarms: Vec<(String, String)>,
+}
+
+#[derive(Debug, Clone)]
+pub struct AsgScheduledAction {
+    pub name: String,
+    /// The cron recurrence, or the one-off time.
+    pub schedule: String,
+    pub start: Option<String>,
+    pub end: Option<String>,
+    pub time_zone: Option<String>,
+    pub min_size: Option<i32>,
+    pub max_size: Option<i32>,
+    pub desired: Option<i32>,
+}
+
+#[derive(Debug, Clone)]
+pub struct AsgInstanceRefresh {
+    pub id: String,
+    pub status: String,
+    pub reason: Option<String>,
+    pub start: Option<String>,
+    pub end: Option<String>,
+    pub percent: Option<i32>,
+    pub instances_to_update: Option<i32>,
+}
+
+/// One SNS topic and the event types it is notified of.
+#[derive(Debug, Clone)]
+pub struct AsgNotification {
+    pub topic_arn: String,
+    pub types: Vec<String>,
+}
+
+/// The Scaling section: four independent calls, each keeping its own result
+/// so a denial of one doesn't hide the others.
+#[derive(Debug, Clone)]
+pub struct AsgScaling {
+    pub policies: std::result::Result<Vec<AsgPolicy>, String>,
+    pub scheduled: std::result::Result<Vec<AsgScheduledAction>, String>,
+    pub refreshes: std::result::Result<Vec<AsgInstanceRefresh>, String>,
+    pub notifications: std::result::Result<Vec<AsgNotification>, String>,
+}
+
+/// Most refreshes shown (AWS keeps the last 100; the newest are the news).
+const MAX_REFRESHES: i32 = 10;
+
+fn fmt_time(t: &aws_smithy_types::DateTime) -> String {
+    let s = t.to_string();
+    s.split('.').next().unwrap_or(&s).replace('T', " ")
+}
+
+fn fmt_num(n: f64) -> String {
+    if n.fract() == 0.0 { format!("{}", n as i64) } else { format!("{n}") }
+}
+
+impl AsgPolicy {
+    pub fn from_sdk(p: &aws_sdk_autoscaling::types::ScalingPolicy) -> Self {
+        let policy_type = p.policy_type().unwrap_or_default().to_string();
+        let mut facts: Vec<(String, String)> = Vec::new();
+        if let Some(tt) = p.target_tracking_configuration() {
+            if let Some(v) = tt.target_value() {
+                facts.push(("  Target value".into(), fmt_num(v)));
+            }
+            if let Some(m) = tt.predefined_metric_specification() {
+                let mut s = m
+                    .predefined_metric_type()
+                    .map(|t| t.as_str().to_string())
+                    .unwrap_or_default();
+                if let Some(l) = m.resource_label().filter(|l| !l.is_empty()) {
+                    s.push_str(&format!(" ({l})"));
+                }
+                facts.push(("  Metric".into(), s));
+            } else if let Some(m) = tt.customized_metric_specification() {
+                let name = match (m.namespace(), m.metric_name()) {
+                    (Some(ns), Some(n)) => format!("{ns} / {n}"),
+                    (_, Some(n)) => n.to_string(),
+                    _ => "custom metric math".to_string(),
+                };
+                let stat = m.statistic().map(|s| format!(" ({})", s.as_str())).unwrap_or_default();
+                facts.push(("  Metric".into(), format!("{name}{stat}")));
+            }
+            if tt.disable_scale_in() == Some(true) {
+                facts.push(("  Scale-in".into(), "disabled".into()));
+            }
+        }
+        if let Some(w) = p.estimated_instance_warmup() {
+            facts.push(("  Instance warmup".into(), format!("{w}s")));
+        }
+        if let Some(c) = p.cooldown() {
+            facts.push(("  Cooldown".into(), format!("{c}s")));
+        }
+        if let Some(a) = p.scaling_adjustment() {
+            facts.push(("  Adjustment".into(), adjustment(a, p.adjustment_type())));
+        }
+        for s in p.step_adjustments() {
+            let lo = s.metric_interval_lower_bound().map(fmt_num);
+            let hi = s.metric_interval_upper_bound().map(fmt_num);
+            let range = match (lo, hi) {
+                (Some(l), Some(h)) => format!("{l} to {h}"),
+                (Some(l), None) => format!("{l} and above"),
+                (None, Some(h)) => format!("below {h}"),
+                (None, None) => "any".to_string(),
+            };
+            facts.push((
+                format!("  Step {range}"),
+                adjustment(s.scaling_adjustment().unwrap_or(0), p.adjustment_type()),
+            ));
+        }
+        if let Some(c) = p.predictive_scaling_configuration() {
+            let mode = c
+                .mode()
+                .map(|m| m.as_str().to_string())
+                .unwrap_or_else(|| "ForecastOnly".to_string());
+            facts.push(("  Mode".into(), mode));
+        }
+        let alarms = p
+            .alarms()
+            .iter()
+            .map(|a| {
+                (
+                    a.alarm_name().unwrap_or_default().to_string(),
+                    a.alarm_arn().unwrap_or_default().to_string(),
+                )
+            })
+            .collect();
+        Self {
+            name: p.policy_name().unwrap_or_default().to_string(),
+            policy_type,
+            // `Enabled` is absent on very old policies, which are on.
+            enabled: p.enabled().unwrap_or(true),
+            facts,
+            alarms,
+        }
+    }
+}
+
+/// `+2 instances`, `-10%`, `set to 4` for a policy's adjustment.
+fn adjustment(n: i32, kind: Option<&str>) -> String {
+    match kind {
+        Some("PercentChangeInCapacity") => format!("{n:+}%"),
+        Some("ExactCapacity") => format!("set to {n}"),
+        _ => format!("{n:+} instance{}", if n.abs() == 1 { "" } else { "s" }),
+    }
+}
+
+impl AsgScheduledAction {
+    pub fn from_sdk(a: &aws_sdk_autoscaling::types::ScheduledUpdateGroupAction) -> Self {
+        let schedule = a
+            .recurrence()
+            .filter(|r| !r.is_empty())
+            .map(|r| format!("cron {r}"))
+            .or_else(|| a.time().map(fmt_time))
+            .unwrap_or_else(|| "—".to_string());
+        Self {
+            name: a.scheduled_action_name().unwrap_or_default().to_string(),
+            schedule,
+            start: a.start_time().map(fmt_time),
+            end: a.end_time().map(fmt_time),
+            time_zone: a.time_zone().filter(|z| !z.is_empty()).map(str::to_string),
+            min_size: a.min_size(),
+            max_size: a.max_size(),
+            desired: a.desired_capacity(),
+        }
+    }
+}
+
+impl AsgInstanceRefresh {
+    pub fn from_sdk(r: &aws_sdk_autoscaling::types::InstanceRefresh) -> Self {
+        Self {
+            id: r.instance_refresh_id().unwrap_or_default().to_string(),
+            status: r.status().map(|s| s.as_str().to_string()).unwrap_or_default(),
+            reason: r.status_reason().filter(|s| !s.is_empty()).map(str::to_string),
+            start: r.start_time().map(fmt_time),
+            end: r.end_time().map(fmt_time),
+            percent: r.percentage_complete(),
+            instances_to_update: r.instances_to_update(),
+        }
+    }
+}
+
+pub async fn fetch_asg_scaling(client: AsgClient, group_name: String) -> Result<AsgScaling> {
+    let (policies, scheduled, refreshes, notifications) = tokio::join!(
+        fetch_policies(&client, &group_name),
+        fetch_scheduled_actions(&client, &group_name),
+        fetch_refreshes(&client, &group_name),
+        fetch_notifications(&client, &group_name),
+    );
+    Ok(AsgScaling { policies, scheduled, refreshes, notifications })
+}
+
+async fn fetch_policies(
+    client: &AsgClient,
+    group: &str,
+) -> std::result::Result<Vec<AsgPolicy>, String> {
+    let mut out = Vec::new();
+    let mut p = client
+        .describe_policies()
+        .auto_scaling_group_name(group)
+        .into_paginator()
+        .send();
+    while let Some(page) = p.next().await {
+        let page = page.map_err(|e| crate::error::sdk_error_message(&e))?;
+        out.extend(page.scaling_policies().iter().map(AsgPolicy::from_sdk));
+    }
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(out)
+}
+
+async fn fetch_scheduled_actions(
+    client: &AsgClient,
+    group: &str,
+) -> std::result::Result<Vec<AsgScheduledAction>, String> {
+    let mut out = Vec::new();
+    let mut p = client
+        .describe_scheduled_actions()
+        .auto_scaling_group_name(group)
+        .into_paginator()
+        .send();
+    while let Some(page) = p.next().await {
+        let page = page.map_err(|e| crate::error::sdk_error_message(&e))?;
+        out.extend(page.scheduled_update_group_actions().iter().map(AsgScheduledAction::from_sdk));
+    }
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(out)
+}
+
+async fn fetch_refreshes(
+    client: &AsgClient,
+    group: &str,
+) -> std::result::Result<Vec<AsgInstanceRefresh>, String> {
+    // One page: the API returns newest first, which is the order we want.
+    let resp = client
+        .describe_instance_refreshes()
+        .auto_scaling_group_name(group)
+        .max_records(MAX_REFRESHES)
+        .send()
+        .await
+        .map_err(|e| crate::error::sdk_error_message(&e))?;
+    Ok(resp.instance_refreshes().iter().map(AsgInstanceRefresh::from_sdk).collect())
+}
+
+async fn fetch_notifications(
+    client: &AsgClient,
+    group: &str,
+) -> std::result::Result<Vec<AsgNotification>, String> {
+    let mut by_topic: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    let mut p = client
+        .describe_notification_configurations()
+        .auto_scaling_group_names(group)
+        .into_paginator()
+        .send();
+    while let Some(page) = p.next().await {
+        let page = page.map_err(|e| crate::error::sdk_error_message(&e))?;
+        for n in page.notification_configurations() {
+            by_topic
+                .entry(n.topic_arn().unwrap_or_default().to_string())
+                .or_default()
+                .push(n.notification_type().unwrap_or_default().to_string());
+        }
+    }
+    Ok(by_topic
+        .into_iter()
+        .map(|(topic_arn, mut types)| {
+            types.sort();
+            AsgNotification { topic_arn, types }
+        })
+        .collect())
 }
 
 pub async fn fetch_scaling_activities(

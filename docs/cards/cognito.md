@@ -12,7 +12,8 @@ Amazon Cognito handles sign-up and sign-in for your applications and can give si
 ## In neboto
 
 - Three tabs: User Pools, Identity Pools and Users.
-- A user pool's pane has Overview, App Clients, Policies, Tags and Groups. App clients and groups are fetched when you open them.
+- A user pool's pane has Overview, App Clients, Policies, Tags, Groups, Security and Federation. All but Overview, Policies and Tags are fetched when you open them. Security shows MFA methods and threat protection. Federation shows identity providers and OAuth resource servers with their scopes.
+- An identity pool's pane has Overview, Roles and Tags. Roles shows the IAM roles for signed-in and anonymous users, and any per-provider role mappings.
 - Groups are sorted by precedence, where the lower number wins when a user's groups carry roles. Up to 50 groups and 60 members each are read, and the section says when a cap is hit.
 - Users lists up to 500 users across all pools. A pool that cannot be listed is reported rather than shown as empty.
 - neboto lists users only. It does not read a single user's groups through the admin call, and it never reads tokens or passwords.

@@ -1,0 +1,8 @@
+<DescribePoliciesResponse xmlns="http://autoscaling.amazonaws.com/doc/2011-01-01/">
+  <DescribePoliciesResult>
+    <ScalingPolicies>
+      <member><AutoScalingGroupName>awseb-e-p0rtalstd1-stack-AWSEBAutoScalingGroup-7Q2W3E4R5T6Y</AutoScalingGroupName><PolicyName>cpu-target-50</PolicyName><PolicyARN>arn:aws:autoscaling:{{region}}:{{account}}:scalingPolicy:demo-0001:autoScalingGroupName/awseb-e-p0rtalstd1-stack-AWSEBAutoScalingGroup-7Q2W3E4R5T6Y:policyName/cpu-target-50</PolicyARN><PolicyType>TargetTrackingScaling</PolicyType><Enabled>true</Enabled><EstimatedInstanceWarmup>300</EstimatedInstanceWarmup><TargetTrackingConfiguration><PredefinedMetricSpecification><PredefinedMetricType>ASGAverageCPUUtilization</PredefinedMetricType></PredefinedMetricSpecification><TargetValue>50.0</TargetValue><DisableScaleIn>false</DisableScaleIn></TargetTrackingConfiguration><Alarms><member><AlarmName>TargetTracking-awseb-e-p0rtalstd1-AlarmHigh</AlarmName><AlarmARN>arn:aws:cloudwatch:{{region}}:{{account}}:alarm:TargetTracking-awseb-e-p0rtalstd1-AlarmHigh</AlarmARN></member></Alarms></member>
+    </ScalingPolicies>
+  </DescribePoliciesResult>
+  <ResponseMetadata><RequestId>5e6f7a8b-demo-4c9d-0e1f-000000000010</RequestId></ResponseMetadata>
+</DescribePoliciesResponse>

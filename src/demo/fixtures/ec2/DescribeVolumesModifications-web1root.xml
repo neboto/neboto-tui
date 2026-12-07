@@ -1,0 +1,14 @@
+<DescribeVolumesModificationsResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/">
+  <requestId>neboto-demo</requestId>
+  <volumeModificationSet>
+    <item>
+      <volumeId>vol-0web1root0000001</volumeId>
+      <modificationState>optimizing</modificationState>
+      <targetSize>100</targetSize>
+      <targetVolumeType>gp3</targetVolumeType>
+      <originalSize>50</originalSize>
+      <originalVolumeType>gp2</originalVolumeType>
+      <progress>42</progress>
+    </item>
+  </volumeModificationSet>
+</DescribeVolumesModificationsResponse>

@@ -105,6 +105,183 @@ pub async fn fetch_instance_credit_spec(
         .to_string())
 }
 
+/// One check from `DescribeInstanceStatus` (system, instance or attached EBS):
+/// the overall status (`ok`, `impaired`, `insufficient-data`, `not-applicable`,
+/// `initializing`) and the per-check details, e.g. `reachability: passed`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatusCheck {
+    pub status: String,
+    pub details: Vec<String>,
+}
+
+/// A scheduled event on an instance (retirement, reboot, stop, maintenance).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScheduledEvent {
+    pub code: String,
+    pub description: String,
+    pub not_before: Option<String>,
+    pub not_after: Option<String>,
+}
+
+/// An instance's status checks and scheduled events.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstanceStatusInfo {
+    pub system: Option<StatusCheck>,
+    pub instance: Option<StatusCheck>,
+    pub attached_ebs: Option<StatusCheck>,
+    pub events: Vec<ScheduledEvent>,
+}
+
+fn status_details(d: &[aws_sdk_ec2::types::InstanceStatusDetails]) -> Vec<String> {
+    d.iter()
+        .map(|x| {
+            format!(
+                "{}: {}",
+                x.name().map(|n| n.as_str()).unwrap_or("check"),
+                x.status().map(|n| n.as_str()).unwrap_or("unknown")
+            )
+        })
+        .collect()
+}
+
+/// Lazy `DescribeInstanceStatus` for one instance. Per-instance rather than
+/// batched at list time: it only answers for running instances, and the
+/// answer changes minute to minute, so a list-time call would be an extra
+/// request on every load and watch tick for data most people never open.
+/// `None` = AWS returned no status row (we don't ask for `IncludeAllInstances`).
+pub async fn fetch_instance_status(
+    client: aws_sdk_ec2::Client,
+    instance_id: String,
+) -> Result<Option<InstanceStatusInfo>> {
+    let resp = client
+        .describe_instance_status()
+        .instance_ids(&instance_id)
+        .send()
+        .await
+        .map_err(|e| crate::error::Error::AwsSdk(crate::error::sdk_error_message(&e)))?;
+    Ok(resp.instance_statuses().first().map(|st| InstanceStatusInfo {
+        system: st.system_status().and_then(|c| {
+            c.status().map(|s| StatusCheck {
+                status: s.as_str().to_string(),
+                details: status_details(c.details()),
+            })
+        }),
+        instance: st.instance_status().and_then(|c| {
+            c.status().map(|s| StatusCheck {
+                status: s.as_str().to_string(),
+                details: status_details(c.details()),
+            })
+        }),
+        attached_ebs: st.attached_ebs_status().and_then(|c| {
+            c.status().map(|s| StatusCheck {
+                status: s.as_str().to_string(),
+                details: c
+                    .details()
+                    .iter()
+                    .map(|x| {
+                        format!(
+                            "{}: {}",
+                            x.name().map(|n| n.as_str()).unwrap_or("check"),
+                            x.status().map(|n| n.as_str()).unwrap_or("unknown")
+                        )
+                    })
+                    .collect(),
+            })
+        }),
+        events: st
+            .events()
+            .iter()
+            .map(|e| ScheduledEvent {
+                code: e.code().map(|c| c.as_str().to_string()).unwrap_or_default(),
+                description: e.description().unwrap_or_default().to_string(),
+                not_before: e.not_before().map(|t| crate::aws::services::cloudwatch::fmt_epoch_secs(t.secs())),
+                not_after: e.not_after().map(|t| crate::aws::services::cloudwatch::fmt_epoch_secs(t.secs())),
+            })
+            .collect(),
+    }))
+}
+
+/// The latest `DescribeVolumesModifications` entry for a volume: what is being
+/// (or was just) changed and how far along it is. AWS keeps entries for about
+/// 24 hours after completion.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VolumeModification {
+    /// `modifying`, `optimizing`, `completed` or `failed`.
+    pub state: String,
+    pub progress: Option<i64>,
+    pub status_message: Option<String>,
+    /// Pre-formatted `old → new` pairs for the fields that actually changed.
+    pub changes: Vec<String>,
+}
+
+fn change_pair<T: PartialEq + std::fmt::Display>(
+    label: &str,
+    old: Option<T>,
+    new: Option<T>,
+    unit: &str,
+) -> Option<String> {
+    match (old, new) {
+        (Some(o), Some(n)) if o != n => Some(format!("{label} {o}{unit} → {n}{unit}")),
+        _ => None,
+    }
+}
+
+/// Lazy `DescribeVolumesModifications` for one volume. `None` = never
+/// modified (or modified long enough ago for AWS to have dropped the entry).
+pub async fn fetch_volume_modification(
+    client: aws_sdk_ec2::Client,
+    volume_id: String,
+) -> Result<Option<VolumeModification>> {
+    // A `volume-id` filter, not `VolumeIds`: asked by id, AWS answers a volume
+    // that was never modified with `InvalidVolumeModification.NotFound`
+    // instead of an empty list. Treat that code as "none" too, in case.
+    let resp = match client
+        .describe_volumes_modifications()
+        .filters(
+            aws_sdk_ec2::types::Filter::builder()
+                .name("volume-id")
+                .values(&volume_id)
+                .build(),
+        )
+        .send()
+        .await
+    {
+        Ok(r) => r,
+        Err(e) => {
+            use aws_sdk_ec2::error::ProvideErrorMetadata;
+            if e.code() == Some("InvalidVolumeModification.NotFound") {
+                return Ok(None);
+            }
+            return Err(crate::error::Error::AwsSdk(crate::error::sdk_error_message(&e)));
+        }
+    };
+    Ok(resp.volumes_modifications().first().map(|m| {
+        let changes = [
+            change_pair("size", m.original_size(), m.target_size(), " GiB"),
+            change_pair(
+                "type",
+                m.original_volume_type().map(|t| t.as_str()),
+                m.target_volume_type().map(|t| t.as_str()),
+                "",
+            ),
+            change_pair("IOPS", m.original_iops(), m.target_iops(), ""),
+            change_pair("throughput", m.original_throughput(), m.target_throughput(), " MiB/s"),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        VolumeModification {
+            state: m
+                .modification_state()
+                .map(|s| s.as_str().to_string())
+                .unwrap_or_else(|| "unknown".to_string()),
+            progress: m.progress(),
+            status_message: m.status_message().filter(|s| !s.is_empty()).map(str::to_string),
+            changes,
+        }
+    }))
+}
+
 /// Ceiling on gunzipped user data. AWS caps user data at 16 KB *encoded*, but
 /// gzip can expand that a thousandfold, and the result goes into the pane.
 const USER_DATA_MAX_BYTES: u64 = 1024 * 1024;
@@ -1103,7 +1280,7 @@ impl Ec2Instance {
 crate::sections! {
     pub enum Ec2InstanceDetailSection,
     pub static EC2_INSTANCE_SECTIONS = [
-        Overview "Overview" => crate::app::App::trigger_ec2_credit_spec_load,
+        Overview "Overview" => crate::app::App::trigger_ec2_overview_load,
         Security "Security" => crate::app::App::trigger_ec2_instance_profile_roles_load,
         Networking "Networking",
         LoadBalancing "Load Balancing" => crate::app::App::trigger_ec2_instance_lb_load,
@@ -1948,7 +2125,7 @@ impl EbsVolume {
 crate::sections! {
     pub enum EbsVolumeDetailSection,
     pub static EBS_VOLUME_SECTIONS = [
-        Overview "Overview",
+        Overview "Overview" => crate::app::App::trigger_ebs_modification_load,
         Attachments "Attachments",
         Snapshots "Snapshots" => crate::app::App::trigger_ebs_snapshots_load,
         Tags "Tags",

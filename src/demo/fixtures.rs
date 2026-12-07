@@ -102,6 +102,9 @@ pub static FIXTURES: &[Fixture] = &[
     fx!("iam", "ListAccountAliases", "ListAccountAliases.xml"),
     // ── EC2 ──────────────────────────────────────────────────────────────────
     fx!("ec2", "DescribeInstances", "DescribeInstances.xml"),
+    // web-1 carries a scheduled reboot; its root volume is mid gp2 -> gp3 resize.
+    fx!("ec2", "DescribeInstanceStatus", when ["i-0a1b2c3d4e5f60001"], "DescribeInstanceStatus-0001.xml"),
+    fx!("ec2", "DescribeVolumesModifications", when ["vol-0web1root0000001"], "DescribeVolumesModifications-web1root.xml"),
     // The two t3 web hosts: one unlimited (bills surplus credits), one standard.
     fx!("ec2", "DescribeInstanceCreditSpecifications", when ["i-0a1b2c3d4e5f60001"], "DescribeInstanceCreditSpecifications-0001.xml"),
     fx!("ec2", "DescribeInstanceCreditSpecifications", when ["i-0a1b2c3d4e5f60002"], "DescribeInstanceCreditSpecifications-0002.xml"),
@@ -319,6 +322,10 @@ pub static FIXTURES: &[Fixture] = &[
     fx!("codebuild", "ListBuilds", "ListBuilds.json"),
     fx!("codebuild", "BatchGetBuilds", when ["orders-worker-image"], "BatchGetBuilds.json"),
     fx!("autoscaling", "DescribeScalingActivities", "DescribeScalingActivities.xml"),
+    fx!("autoscaling", "DescribePolicies", "DescribePolicies.xml"),
+    fx!("autoscaling", "DescribeScheduledActions", "DescribeScheduledActions.xml"),
+    fx!("autoscaling", "DescribeInstanceRefreshes", "DescribeInstanceRefreshes.xml"),
+    fx!("autoscaling", "DescribeNotificationConfigurations", "DescribeNotificationConfigurations.xml"),
     fx!("rds", "DescribeEvents", "DescribeEvents.xml"),
     // ── Elastic Beanstalk (awsQuery) ─────────────────────────────────────────
     // One app, two environments: `portal-legacy` (Standard, Red — its ALB is
@@ -334,6 +341,9 @@ pub static FIXTURES: &[Fixture] = &[
     fx!("elasticbeanstalk", "DescribeEnvironmentResources", when ["EnvironmentId=e-p0rtalcls1"], "DescribeEnvironmentResources-portal-next.xml"),
     fx!("elasticbeanstalk", "DescribeEnvironmentHealth", when ["EnvironmentId=e-p0rtalstd1"], "DescribeEnvironmentHealth-portal-legacy.xml"),
     fx!("elasticbeanstalk", "DescribeEnvironmentHealth", when ["EnvironmentId=e-p0rtalcls1"], "DescribeEnvironmentHealth-portal-next.xml"),
+    fx!("elasticbeanstalk", "DescribeInstancesHealth", when ["EnvironmentId=e-p0rtalstd1"], "DescribeInstancesHealth-portal-legacy.xml"),
+    fx!("elasticbeanstalk", "DescribeEnvironmentManagedActions", when ["EnvironmentId=e-p0rtalstd1"], "DescribeEnvironmentManagedActions-portal-legacy.xml"),
+    fx!("elasticbeanstalk", "DescribeEnvironmentManagedActions", when ["EnvironmentId=e-p0rtalcls1"], "DescribeEnvironmentManagedActions-portal-next.xml"),
     fx!("elasticbeanstalk", "DescribeEvents", when ["EnvironmentId=e-p0rtalstd1"], "DescribeEvents-portal-legacy.xml"),
     fx!("elasticbeanstalk", "DescribeEvents", when ["EnvironmentId=e-p0rtalcls1"], "DescribeEvents-portal-next.xml"),
     fx!("elasticbeanstalk", "DescribeConfigurationSettings", when ["EnvironmentName=portal-legacy"], "DescribeConfigurationSettings-portal-legacy.xml"),
@@ -369,6 +379,10 @@ pub static FIXTURES: &[Fixture] = &[
     fx!("dynamodb", "ListTables", "ListTables.json"),
     fx!("dynamodb", "DescribeTimeToLive", when ["\"orders\""], "DescribeTimeToLive-orders.json"),
     fx!("dynamodb", "DescribeTimeToLive", "DescribeTimeToLive.json"),
+    fx!("dynamodb", "DescribeContinuousBackups", when ["\"orders\""], "DescribeContinuousBackups-orders.json"),
+    fx!("dynamodb", "DescribeContinuousBackups", "DescribeContinuousBackups.json"),
+    fx!("dynamodb", "ListBackups", when ["\"orders\""], "ListBackups-orders.json"),
+    fx!("dynamodb", "ListBackups", "ListBackups.json"),
     fx!("dynamodb", "ListTagsOfResource", when ["table/orders"], "ListTagsOfResource-orders.json"),
     fx!("dynamodb", "ListTagsOfResource", "ListTagsOfResource.json"),
 

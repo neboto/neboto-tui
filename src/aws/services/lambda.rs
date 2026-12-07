@@ -251,6 +251,7 @@ crate::sections! {
         Environment "Environment",
         Tags "Tags" => crate::app::App::trigger_lambda_code_load,
         Optimizer "Optimizer" => crate::app::App::trigger_optimizer_load,
+        Access "Access" => crate::app::App::trigger_lambda_access_load,
     ]
 }
 
@@ -1386,5 +1387,248 @@ mod layer_tests {
         let ext = "arn:aws:lambda:us-east-1:464622532012:layer:Datadog-Extension:65";
         assert!(function_layer_row_target(f, "  Layer 2", ext).is_none(), "another account's layer");
         assert!(function_layer_row_target(f, "ARN", &format!("{UTILS}:3")).is_none(), "label-keyed");
+    }
+}
+
+/// One function URL (`ListFunctionUrlConfigs` returns the unqualified URL and
+/// one per alias that has one).
+#[derive(Debug, Clone, Default)]
+pub struct LambdaFunctionUrl {
+    /// The alias, or `None` for the unqualified function.
+    pub qualifier: Option<String>,
+    pub url: String,
+    /// `NONE` (public) or `AWS_IAM`.
+    pub auth_type: String,
+    pub invoke_mode: Option<String>,
+    /// Flattened CORS rows, `(label, value)`; empty when CORS is unset.
+    pub cors: Vec<(String, String)>,
+}
+
+impl LambdaFunctionUrl {
+    /// `NONE` means anyone on the internet can invoke it.
+    pub fn is_public(&self) -> bool {
+        self.auth_type.eq_ignore_ascii_case("NONE")
+    }
+}
+
+/// The Access section: function URLs, the resource-based policy, and the
+/// three small per-function settings that answer "who can run this, and
+/// what stops it going wrong". Every call is individually best-effort.
+#[derive(Debug, Clone, Default)]
+pub struct LambdaAccess {
+    pub urls: Vec<LambdaFunctionUrl>,
+    /// The raw policy document; `None` = no resource-based policy.
+    pub policy: Option<String>,
+    /// `Auto` / `FunctionUpdate` / `Manual`.
+    pub runtime_update: Option<String>,
+    /// The pinned runtime version ARN (set when `Manual`).
+    pub runtime_version_arn: Option<String>,
+    /// `Allow` / `Terminate`.
+    pub recursive_loop: Option<String>,
+    /// Code signing config ARN attached to the function, if any.
+    pub code_signing_arn: Option<String>,
+    pub code_signing_publishers: Vec<String>,
+    /// `Warn` / `Enforce`.
+    pub code_signing_policy: Option<String>,
+    pub warnings: Vec<String>,
+    /// Set when that call failed: the empty field then means "unknown", not
+    /// "none", and must not read as a definite answer.
+    pub url_failed: bool,
+    pub policy_failed: bool,
+    pub code_signing_failed: bool,
+}
+
+/// Does the policy let any principal in with no condition attached? (A
+/// function URL's own `FunctionUrlAuthType` grant carries a condition, so it
+/// is not flagged here — the URL row says that.)
+pub fn policy_allows_anyone(doc: &str) -> bool {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(doc) else {
+        return false;
+    };
+    let stmts = match &v["Statement"] {
+        serde_json::Value::Array(a) => a.clone(),
+        o @ serde_json::Value::Object(_) => vec![o.clone()],
+        _ => return false,
+    };
+    stmts.iter().any(|st| {
+        let star = |p: &serde_json::Value| match p {
+            serde_json::Value::String(s) => s == "*",
+            serde_json::Value::Array(a) => a.iter().any(|x| x == "*"),
+            _ => false,
+        };
+        let p = &st["Principal"];
+        st["Effect"] == "Allow"
+            && (star(p) || star(&p["AWS"]))
+            && st.get("Condition").is_none_or(|c| c.as_object().is_some_and(|o| o.is_empty()))
+    })
+}
+
+fn is_not_found(msg: &str) -> bool {
+    msg.contains("ResourceNotFound")
+}
+
+/// Function URLs, resource policy, runtime update mode, recursion guard and
+/// code signing. Each call is best-effort; "not configured" answers are
+/// swallowed, anything else becomes a warning.
+pub async fn fetch_lambda_access(
+    client: LambdaClient,
+    function_name: String,
+) -> Result<LambdaAccess> {
+    let mut out = LambdaAccess::default();
+
+    let mut pages = client
+        .list_function_url_configs()
+        .function_name(&function_name)
+        .into_paginator()
+        .send();
+    loop {
+        match pages.try_next().await {
+            Ok(Some(page)) => {
+                for c in page.function_url_configs() {
+                    let qualifier = c.function_arn().split(':').nth(7).map(|q| q.to_string());
+                    let mut cors = Vec::new();
+                    if let Some(k) = c.cors() {
+                        let mut row = |l: &str, v: String| {
+                            if !v.is_empty() {
+                                cors.push((l.to_string(), v));
+                            }
+                        };
+                        row("Origins", k.allow_origins().join(", "));
+                        row("Methods", k.allow_methods().join(", "));
+                        row("Headers", k.allow_headers().join(", "));
+                        row("Expose Headers", k.expose_headers().join(", "));
+                        if let Some(a) = k.allow_credentials() {
+                            row("Credentials", a.to_string());
+                        }
+                        if let Some(m) = k.max_age() {
+                            row("Max Age", format!("{m} s"));
+                        }
+                    }
+                    out.urls.push(LambdaFunctionUrl {
+                        qualifier,
+                        url: c.function_url().to_string(),
+                        auth_type: c.auth_type().as_str().to_string(),
+                        invoke_mode: c.invoke_mode().map(|m| m.as_str().to_string()),
+                        cors,
+                    });
+                }
+            }
+            Ok(None) => break,
+            Err(e) => {
+                out.warnings
+                    .push(format!("function URL: {}", crate::error::sdk_error_message(&e)));
+                out.url_failed = true;
+                break;
+            }
+        }
+    }
+
+    match client.get_policy().function_name(&function_name).send().await {
+        Ok(r) => out.policy = r.policy().map(|p| p.to_string()),
+        Err(e) => {
+            let msg = crate::error::sdk_error_message(&e);
+            if !is_not_found(&msg) {
+                out.warnings.push(format!("resource policy: {msg}"));
+                out.policy_failed = true;
+            }
+        }
+    }
+
+    match client
+        .get_runtime_management_config()
+        .function_name(&function_name)
+        .send()
+        .await
+    {
+        Ok(r) => {
+            out.runtime_update = r.update_runtime_on().map(|u| u.as_str().to_string());
+            out.runtime_version_arn = r.runtime_version_arn().map(|s| s.to_string());
+        }
+        Err(e) => out
+            .warnings
+            .push(format!("runtime management: {}", crate::error::sdk_error_message(&e))),
+    }
+
+    match client
+        .get_function_recursion_config()
+        .function_name(&function_name)
+        .send()
+        .await
+    {
+        Ok(r) => out.recursive_loop = r.recursive_loop().map(|l| l.as_str().to_string()),
+        Err(e) => out
+            .warnings
+            .push(format!("recursion config: {}", crate::error::sdk_error_message(&e))),
+    }
+
+    match client
+        .get_function_code_signing_config()
+        .function_name(&function_name)
+        .send()
+        .await
+    {
+        Ok(r) => {
+            let arn = r.code_signing_config_arn().to_string();
+            if !arn.is_empty() {
+                match client.get_code_signing_config().code_signing_config_arn(&arn).send().await {
+                    Ok(c) => {
+                        if let Some(cfg) = c.code_signing_config() {
+                            if let Some(p) = cfg.allowed_publishers() {
+                                out.code_signing_publishers =
+                                    p.signing_profile_version_arns().to_vec();
+                            }
+                            out.code_signing_policy = cfg
+                                .code_signing_policies()
+                                .and_then(|p| p.untrusted_artifact_on_deployment())
+                                .map(|u| u.as_str().to_string());
+                        }
+                    }
+                    Err(e) => out.warnings.push(format!(
+                        "code signing config: {}",
+                        crate::error::sdk_error_message(&e)
+                    )),
+                }
+                out.code_signing_arn = Some(arn);
+            }
+        }
+        Err(e) => {
+            let msg = crate::error::sdk_error_message(&e);
+            if !is_not_found(&msg) {
+                out.warnings.push(format!("code signing: {msg}"));
+                out.code_signing_failed = true;
+            }
+        }
+    }
+
+    Ok(out)
+}
+
+#[cfg(test)]
+mod access_tests {
+    use super::*;
+
+    #[test]
+    fn a_none_auth_url_is_public_and_aws_iam_is_not() {
+        let mut u = LambdaFunctionUrl { auth_type: "NONE".into(), ..Default::default() };
+        assert!(u.is_public());
+        u.auth_type = "AWS_IAM".into();
+        assert!(!u.is_public());
+    }
+
+    #[test]
+    fn an_unconditioned_star_principal_policy_is_flagged() {
+        let open = r#"{"Statement":[{"Effect":"Allow","Principal":"*","Action":"lambda:InvokeFunction"}]}"#;
+        assert!(policy_allows_anyone(open));
+        let aws = r#"{"Statement":[{"Effect":"Allow","Principal":{"AWS":"*"},"Action":"x"}]}"#;
+        assert!(policy_allows_anyone(aws));
+    }
+
+    #[test]
+    fn a_conditioned_or_scoped_policy_is_not_flagged() {
+        let cond = r#"{"Statement":[{"Effect":"Allow","Principal":"*","Condition":{"StringEquals":{"lambda:FunctionUrlAuthType":"NONE"}}}]}"#;
+        assert!(!policy_allows_anyone(cond));
+        let svc = r#"{"Statement":[{"Effect":"Allow","Principal":{"Service":"s3.amazonaws.com"}}]}"#;
+        assert!(!policy_allows_anyone(svc));
+        assert!(!policy_allows_anyone("not json"));
     }
 }

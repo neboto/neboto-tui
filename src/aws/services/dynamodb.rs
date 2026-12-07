@@ -184,6 +184,16 @@ pub struct DdbIndex {
     pub sk_type: Option<String>,
 }
 
+/// One global-table replica, as `DescribeTable` reports it (no extra call).
+#[derive(Debug, Clone, PartialEq)]
+pub struct DdbReplica {
+    pub region: String,
+    pub status: String,
+    /// `ReplicaStatusDescription`, e.g. why a replica is inaccessible.
+    pub detail: String,
+    pub table_class: String,
+}
+
 #[derive(Debug, Clone)]
 pub struct DdbTable {
     pub name: String,
@@ -203,6 +213,7 @@ pub struct DdbTable {
     pub stream_enabled: bool,
     pub stream_view_type: Option<String>,
     pub created: Option<String>,
+    pub replicas: Vec<DdbReplica>,
     pub tags: HashMap<String, String>,
 }
 
@@ -318,6 +329,23 @@ impl DdbTable {
                 .and_then(|s| s.stream_view_type())
                 .map(|v| v.as_str().to_string()),
             created: t.creation_date_time().map(|d| fmt_epoch_secs(d.secs())),
+            replicas: t
+                .replicas()
+                .iter()
+                .map(|r| DdbReplica {
+                    region: r.region_name().unwrap_or_default().to_string(),
+                    status: r
+                        .replica_status()
+                        .map(|s| s.as_str().to_string())
+                        .unwrap_or_default(),
+                    detail: r.replica_status_description().unwrap_or_default().to_string(),
+                    table_class: r
+                        .replica_table_class_summary()
+                        .and_then(|c| c.table_class())
+                        .map(|c| c.as_str().to_string())
+                        .unwrap_or_default(),
+                })
+                .collect(),
             tags: HashMap::new(),
         }
     }
@@ -346,9 +374,10 @@ impl DdbTable {
 crate::sections! {
     pub enum DdbTableDetailSection,
     pub static DDB_TABLE_SECTIONS = [
-        Overview "Overview" => crate::app::App::trigger_ddb_ttl_load,
+        Overview "Overview" => crate::app::App::trigger_ddb_overview_load,
         Indexes "Indexes",
         Capacity "Capacity",
+        Backups "Backups" => crate::app::App::trigger_ddb_backups_load,
         Tags "Tags" => crate::app::App::trigger_ddb_tags_load,
     ]
 }
@@ -440,6 +469,99 @@ pub async fn fetch_ddb_ttl(client: DdbClient, table: String) -> Result<(bool, Op
     Ok((enabled, attribute))
 }
 
+/// A table's point-in-time-recovery state (`DescribeContinuousBackups`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct DdbPitr {
+    pub enabled: bool,
+    /// `ENABLED` / `DISABLED` / `ENABLING` (blank when the API omits it).
+    pub status: String,
+    pub retention_days: Option<i32>,
+    pub earliest: Option<String>,
+    pub latest: Option<String>,
+}
+
+pub async fn fetch_ddb_pitr(client: DdbClient, table: String) -> Result<DdbPitr> {
+    let resp = client
+        .describe_continuous_backups()
+        .table_name(&table)
+        .send()
+        .await
+        .map_err(|e| crate::error::Error::AwsSdk(crate::error::sdk_error_message(&e)))?;
+    let p = resp
+        .continuous_backups_description()
+        .and_then(|c| c.point_in_time_recovery_description());
+    let status = p
+        .and_then(|p| p.point_in_time_recovery_status())
+        .map(|s| s.as_str().to_string())
+        .unwrap_or_default();
+    Ok(DdbPitr {
+        enabled: status == "ENABLED" || status == "ENABLING",
+        status,
+        retention_days: p.and_then(|p| p.recovery_period_in_days()),
+        earliest: p
+            .and_then(|p| p.earliest_restorable_date_time())
+            .map(|d| fmt_epoch_secs(d.secs())),
+        latest: p
+            .and_then(|p| p.latest_restorable_date_time())
+            .map(|d| fmt_epoch_secs(d.secs())),
+    })
+}
+
+/// One on-demand or AWS Backup backup of a table.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DdbBackup {
+    pub name: String,
+    /// `USER` / `SYSTEM` / `AWS_BACKUP`.
+    pub kind: String,
+    /// `CREATING` / `AVAILABLE` / `DELETED`.
+    pub status: String,
+    pub size_bytes: Option<i64>,
+    pub created: Option<String>,
+    pub expires: Option<String>,
+    pub created_secs: i64,
+}
+
+impl DdbBackup {
+    pub fn from_sdk(b: &aws_sdk_dynamodb::types::BackupSummary) -> Self {
+        Self {
+            name: b.backup_name().unwrap_or_default().to_string(),
+            kind: b.backup_type().map(|t| t.as_str().to_string()).unwrap_or_default(),
+            status: b.backup_status().map(|t| t.as_str().to_string()).unwrap_or_default(),
+            size_bytes: b.backup_size_bytes(),
+            created: b.backup_creation_date_time().map(|d| fmt_epoch_secs(d.secs())),
+            expires: b.backup_expiry_date_time().map(|d| fmt_epoch_secs(d.secs())),
+            created_secs: b.backup_creation_date_time().map(|d| d.secs()).unwrap_or(0),
+        }
+    }
+}
+
+/// Backups listed per table.
+pub const DDB_BACKUP_CAP: usize = 50;
+
+/// A table's backups, newest first, capped at [`DDB_BACKUP_CAP`].
+pub async fn fetch_ddb_backups(client: DdbClient, table: String) -> Result<Vec<DdbBackup>> {
+    let mut out = Vec::new();
+    let mut next: Option<String> = None;
+    loop {
+        let mut req = client.list_backups().table_name(&table);
+        if let Some(t) = &next {
+            req = req.exclusive_start_backup_arn(t);
+        }
+        let resp = req
+            .send()
+            .await
+            .map_err(|e| crate::error::Error::AwsSdk(crate::error::sdk_error_message(&e)))?;
+        out.extend(resp.backup_summaries().iter().map(DdbBackup::from_sdk));
+        next = crate::aws::pagination::next_page_token(resp.last_evaluated_backup_arn(), &next);
+        if next.is_none() {
+            break;
+        }
+    }
+    out.sort_by_key(|b| std::cmp::Reverse(b.created_secs));
+    out.truncate(DDB_BACKUP_CAP);
+    Ok(out)
+}
+
 pub async fn fetch_ddb_tags(client: DdbClient, arn: String) -> Result<HashMap<String, String>> {
     let mut tags = HashMap::new();
     let mut next: Option<String> = None;
@@ -485,6 +607,7 @@ impl DdbTable {
             stream_enabled: false,
             stream_view_type: None,
             created: None,
+            replicas: Vec::new(),
             tags: HashMap::new(),
         }
     }

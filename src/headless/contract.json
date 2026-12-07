@@ -452,7 +452,8 @@
       "Activities",
       "Tags",
       "Optimizer",
-      "Lifecycle"
+      "Lifecycle",
+      "Scaling"
     ],
     "Backup Plan": [
       "Rules",
@@ -628,12 +629,19 @@
       "Executions",
       "Tags"
     ],
+    "Cognito Identity Pool": [
+      "Overview",
+      "Roles",
+      "Tags"
+    ],
     "Cognito User Pool": [
       "Overview",
       "App Clients",
       "Policies",
       "Tags",
-      "Groups"
+      "Groups",
+      "Security",
+      "Federation"
     ],
     "Compliance": [
       "Overview",
@@ -761,6 +769,7 @@
       "Overview",
       "Indexes",
       "Capacity",
+      "Backups",
       "Tags"
     ],
     "EBS Snapshot": [
@@ -1103,7 +1112,8 @@
       "Triggers",
       "Environment",
       "Tags",
-      "Optimizer"
+      "Optimizer",
+      "Access"
     ],
     "Lambda Layer": [
       "Overview",

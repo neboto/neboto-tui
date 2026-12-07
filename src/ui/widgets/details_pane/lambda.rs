@@ -189,17 +189,19 @@ pub fn lambda_section_lines(
     esm_state: Option<&crate::lazy::Lazy<Vec<crate::aws::services::lambda::LambdaEsmInfo>>>,
     eb_rules_state: Option<&crate::lazy::Lazy<Vec<crate::aws::services::eventbridge::EbRule>>>,
     conc_state: Option<&crate::lazy::Lazy<crate::aws::services::lambda::LambdaConcurrency>>,
+    access_state: Option<&crate::lazy::Lazy<crate::aws::services::lambda::LambdaAccess>>,
     downloading: bool,
     optimizer: Option<&Lazy<Option<crate::aws::services::computeoptimizer::OptimizerRec>>>,
     enrollment: Option<&crate::aws::services::computeoptimizer::CoEnrollment>,
 ) -> Vec<(String, String)> {
     match section {
-        LambdaDetailSection::Overview => lambda_config_lines(func, conc_state),
+        LambdaDetailSection::Overview => lambda_config_lines(func, conc_state, access_state),
         LambdaDetailSection::Code => lambda_code_lines(code_state, downloading),
         LambdaDetailSection::Triggers => lambda_triggers_lines(esm_state, eb_rules_state),
         LambdaDetailSection::Environment => lambda_env_lines(func),
         LambdaDetailSection::Tags => lambda_tags_lines(func, code_state),
         LambdaDetailSection::Optimizer => optimizer_lines(optimizer, enrollment),
+        LambdaDetailSection::Access => lambda_access_lines(access_state),
     }
 }
 
@@ -462,11 +464,22 @@ pub(super) fn lambda_code_lines(
 pub(super) fn lambda_config_lines(
     func: &LambdaFunction,
     conc_state: Option<&crate::lazy::Lazy<crate::aws::services::lambda::LambdaConcurrency>>,
+    access_state: Option<&crate::lazy::Lazy<crate::aws::services::lambda::LambdaAccess>>,
 ) -> Vec<(String, String)> {
     let mut rows = vec![];
 
     rows.push(("Function Name".to_string(), func.function_name.clone()));
     rows.push(("ARN".to_string(), func.function_arn.clone()));
+    // Exposure: only said when there is something to say (a loading or failed
+    // fetch is shown on the Access tab, not repeated here).
+    if let Some(crate::lazy::Lazy::Loaded(a)) = access_state {
+        for u in a.urls.iter().filter(|u| u.is_public()) {
+            rows.push((
+                "Function URL".to_string(),
+                format!("⚠ public — auth NONE, anyone can invoke{}", qualifier_suffix(u)),
+            ));
+        }
+    }
     rows.push(("".to_string(), "".to_string()));
 
     rows.push(("Runtime".to_string(), func.runtime.clone()));
@@ -708,5 +721,176 @@ pub(super) fn lambda_tags_lines(
             rows
         }
         Some(crate::lazy::Lazy::Loaded(info)) => map_tags_lines(&info.tags),
+    }
+}
+
+fn qualifier_suffix(u: &crate::aws::services::lambda::LambdaFunctionUrl) -> String {
+    u.qualifier.as_ref().map(|q| format!(" (alias {q})")).unwrap_or_default()
+}
+
+/// Access section: function URLs (auth NONE is public), the resource-based
+/// policy, and the runtime-update / recursion / code-signing settings.
+pub(super) fn lambda_access_lines(
+    state: Option<&crate::lazy::Lazy<crate::aws::services::lambda::LambdaAccess>>,
+) -> Vec<(String, String)> {
+    let mut rows = vec![("".to_string(), "".to_string())];
+    let a = match state {
+        None | Some(crate::lazy::Lazy::Loading) => {
+            rows.push(("  Loading…".to_string(), "".to_string()));
+            return rows;
+        }
+        Some(crate::lazy::Lazy::Error(e)) => {
+            rows.extend(error_rows(e));
+            return rows;
+        }
+        Some(crate::lazy::Lazy::Loaded(a)) => a,
+    };
+
+    rows.push(("Function URL".to_string(), "".to_string()));
+    if a.urls.is_empty() {
+        let v = if a.url_failed { "unknown — see ⚠ below" } else { "None" };
+        rows.push(("  URL".to_string(), v.to_string()));
+    }
+    for u in &a.urls {
+        rows.push(("  URL".to_string(), format!("{}{}", u.url, qualifier_suffix(u))));
+        rows.push((
+            "  Auth".to_string(),
+            if u.is_public() {
+                "⚠ NONE — public, anyone on the internet can invoke".to_string()
+            } else {
+                format!("✓ {}", u.auth_type)
+            },
+        ));
+        if let Some(m) = &u.invoke_mode {
+            rows.push(("  Invoke Mode".to_string(), m.clone()));
+        }
+        for (l, v) in &u.cors {
+            rows.push((format!("  CORS {l}"), v.clone()));
+        }
+        rows.push(("".to_string(), "".to_string()));
+    }
+
+    rows.push(("".to_string(), "".to_string()));
+    rows.push(("Resource Policy".to_string(), "".to_string()));
+    match &a.policy {
+        None if a.policy_failed => rows.push((
+            "".to_string(),
+            "Unknown — the policy couldn't be read (see ⚠ below)".to_string(),
+        )),
+        None => rows.push((
+            "".to_string(),
+            "No resource-based policy — only the function's own account can invoke it".to_string(),
+        )),
+        Some(doc) => {
+            if crate::aws::services::lambda::policy_allows_anyone(doc) {
+                rows.push((
+                    "  ⚠ a statement allows any principal with no condition".to_string(),
+                    "".to_string(),
+                ));
+            }
+            rows.push(("".to_string(), "".to_string()));
+            let pretty = crate::aws::services::iam::pretty_policy_document(doc);
+            for line in pretty.lines() {
+                rows.push((format!("  {line}"), "".to_string()));
+            }
+        }
+    }
+
+    rows.push(("".to_string(), "".to_string()));
+    rows.push(("Safeguards".to_string(), "".to_string()));
+    rows.push((
+        "  Runtime Updates".to_string(),
+        a.runtime_update.clone().unwrap_or_else(|| "—".to_string()),
+    ));
+    if let Some(v) = &a.runtime_version_arn {
+        rows.push(("  Runtime Version".to_string(), v.clone()));
+    }
+    rows.push((
+        "  Recursive Loops".to_string(),
+        match a.recursive_loop.as_deref() {
+            Some("Allow") => "⚠ Allow — a loop is not stopped".to_string(),
+            Some(o) => format!("✓ {o}"),
+            None => "—".to_string(),
+        },
+    ));
+    match &a.code_signing_arn {
+        None => rows.push((
+            "  Code Signing".to_string(),
+            if a.code_signing_failed { "unknown — see ⚠ below" } else { "None" }.to_string(),
+        )),
+        Some(arn) => {
+            rows.push(("  Code Signing".to_string(), arn.clone()));
+            if let Some(p) = &a.code_signing_policy {
+                rows.push(("  Untrusted Code".to_string(), p.clone()));
+            }
+            for p in &a.code_signing_publishers {
+                rows.push(("  Signing Profile".to_string(), p.clone()));
+            }
+        }
+    }
+
+    for w in &a.warnings {
+        rows.push(("".to_string(), "".to_string()));
+        rows.push((format!("  ⚠ {w}"), "".to_string()));
+    }
+    rows.push(("".to_string(), "".to_string()));
+    rows
+}
+
+#[cfg(test)]
+mod access_tests {
+    use super::*;
+    use crate::aws::services::lambda::{LambdaAccess, LambdaFunctionUrl};
+    use crate::lazy::Lazy;
+
+    fn text(rows: &[(String, String)]) -> String {
+        rows.iter().map(|(k, v)| format!("{k}{v}\n")).collect()
+    }
+
+    #[test]
+    fn the_access_tab_covers_loading_error_and_loaded() {
+        assert!(text(&lambda_access_lines(None)).contains("Loading…"));
+        assert!(text(&lambda_access_lines(Some(&Lazy::Loading))).contains("Loading…"));
+        let e = Lazy::Error("denied".to_string());
+        assert!(text(&lambda_access_lines(Some(&e))).contains("denied"));
+        let l = Lazy::Loaded(LambdaAccess::default());
+        let t = text(&lambda_access_lines(Some(&l)));
+        assert!(t.contains("No resource-based policy") && t.contains("None"));
+    }
+
+    #[test]
+    fn a_failed_call_reads_as_unknown_never_as_none() {
+        let a = LambdaAccess {
+            url_failed: true,
+            policy_failed: true,
+            code_signing_failed: true,
+            ..Default::default()
+        };
+        let t = text(&lambda_access_lines(Some(&Lazy::Loaded(a))));
+        assert!(!t.contains("No resource-based policy"), "{t}");
+        assert!(t.contains("policy couldn't be read"));
+        assert_eq!(t.matches("unknown — see ⚠ below").count(), 2, "{t}");
+    }
+
+    #[test]
+    fn a_public_function_url_is_flagged_and_a_policy_is_pretty_printed() {
+        let a = LambdaAccess {
+            urls: vec![LambdaFunctionUrl {
+                url: "https://abc.lambda-url.us-east-1.on.aws/".into(),
+                auth_type: "NONE".into(),
+                cors: vec![("Origins".into(), "*".into())],
+                ..Default::default()
+            }],
+            policy: Some(r#"{"Statement":[{"Effect":"Allow","Principal":"*","Action":"lambda:InvokeFunction"}]}"#.into()),
+            recursive_loop: Some("Allow".into()),
+            ..Default::default()
+        };
+        let l = Lazy::Loaded(a);
+        let t = text(&lambda_access_lines(Some(&l)));
+        assert!(t.contains("⚠ NONE"));
+        assert!(t.contains("CORS Origins"));
+        assert!(t.contains("any principal with no condition"));
+        assert!(t.contains("\"Effect\": \"Allow\""));
+        assert!(t.contains("⚠ Allow"));
     }
 }

@@ -12,7 +12,7 @@ DynamoDB is a managed key-value and document database. You choose a key for each
 
 ## In neboto
 
-- One list of tables. The pane has Overview, Indexes, Capacity and Tags. TTL and Tags are fetched when you open them.
+- One list of tables. The pane has Overview, Indexes, Capacity, Backups and Tags. TTL, point-in-time recovery, backups and Tags are fetched when you open them. Global table replicas show on the Overview.
 - Overview shows status, billing mode, approximate item count and size (which DynamoDB refreshes only about every six hours), the keys and whether a stream is on.
 - Indexes lists each index with its keys, projection and status. Capacity shows the table and per-index capacity.
 - **o** opens the item browser. You type one query line, and neboto compiles it to a Query when the keys allow it and to a Scan otherwise. The plan line says which, and why, with an estimate of the read cost. The browser only reads.

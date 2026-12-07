@@ -12,7 +12,7 @@ Elastic Beanstalk deploys and runs web apps and workers for you. You upload your
 
 ## In neboto
 
-- **Environments**: Overview, Health, Events, Configuration, Resources and Tags. Health, Events, Configuration and Resources are fetched when you open them. Cluster Mode environments show their EKS cluster, which Enter jumps to.
+- **Environments**: Overview, Health, Events, Configuration, Resources and Tags. Health, Events, Configuration and Resources are fetched when you open them. Health also lists each instance's health, causes and load (enhanced health reporting only) and any pending managed platform updates with their window. Cluster Mode environments show their EKS cluster, which Enter jumps to.
 - **Applications**: Overview, Environments, Versions and Tags.
 - **Versions**: newest first, up to a cap, with a warning when cut. The Source section shows where the bundle or image comes from.
 - Terminated environments are left out.

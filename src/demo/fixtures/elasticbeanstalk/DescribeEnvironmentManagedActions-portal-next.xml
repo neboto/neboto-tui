@@ -1,0 +1,6 @@
+<DescribeEnvironmentManagedActionsResponse xmlns="http://elasticbeanstalk.amazonaws.com/docs/2010-12-01/">
+  <DescribeEnvironmentManagedActionsResult>
+    <ManagedActions/>
+  </DescribeEnvironmentManagedActionsResult>
+  <ResponseMetadata><RequestId>neboto-demo</RequestId></ResponseMetadata>
+</DescribeEnvironmentManagedActionsResponse>

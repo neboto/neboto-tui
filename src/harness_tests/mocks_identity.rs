@@ -252,6 +252,17 @@ pub(super) fn mocks() -> Vec<Mock> {
             }),
         ),
         (
+            ServiceType::Cognito,
+            "CognitoIdentityPool",
+            Box::new(svc::cognito::CognitoIdentityPool {
+                id: "us-east-1:00000000-0000-0000-0000-000000000000".to_string(),
+                name: "mock-identity-pool".to_string(),
+                allow_unauthenticated: false,
+                providers: vec!["cognito: cognito-idp.us-east-1.amazonaws.com/us-east-1_mockpool".to_string()],
+                tags: HashMap::new(),
+            }),
+        ),
+        (
             ServiceType::Ram,
             "RamResourceShare",
             Box::new(svc::ram::RamResourceShare::from_sdk(

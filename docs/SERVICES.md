@@ -252,6 +252,18 @@ the service you're touching.
   ARNs so they can't fall through to a "function named layer" jump. Not
   fetched: `GetLayerVersionPolicy` (who a version is shared with) — one call
   per version; a follow-up if wanted.
+  **Access section (#397)** — one lazy bundle (`fetch_lambda_access`,
+  `lazy.lambda_access`, ARN-keyed), each call best-effort: function URLs
+  (`ListFunctionUrlConfigs` — the unqualified URL plus one per alias; auth
+  `NONE` = public, flagged `⚠` here and on the Overview, which shares the
+  hook for that reason), the resource policy (`GetPolicy`, unqualified
+  function only — alias policies are not read; `ResourceNotFound` = none,
+  shown pretty-printed, with a `⚠` when a statement allows `*` with no
+  Condition — the URL's own `FunctionUrlAuthType` grant has a Condition so
+  it isn't double-flagged), runtime update mode, recursive-loop guard and
+  code signing (`GetFunctionCodeSigningConfig` + `GetCodeSigningConfig`).
+  Appended last so existing section digits don't move. Not built: layer
+  version policies, account settings, capacity providers (#397).
   - **`d` download menu** (`lambda_download_menu.rs`, either pane, any
     section): a version line (`$LATEST`, then aliases by name, then
     published versions newest first — `ListAliases` +
@@ -860,6 +872,12 @@ the service you're touching.
   add-on that owns the association, and it was once shown as the Role. The
   role (and a cross-account `target_role_arn`) needs one
   `DescribePodIdentityAssociation` per association (`buffered(8)`).
+- **DynamoDB PITR, replicas, backups** (#403) — global-table replicas come
+  from `DescribeTable`'s `Replicas` (no extra call, Overview group). PITR is
+  `DescribeContinuousBackups` on the Overview's hook (shared with TTL); the
+  Backups section adds `ListBackups` (newest 50, `LastEvaluatedBackupArn`
+  paging). `ListGlobalTables` is skipped: it is the legacy 2017 API and
+  v2 tables show up in `Replicas` anyway.
 - **DynamoDB item browser** (`o`, `i` until v0.15; `ddb_item_browser.rs`; the language is
   `dynamodb/query.rs`) — one query line, compiled per keystroke into a Query
   or a Scan; the plan line under it shows which and why. Things the API
@@ -1242,6 +1260,19 @@ the service you're touching.
 - **Transfer Family** (`@transfer`) — N+1 streaming load (`DescribeServer` per
   server); Users lazy. `m` metrics (`AWS/Transfer`, dim `ServerId`):
   bytes/files in+out and on-upload workflow success/failure.
+- **Cognito Security / Federation / identity-pool Roles** (#419) — three lazy
+  sections. Security = `GetUserPoolMfaConfig` + `DescribeRiskConfiguration`
+  (pool level: no client id, so per-client overrides are not shown); each half
+  fails alone as a `⚠` row, and an unconfigured pool reads "Not configured".
+  SMS/email message templates and the SMS external id are left out; the SMS
+  SNS role ARN is shown (it jumps). Federation = `ListIdentityProviders`
+  (name + type only) + `ListResourceServers` with scopes, capped at
+  `MAX_COGNITO_FEDERATION`. **`DescribeIdentityProvider` is never called**:
+  its `ProviderDetails` can include the provider's client secret. The identity
+  pool became a split pane (Overview / Roles / Tags): Roles =
+  `GetIdentityPoolRoles`, the authenticated and unauthenticated role ARNs
+  (jump to IAM) plus per-provider role mappings (Token or Rules). Log delivery
+  and multi-region replicas were left out.
 - **Cognito user-pool Groups** (#106) — a lazy section on the **pool**
   pane, inverted from the group side: `ListGroups` (capped
   `MAX_COGNITO_GROUPS=50`) + one `ListUsersInGroup` page per group
@@ -1790,7 +1821,14 @@ the service you're touching.
   envs, links) / **Health** (lazy `DescribeEnvironmentHealth` with
   `AttributeNames=All`; it **needs enhanced health reporting** and errors
   otherwise — the trigger rewrites that error to say so; Cluster envs report
-  no per-instance health by design) / **Events** (lazy `DescribeEvents`, one
+  no per-instance health by design; the same section also lists
+  `DescribeInstancesHealth` (paged, capped at `MAX_INSTANCES_HEALTH`, worst
+  first, `Instance` rows jump to EC2 via the generic `i-` classifier) and
+  `DescribeEnvironmentManagedActions` (pending platform updates + window) in
+  one lazy `eb_health_detail`. Each half fails on its own into an inline row;
+  basic-health "enhanced" errors and Cluster envs (call skipped) render an
+  explanatory `·` row, not an error. Managed actions are still queried for
+  Cluster envs — unverified against a live Cluster Mode env) / **Events** (lazy `DescribeEvents`, one
   page of `MAX_EVENTS`, newest first as returned) / **Configuration** (lazy
   `DescribeConfigurationSettings`, grouped by namespace (+ resource name);
   Cluster envs show `aws:elasticbeanstalk:eks*` — the **cluster / node /
@@ -2727,6 +2765,14 @@ the service you're touching.
   `WarmPoolConfiguration` — that's `Ok(None)`, "No warm pool", not an error.
   An unset `MaxGroupPreparedCapacity` means "the group's max size", which is
   how it's rendered. Warm instances use the Instances section's table shape.
+- **Auto Scaling Scaling section** (#399) — lazy, keyed by group name: four
+  independent calls (`DescribePolicies`, `DescribeScheduledActions`,
+  `DescribeInstanceRefreshes` capped at the newest 10, and
+  `DescribeNotificationConfigurations`, grouped per topic) kept as separate
+  `Result`s in `AsgScaling`. Policy alarm rows carry the alarm ARN as the
+  value, so the generic ARN classifier jumps to the Alarms tab. A policy
+  with no `Enabled` is on. Rejected: the predictive scaling forecast
+  (`GetPredictiveScalingForecast`), low value for a read-only browser.
 - **EC2 instance Load Balancing section** (key 4,
   `elb::fetch_instance_lb_membership`) — "is this instance behind a load
   balancer?". **There is no reverse API** (nothing answers "which target
@@ -2762,6 +2808,21 @@ the service you're touching.
   credits, nor `trn` — and not terminated; a no-op for everything else, so
   no row and no call).
   The credit *balance* is CloudWatch `CPUCreditBalance` and belongs on `m`.
+- **EC2 instance Health + EBS volume Modification** (#398) — the instance
+  Overview's on-enter hook (`trigger_ec2_overview_load`, which also fires CPU
+  credits) lazily runs `DescribeInstanceStatus` for **running** instances
+  only: without `IncludeAllInstances` AWS returns no row for anything else,
+  so other states make no call. Rows: system / instance / attached-EBS status
+  (`impaired` is `✗`, `insufficient-data` / `initializing` `⚠`) and each
+  scheduled event (retirement, reboot…) with its window. `Loaded(None)` is
+  "not reported yet" (first minutes after launch). Rejected: batching at list
+  time (a call per 100 ids on every load and watch tick, for data that's
+  stale in a minute and only read from one pane). The EBS volume Overview
+  likewise lazily runs `DescribeVolumesModifications` and shows rows only
+  when a modification is on record (AWS keeps it ~24h after it completes);
+  none is the normal case and renders nothing. Not verified against a real
+  account. Left for later: instance type specs (`DescribeInstanceTypes`),
+  event windows, snapshot lock / tier, Recycle Bin, AMI references, EIP PTR.
 - **EBS / AMIs / Snapshots / Launch Templates** — EC2 sub-tabs (keys 3, 5–7),
   **self-owned only**. Cross-jumps: `snap-`→Snapshots, `vol-`→EBS, `i-`→instance.
 - **ENIs** — EC2 sub-tab (`Ec2View::NetworkInterfaces`, key 4): paginated

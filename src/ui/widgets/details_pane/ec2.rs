@@ -175,6 +175,7 @@ pub fn ec2_section_lines(
     profile_roles: Option<&crate::lazy::Lazy<Vec<crate::aws::services::ec2::InstanceProfileRole>>>,
     ssm_status: Option<crate::aws::services::ec2::SsmInstanceStatus>,
     credit_spec: Option<&crate::lazy::Lazy<String>>,
+    status: Option<&Lazy<Option<crate::aws::services::ec2::InstanceStatusInfo>>>,
     user_data: Option<&crate::lazy::Lazy<Option<String>>>,
     console: Option<&crate::lazy::Lazy<Option<crate::aws::services::ec2::ConsoleOutput>>>,
     lb: Option<&Lazy<crate::aws::services::elb::InstanceLbInfo>>,
@@ -182,7 +183,7 @@ pub fn ec2_section_lines(
     enrollment: Option<&crate::aws::services::computeoptimizer::CoEnrollment>,
 ) -> Vec<(String, String)> {
     match section {
-        Ec2InstanceDetailSection::Overview => ec2_details_lines(instance, ssm_status, credit_spec),
+        Ec2InstanceDetailSection::Overview => ec2_details_lines(instance, ssm_status, credit_spec, status),
         Ec2InstanceDetailSection::Security => ec2_security_lines(instance, profile_roles),
         Ec2InstanceDetailSection::Networking => ec2_networking_lines(instance),
         Ec2InstanceDetailSection::LoadBalancing => ec2_load_balancing_lines(lb),
@@ -390,6 +391,94 @@ pub(super) fn ec2_console_lines(
     rows
 }
 
+/// Health block for a running instance: the three status checks and any
+/// scheduled events. `Loaded(None)` is AWS answering with no status row, which
+/// happens in the first moments after launch.
+pub(super) fn ec2_status_rows(
+    status: Option<&Lazy<Option<crate::aws::services::ec2::InstanceStatusInfo>>>,
+) -> Vec<(String, String)> {
+    let mut rows: Vec<(String, String)> = Vec::new();
+    rows.push((String::new(), String::new()));
+    rows.push(("Health".to_string(), String::new()));
+    match status {
+        None | Some(Lazy::Loading) => rows.push(("  Status Checks".to_string(), "Loading…".to_string())),
+        Some(Lazy::Error(e)) => rows.extend(error_rows(e)),
+        Some(Lazy::Loaded(None)) => {
+            rows.push(("  Status Checks".to_string(), "not reported yet".to_string()))
+        }
+        Some(Lazy::Loaded(Some(info))) => {
+            for (label, check) in [
+                ("  System Status", &info.system),
+                ("  Instance Status", &info.instance),
+                ("  Attached EBS", &info.attached_ebs),
+            ] {
+                let Some(c) = check else { continue };
+                let mark = match c.status.as_str() {
+                    "ok" => "✓",
+                    "impaired" => "✗",
+                    "insufficient-data" | "initializing" => "⚠",
+                    _ => "",
+                };
+                let mut v = if mark.is_empty() { c.status.clone() } else { format!("{mark} {}", c.status) };
+                if !c.details.is_empty() {
+                    v.push_str(&format!(" ({})", c.details.join(", ")));
+                }
+                rows.push((label.to_string(), v));
+            }
+            if info.events.is_empty() {
+                rows.push(("  Scheduled Events".to_string(), "none".to_string()));
+            }
+            for e in &info.events {
+                let when = match (&e.not_before, &e.not_after) {
+                    (Some(a), Some(b)) => format!("{a} → {b}"),
+                    (Some(a), None) => format!("from {a}"),
+                    _ => String::new(),
+                };
+                let mut v = format!("⚠ {}", e.code);
+                if !when.is_empty() {
+                    v.push_str(&format!(" · {when}"));
+                }
+                rows.push(("  Scheduled Event".to_string(), v));
+                if !e.description.is_empty() {
+                    rows.push((format!("    {}", e.description), String::new()));
+                }
+            }
+        }
+    }
+    rows
+}
+
+/// Overview rows for the volume's latest modification. Nothing while loading
+/// or when there is none: most volumes never had one, so a row would be noise.
+pub(super) fn ebs_modification_rows(
+    modification: Option<&Lazy<Option<crate::aws::services::ec2::VolumeModification>>>,
+) -> Vec<(String, String)> {
+    match modification {
+        None | Some(Lazy::Loaded(None)) => Vec::new(),
+        Some(Lazy::Loading) => vec![("Modification".to_string(), "Loading…".to_string())],
+        Some(Lazy::Error(e)) => error_rows(e),
+        Some(Lazy::Loaded(Some(m))) => {
+            let mut state = match m.state.as_str() {
+                "modifying" | "optimizing" => format!("⚠ {}", m.state),
+                "failed" => format!("✗ {}", m.state),
+                "completed" => format!("✓ {}", m.state),
+                other => other.to_string(),
+            };
+            if let Some(p) = m.progress {
+                state.push_str(&format!(" · {p}%"));
+            }
+            let mut rows = vec![("Modification".to_string(), state)];
+            if !m.changes.is_empty() {
+                rows.push(("  Change".to_string(), m.changes.join(", ")));
+            }
+            if let Some(msg) = &m.status_message {
+                rows.push(("  Message".to_string(), msg.clone()));
+            }
+            rows
+        }
+    }
+}
+
 /// Age of a console capture relative to now: "2m ago", "3h ago", "5d ago".
 pub(super) fn console_age(captured_secs: i64) -> String {
     let now = std::time::SystemTime::now()
@@ -412,6 +501,7 @@ pub(super) fn ec2_details_lines(
     instance: &Ec2Instance,
     ssm_status: Option<crate::aws::services::ec2::SsmInstanceStatus>,
     credit_spec: Option<&crate::lazy::Lazy<String>>,
+    status: Option<&Lazy<Option<crate::aws::services::ec2::InstanceStatusInfo>>>,
 ) -> Vec<(String, String)> {
     let mut rows: Vec<(String, String)> = Vec::new();
 
@@ -450,6 +540,9 @@ pub(super) fn ec2_details_lines(
         None => "Not managed".to_string(),
     };
     rows.push(("  SSM".to_string(), ssm_label));
+    if instance.state == "running" {
+        rows.extend(ec2_status_rows(status));
+    }
 
     rows.push(("".to_string(), "".to_string()));
     rows.push(("Network".to_string(), "".to_string()));
@@ -1034,6 +1127,7 @@ pub fn ebs_volume_section_lines(
     vol: &crate::aws::services::ec2::EbsVolume,
     section: EbsVolumeDetailSection,
     snapshots: Option<&crate::lazy::Lazy<Vec<crate::aws::services::ec2::EbsSnapshot>>>,
+    modification: Option<&Lazy<Option<crate::aws::services::ec2::VolumeModification>>>,
     optimizer: Option<&Lazy<Option<crate::aws::services::computeoptimizer::OptimizerRec>>>,
     enrollment: Option<&crate::aws::services::computeoptimizer::CoEnrollment>,
 ) -> Vec<(String, String)> {
@@ -1069,6 +1163,7 @@ pub fn ebs_volume_section_lines(
                 // snap- source → jumps to the Snapshots sub-tab.
                 rows.push(("Source Snapshot".to_string(), s.clone()));
             }
+            rows.extend(ebs_modification_rows(modification));
             rows
         }
         EbsVolumeDetailSection::Attachments => {
@@ -1763,5 +1858,84 @@ mod fast_restore_tests {
         assert_eq!(rows[0].1, "⚠ on in 1 AZ · billed per AZ-hour");
         let all = snapshot_fast_restore_rows(Some(&azs(&[("us-east-1a", "disabling")])));
         assert_eq!(all[0].1, "disabling");
+    }
+}
+
+#[cfg(test)]
+mod status_and_modification_tests {
+    use super::{ebs_modification_rows, ec2_status_rows};
+    use crate::aws::services::ec2::{
+        InstanceStatusInfo, ScheduledEvent, StatusCheck, VolumeModification,
+    };
+    use crate::lazy::Lazy;
+
+    fn check(status: &str, detail: &str) -> Option<StatusCheck> {
+        Some(StatusCheck { status: status.into(), details: vec![detail.into()] })
+    }
+
+    fn info(system: &str, events: Vec<ScheduledEvent>) -> InstanceStatusInfo {
+        InstanceStatusInfo {
+            system: check(system, "reachability: passed"),
+            instance: check("ok", "reachability: passed"),
+            attached_ebs: None,
+            events,
+        }
+    }
+
+    fn text(rows: &[(String, String)]) -> String {
+        rows.iter().map(|(k, v)| format!("{k}|{v}")).collect::<Vec<_>>().join("\n")
+    }
+
+    #[test]
+    fn status_rows_cover_loading_error_and_not_reported() {
+        assert!(text(&ec2_status_rows(None)).contains("Loading…"));
+        assert!(text(&ec2_status_rows(Some(&Lazy::Loading))).contains("Loading…"));
+        assert!(text(&ec2_status_rows(Some(&Lazy::Error("denied".into())))).contains("denied"));
+        assert!(text(&ec2_status_rows(Some(&Lazy::Loaded(None)))).contains("not reported yet"));
+    }
+
+    #[test]
+    fn an_impaired_check_is_marked_and_a_healthy_one_is_not() {
+        let bad = Lazy::Loaded(Some(info("impaired", vec![])));
+        let t = text(&ec2_status_rows(Some(&bad)));
+        assert!(t.contains("System Status|✗ impaired (reachability: passed)"), "{t}");
+        assert!(t.contains("Instance Status|✓ ok"), "{t}");
+        assert!(t.contains("Scheduled Events|none"), "{t}");
+        assert!(!t.contains("Attached EBS"), "{t}");
+    }
+
+    #[test]
+    fn a_scheduled_event_shows_its_code_window_and_description() {
+        let ev = ScheduledEvent {
+            code: "instance-retirement".into(),
+            description: "Retiring".into(),
+            not_before: Some("2026-12-14".into()),
+            not_after: None,
+        };
+        let loaded = Lazy::Loaded(Some(info("ok", vec![ev])));
+        let t = text(&ec2_status_rows(Some(&loaded)));
+        assert!(t.contains("Scheduled Event|⚠ instance-retirement · from 2026-12-14"), "{t}");
+        assert!(t.contains("Retiring"), "{t}");
+    }
+
+    #[test]
+    fn modification_rows_stay_quiet_unless_there_is_one() {
+        assert!(ebs_modification_rows(None).is_empty());
+        assert!(ebs_modification_rows(Some(&Lazy::Loaded(None))).is_empty());
+        assert!(text(&ebs_modification_rows(Some(&Lazy::Loading))).contains("Loading…"));
+        assert!(text(&ebs_modification_rows(Some(&Lazy::Error("nope".into())))).contains("nope"));
+    }
+
+    #[test]
+    fn an_in_flight_modification_shows_progress_and_the_changes() {
+        let m = VolumeModification {
+            state: "optimizing".into(),
+            progress: Some(42),
+            status_message: None,
+            changes: vec!["size 50 GiB → 100 GiB".into(), "type gp2 → gp3".into()],
+        };
+        let t = text(&ebs_modification_rows(Some(&Lazy::Loaded(Some(m)))));
+        assert!(t.contains("Modification|⚠ optimizing · 42%"), "{t}");
+        assert!(t.contains("Change|size 50 GiB → 100 GiB, type gp2 → gp3"), "{t}");
     }
 }

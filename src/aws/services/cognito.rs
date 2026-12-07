@@ -500,6 +500,323 @@ pub async fn fetch_cognito_groups(idp: IdpClient, pool_id: String) -> Result<Cog
     Ok(CognitoGroups { groups, truncated })
 }
 
+// ── Security & Federation (lazy, per user pool) ──────────────────────────────
+
+/// Identity providers / resource servers listed per pool; the section says so
+/// when the cap is hit.
+pub const MAX_COGNITO_FEDERATION: usize = 100;
+/// IP ranges shown inline per risk-exception list before "+N more".
+const MAX_IP_RANGES_SHOWN: usize = 10;
+
+/// MFA settings from `GetUserPoolMfaConfig`. The SMS and email message
+/// templates and the SMS external id are left out; the SNS role ARN is a
+/// reference, shown as is.
+#[derive(Debug, Clone, Default)]
+pub struct CognitoMfa {
+    /// `OFF` / `ON` / `OPTIONAL`.
+    pub mode: String,
+    pub totp: bool,
+    pub sms: bool,
+    /// The IAM role Cognito assumes to send SMS (jumpable).
+    pub sms_role_arn: Option<String>,
+    pub email: bool,
+    /// (relying party id, user verification, factor configuration).
+    pub webauthn: Option<(String, String, String)>,
+}
+
+impl CognitoMfa {
+    pub(crate) fn from_sdk(
+        r: &aws_sdk_cognitoidentityprovider::operation::get_user_pool_mfa_config::GetUserPoolMfaConfigOutput,
+    ) -> Self {
+        Self {
+            mode: r.mfa_configuration().map(|m| m.as_str().to_string()).unwrap_or_else(|| "OFF".into()),
+            totp: r.software_token_mfa_configuration().is_some_and(|t| t.enabled()),
+            sms: r.sms_mfa_configuration().is_some(),
+            sms_role_arn: r
+                .sms_mfa_configuration()
+                .and_then(|s| s.sms_configuration())
+                .map(|c| c.sns_caller_arn().to_string())
+                .filter(|a| !a.is_empty()),
+            email: r.email_mfa_configuration().is_some(),
+            webauthn: r.web_authn_configuration().map(|w| {
+                (
+                    w.relying_party_id().unwrap_or("—").to_string(),
+                    w.user_verification().map(|u| u.as_str().to_string()).unwrap_or_else(|| "—".into()),
+                    w.factor_configuration().map(|f| f.as_str().to_string()).unwrap_or_else(|| "—".into()),
+                )
+            }),
+        }
+    }
+}
+
+/// Pool-level threat protection from `DescribeRiskConfiguration`. Empty
+/// (`configured() == false`) when nothing was ever set.
+#[derive(Debug, Clone, Default)]
+pub struct CognitoRisk {
+    /// Compromised-credentials event types checked (SIGN_IN, ...).
+    pub compromised_events: Vec<String>,
+    pub compromised_action: Option<String>,
+    /// (risk level, action, notify) for LOW / MEDIUM / HIGH.
+    pub takeover: Vec<(String, String, bool)>,
+    pub blocked_ips: Vec<String>,
+    pub skipped_ips: Vec<String>,
+}
+
+impl CognitoRisk {
+    pub fn configured(&self) -> bool {
+        self.compromised_action.is_some()
+            || !self.takeover.is_empty()
+            || !self.blocked_ips.is_empty()
+            || !self.skipped_ips.is_empty()
+    }
+
+    pub(crate) fn from_sdk(r: &aws_sdk_cognitoidentityprovider::types::RiskConfigurationType) -> Self {
+        let mut out = Self::default();
+        if let Some(c) = r.compromised_credentials_risk_configuration() {
+            out.compromised_events = c.event_filter().iter().map(|e| e.as_str().to_string()).collect();
+            out.compromised_action = c.actions().map(|a| a.event_action().as_str().to_string());
+        }
+        if let Some(a) = r.account_takeover_risk_configuration().and_then(|t| t.actions()) {
+            for (level, act) in [("Low", a.low_action()), ("Medium", a.medium_action()), ("High", a.high_action())] {
+                if let Some(act) = act {
+                    out.takeover.push((level.to_string(), act.event_action().as_str().to_string(), act.notify()));
+                }
+            }
+        }
+        if let Some(x) = r.risk_exception_configuration() {
+            out.blocked_ips = x.blocked_ip_range_list().to_vec();
+            out.skipped_ips = x.skipped_ip_range_list().to_vec();
+        }
+        out
+    }
+}
+
+/// What a user pool's Security section shows. Each half fails on its own.
+#[derive(Debug, Clone)]
+pub struct CognitoSecurity {
+    pub mfa: std::result::Result<CognitoMfa, String>,
+    pub risk: std::result::Result<CognitoRisk, String>,
+}
+
+/// MFA configuration plus pool-level threat protection (no client id, so the
+/// pool default, not a per-client override). Both calls are read-only.
+pub async fn fetch_cognito_security(idp: IdpClient, pool_id: String) -> Result<CognitoSecurity> {
+    let mfa = idp
+        .get_user_pool_mfa_config()
+        .user_pool_id(&pool_id)
+        .send()
+        .await
+        .map(|r| CognitoMfa::from_sdk(&r))
+        .map_err(|e| crate::error::sdk_error_message(&e));
+    let risk = idp
+        .describe_risk_configuration()
+        .user_pool_id(&pool_id)
+        .send()
+        .await
+        .map(|r| r.risk_configuration().map(CognitoRisk::from_sdk).unwrap_or_default())
+        .map_err(|e| crate::error::sdk_error_message(&e));
+    Ok(CognitoSecurity { mfa, risk })
+}
+
+/// An identity provider: name and type only. `DescribeIdentityProvider` is
+/// never called — its `ProviderDetails` can carry the provider's client secret.
+#[derive(Debug, Clone)]
+pub struct CognitoIdp {
+    pub name: String,
+    pub kind: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct CognitoResourceServer {
+    pub identifier: String,
+    pub name: String,
+    /// (scope name, description).
+    pub scopes: Vec<(String, String)>,
+}
+
+#[derive(Debug, Clone)]
+pub struct CognitoFederation {
+    pub providers: std::result::Result<Vec<CognitoIdp>, String>,
+    pub providers_truncated: bool,
+    pub servers: std::result::Result<Vec<CognitoResourceServer>, String>,
+    pub servers_truncated: bool,
+}
+
+/// Identity providers (name + type) and OAuth resource servers with their
+/// scopes, each capped at `MAX_COGNITO_FEDERATION`. Each half fails alone.
+pub async fn fetch_cognito_federation(idp: IdpClient, pool_id: String) -> Result<CognitoFederation> {
+    let mut providers = Vec::new();
+    let mut providers_truncated = false;
+    let mut provider_err = None;
+    let mut token: Option<String> = None;
+    loop {
+        match idp
+            .list_identity_providers()
+            .user_pool_id(&pool_id)
+            .max_results(60)
+            .set_next_token(token.clone())
+            .send()
+            .await
+        {
+            Err(e) => {
+                provider_err = Some(crate::error::sdk_error_message(&e));
+                break;
+            }
+            Ok(page) => {
+                providers.extend(page.providers().iter().map(|p| CognitoIdp {
+                    name: p.provider_name().unwrap_or_default().to_string(),
+                    kind: p.provider_type().map(|t| t.as_str().to_string()).unwrap_or_default(),
+                }));
+                token = next_page_token(page.next_token(), &token);
+                if capped(providers.len(), token.is_some()) {
+                    providers_truncated = true;
+                    providers.truncate(MAX_COGNITO_FEDERATION);
+                    break;
+                }
+                if token.is_none() {
+                    break;
+                }
+            }
+        }
+    }
+
+    let mut servers = Vec::new();
+    let mut servers_truncated = false;
+    let mut server_err = None;
+    let mut token: Option<String> = None;
+    loop {
+        match idp
+            .list_resource_servers()
+            .user_pool_id(&pool_id)
+            .max_results(50)
+            .set_next_token(token.clone())
+            .send()
+            .await
+        {
+            Err(e) => {
+                server_err = Some(crate::error::sdk_error_message(&e));
+                break;
+            }
+            Ok(page) => {
+                servers.extend(page.resource_servers().iter().map(|s| CognitoResourceServer {
+                    identifier: s.identifier().unwrap_or_default().to_string(),
+                    name: s.name().unwrap_or_default().to_string(),
+                    scopes: s
+                        .scopes()
+                        .iter()
+                        .map(|c| (c.scope_name().to_string(), c.scope_description().to_string()))
+                        .collect(),
+                }));
+                token = next_page_token(page.next_token(), &token);
+                if capped(servers.len(), token.is_some()) {
+                    servers_truncated = true;
+                    servers.truncate(MAX_COGNITO_FEDERATION);
+                    break;
+                }
+                if token.is_none() {
+                    break;
+                }
+            }
+        }
+    }
+    Ok(CognitoFederation {
+        providers: provider_err.map_or(Ok(providers), Err),
+        providers_truncated,
+        servers: server_err.map_or(Ok(servers), Err),
+        servers_truncated,
+    })
+}
+
+/// Whether a list stops at `MAX_COGNITO_FEDERATION`: more arrived than the
+/// cap, or exactly the cap with another page still to come.
+pub(crate) fn capped(len: usize, more_pages: bool) -> bool {
+    len > MAX_COGNITO_FEDERATION || (len == MAX_COGNITO_FEDERATION && more_pages)
+}
+
+/// Cap an IP-range list for one row: the first few, then "+N more".
+pub(crate) fn ip_ranges_summary(ranges: &[String]) -> String {
+    if ranges.len() <= MAX_IP_RANGES_SHOWN {
+        return ranges.join(", ");
+    }
+    format!("{} +{} more", ranges[..MAX_IP_RANGES_SHOWN].join(", "), ranges.len() - MAX_IP_RANGES_SHOWN)
+}
+
+// ── Identity pool roles (lazy, per identity pool) ────────────────────────────
+
+/// One role-mapping rule (`claim match value → role`).
+#[derive(Debug, Clone)]
+pub struct CognitoRoleRule {
+    pub claim: String,
+    pub match_type: String,
+    pub value: String,
+    pub role_arn: String,
+}
+
+/// A provider's role mapping (`Token` or `Rules`).
+#[derive(Debug, Clone)]
+pub struct CognitoRoleMapping {
+    pub provider: String,
+    pub kind: String,
+    pub ambiguous: Option<String>,
+    pub rules: Vec<CognitoRoleRule>,
+}
+
+#[derive(Debug, Clone)]
+pub struct CognitoIdentityRoles {
+    pub authenticated: Option<String>,
+    pub unauthenticated: Option<String>,
+    pub mappings: Vec<CognitoRoleMapping>,
+}
+
+impl CognitoIdentityRoles {
+    pub(crate) fn from_sdk(
+        r: &aws_sdk_cognitoidentity::operation::get_identity_pool_roles::GetIdentityPoolRolesOutput,
+    ) -> Self {
+        let role = |k: &str| r.roles().and_then(|m| m.get(k)).filter(|v| !v.is_empty()).cloned();
+        let mut mappings: Vec<CognitoRoleMapping> = r
+            .role_mappings()
+            .map(|m| {
+                m.iter()
+                    .map(|(provider, rm)| CognitoRoleMapping {
+                        provider: provider.clone(),
+                        kind: rm.r#type().as_str().to_string(),
+                        ambiguous: rm.ambiguous_role_resolution().map(|a| a.as_str().to_string()),
+                        rules: rm
+                            .rules_configuration()
+                            .map(|c| {
+                                c.rules()
+                                    .iter()
+                                    .map(|x| CognitoRoleRule {
+                                        claim: x.claim().to_string(),
+                                        match_type: x.match_type().as_str().to_string(),
+                                        value: x.value().to_string(),
+                                        role_arn: x.role_arn().to_string(),
+                                    })
+                                    .collect()
+                            })
+                            .unwrap_or_default(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        mappings.sort_by(|a, b| a.provider.cmp(&b.provider));
+        Self { authenticated: role("authenticated"), unauthenticated: role("unauthenticated"), mappings }
+    }
+}
+
+pub async fn fetch_cognito_identity_roles(
+    identity: IdentityClient,
+    pool_id: String,
+) -> Result<CognitoIdentityRoles> {
+    let r = identity
+        .get_identity_pool_roles()
+        .identity_pool_id(&pool_id)
+        .send()
+        .await
+        .map_err(|e| crate::error::Error::AwsSdk(crate::error::sdk_error_message(&e)))?;
+    Ok(CognitoIdentityRoles::from_sdk(&r))
+}
+
 // ── CognitoUserPool ──────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone)]
@@ -580,6 +897,17 @@ crate::sections! {
         Policies "Policies",
         Tags "Tags",
         Groups "Groups" => crate::app::App::trigger_cognito_groups_load,
+        Security "Security" => crate::app::App::trigger_cognito_security_load,
+        Federation "Federation" => crate::app::App::trigger_cognito_federation_load,
+    ]
+}
+
+crate::sections! {
+    pub enum CognitoIdentityPoolDetailSection,
+    pub static COGNITO_IDENTITY_POOL_SECTIONS = [
+        Overview "Overview",
+        Roles "Roles" => crate::app::App::trigger_cognito_identity_roles_load,
+        Tags "Tags",
     ]
 }
 
@@ -687,6 +1015,9 @@ impl CognitoIdentityPool {
 }
 
 impl Resource for CognitoIdentityPool {
+    fn detail_sections(&self) -> Option<&'static crate::sections::SectionDescriptor> {
+        Some(&COGNITO_IDENTITY_POOL_SECTIONS)
+    }
     fn id(&self) -> &str {
         &self.id
     }

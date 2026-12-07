@@ -1,0 +1,9 @@
+<DescribeNotificationConfigurationsResponse xmlns="http://autoscaling.amazonaws.com/doc/2011-01-01/">
+  <DescribeNotificationConfigurationsResult>
+    <NotificationConfigurations>
+      <member><AutoScalingGroupName>awseb-e-p0rtalstd1-stack-AWSEBAutoScalingGroup-7Q2W3E4R5T6Y</AutoScalingGroupName><TopicARN>arn:aws:sns:{{region}}:{{account}}:ops-alerts</TopicARN><NotificationType>autoscaling:EC2_INSTANCE_LAUNCH_ERROR</NotificationType></member>
+      <member><AutoScalingGroupName>awseb-e-p0rtalstd1-stack-AWSEBAutoScalingGroup-7Q2W3E4R5T6Y</AutoScalingGroupName><TopicARN>arn:aws:sns:{{region}}:{{account}}:ops-alerts</TopicARN><NotificationType>autoscaling:EC2_INSTANCE_TERMINATE_ERROR</NotificationType></member>
+    </NotificationConfigurations>
+  </DescribeNotificationConfigurationsResult>
+  <ResponseMetadata><RequestId>5e6f7a8b-demo-4c9d-0e1f-000000000013</RequestId></ResponseMetadata>
+</DescribeNotificationConfigurationsResponse>
