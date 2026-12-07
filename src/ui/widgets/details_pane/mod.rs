@@ -1384,6 +1384,12 @@ fn render_details_pane_inner(app: &App, area: Rect, frame: &mut Frame) {
         render_cognito_user_pool_split(app, pool, area, frame);
         return;
     }
+    if let Some(pool) = resource
+        .and_then(|r| r.as_any().downcast_ref::<crate::aws::services::cognito::CognitoIdentityPool>())
+    {
+        render_cognito_identity_pool_split(app, pool, area, frame);
+        return;
+    }
     if let Some(finding) = resource.and_then(|r| r.as_any().downcast_ref::<InspFinding>()) {
         render_insp_finding_split(app, finding, area, frame);
         return;

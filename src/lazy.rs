@@ -806,6 +806,12 @@ pub struct LazyStore {
     pub cognito_clients: LazyMap<Vec<crate::aws::services::cognito::CognitoAppClient>>,
     /// A user pool's groups and their members, keyed by pool id.
     pub cognito_groups: LazyMap<crate::aws::services::cognito::CognitoGroups>,
+    /// A user pool's MFA configuration + threat protection, keyed by pool id.
+    pub cognito_security: LazyMap<crate::aws::services::cognito::CognitoSecurity>,
+    /// A user pool's identity providers + resource servers, keyed by pool id.
+    pub cognito_federation: LazyMap<crate::aws::services::cognito::CognitoFederation>,
+    /// An identity pool's IAM roles + role mappings, keyed by identity pool id.
+    pub cognito_identity_roles: LazyMap<crate::aws::services::cognito::CognitoIdentityRoles>,
     /// A backup plan's rules + selections, keyed by plan id.
     pub backup_plan_details: LazyMap<crate::aws::services::backup::BackupPlanDetails>,
     /// A vault's recovery points, keyed by vault name.

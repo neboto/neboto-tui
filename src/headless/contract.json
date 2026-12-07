@@ -628,12 +628,19 @@
       "Executions",
       "Tags"
     ],
+    "Cognito Identity Pool": [
+      "Overview",
+      "Roles",
+      "Tags"
+    ],
     "Cognito User Pool": [
       "Overview",
       "App Clients",
       "Policies",
       "Tags",
-      "Groups"
+      "Groups",
+      "Security",
+      "Federation"
     ],
     "Compliance": [
       "Overview",
