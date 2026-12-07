@@ -899,6 +899,8 @@ pub struct LazyStore {
     pub asg_activities: LazyMap<Vec<crate::aws::services::asg::ScalingActivity>>,
     /// An Auto Scaling group's lifecycle hooks + warm pool, keyed by group name.
     pub asg_lifecycle: LazyMap<crate::aws::services::asg::AsgLifecycle>,
+    /// An Auto Scaling group's policies, scheduled actions, instance refreshes and notifications, keyed by group name.
+    pub asg_scaling: LazyMap<crate::aws::services::asg::AsgScaling>,
 }
 
 impl LazyStore {
