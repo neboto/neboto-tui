@@ -15689,7 +15689,7 @@ impl App {
             async move {
                 crate::aws::services::cognito::fetch_cognito_security(client, pool_id)
                     .await
-                    .map_err(|e| format!("Security settings unavailable: {}", e))
+                    .map_err(|e| format!("Security settings unavailable: {}", e.message()))
             },
         );
     }
@@ -15711,7 +15711,7 @@ impl App {
             async move {
                 crate::aws::services::cognito::fetch_cognito_federation(client, pool_id)
                     .await
-                    .map_err(|e| format!("Federation settings unavailable: {}", e))
+                    .map_err(|e| format!("Federation settings unavailable: {}", e.message()))
             },
         );
     }
@@ -15733,7 +15733,7 @@ impl App {
             async move {
                 crate::aws::services::cognito::fetch_cognito_identity_roles(client, pool_id)
                     .await
-                    .map_err(|e| format!("Roles unavailable: {}", e))
+                    .map_err(|e| format!("Roles unavailable: {}", e.message()))
             },
         );
     }
