@@ -80,6 +80,11 @@ Dependabot refresh (#63) went through — but the shape can recur, so check
 arrive monthly as one `crates` PR; majors come one per PR (see
 `.github/dependabot.yml`).
 
+When you check out the monthly `crates` PR, run
+`scripts/sdk-coverage.py --since origin/main`. It lists the read operations
+the SDK crates gained, which is how new resource types show up (ECS gateways,
+FSx SnapMirror). File the ones worth having, or add them to #421.
+
 As of v0.15.0 only two *unmaintained* warnings are accepted (not
 vulnerabilities; nothing to patch): `pin-utils` (RUSTSEC-2026-0441, via
 `aws-smithy-http`, clears with an SDK bump) and `chrono` (RUSTSEC-2026-0543,
