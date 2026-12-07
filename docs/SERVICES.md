@@ -2633,6 +2633,21 @@ the service you're touching.
   enableDnsHostnames flags — a lazy per-VPC `DescribeVpcAttribute` pair
   (`lazy.vpc_dns_attrs`; triggered on drill-in too, since Overview is the
   default section).
+  - **Client VPN endpoints** (`ClientVpnEndpoint`, #420) — no 11th key: they
+    join tab 9 (VPN) by the pipe filter, since it is already where remote
+    access lives. Six sections: Overview (lazy, shares the rules hook so it
+    can say `⚠ N rule(s) let every client reach 0.0.0.0/0`; a failed rules
+    fetch reads `unknown — see ⚠ below`, never "no rules"), Authorization,
+    Routes, Networks, Connections (each one lazy per-endpoint `Describe…`,
+    keyed by endpoint id, capped: rules/routes 500, subnets 100, connections
+    200) and Tags. Auth is **references only** (directory id, SAML provider
+    ARN, ACM root-cert ARN; the ARNs jump through the generic classifier).
+    `Log Group` is a bare name, so `cvpn_row_jump_target` routes it to
+    CloudWatch. Status codes are lowercase-dashed (`pending-associate` is
+    "created, no subnet yet": can't connect). All timestamps are ISO strings,
+    formatted by `cvpn_ts`, not `DateTime`. The connections API returns
+    ended sessions too; live ones sort first. `cvpn-endpoint-` ids jump to
+    tab 9. No `m` metrics (`AWS/ClientVPN` would need its own spec).
   - **DHCP options sets** — eager Overview / VPCs / Tags split pane; the VPCs
     section filters sibling `Vpc` rows by `dhcp_options_id` (no fetch), and the
     VPC pane's Overview folds the resolved options in as a "DNS / DHCP" group

@@ -328,7 +328,7 @@ impl VpcView {
             VpcView::NetworkAcls => "NetworkAcl",
             // Grouped: the consumer side and the services this account publishes.
             VpcView::Endpoints => "VPC Endpoint|Endpoint Service",
-            VpcView::VpnConnections => "VPN Connection|VPN Gateway|Customer Gateway",
+            VpcView::VpnConnections => "VPN Connection|VPN Gateway|Customer Gateway|Client VPN Endpoint",
             VpcView::DhcpOptions => "DHCP Options"}
     }
 }
@@ -14915,6 +14915,93 @@ impl App {
         }
     }
 
+    fn selected_cvpn_endpoint_id(&self) -> Option<String> {
+        self.get_selected_resource()?
+            .as_any()
+            .downcast_ref::<crate::aws::services::vpc::ClientVpnEndpoint>()
+            .map(|e| e.id.clone())
+    }
+
+    /// A Client VPN endpoint's authorization rules (Overview + Authorization).
+    pub(crate) fn trigger_cvpn_rules_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        if let Some(id) = self.selected_cvpn_endpoint_id() {
+            let client = self.aws_clients.ec2_vpc_client();
+            self.trigger_lazy(
+                |app| &mut app.lazy.cvpn_rules,
+                id.clone(),
+                event_tx,
+                async move {
+                    crate::aws::services::vpc::fetch_cvpn_rules(&client, &id)
+                        .await
+                        .map_err(|e| format!("Authorization rules unavailable: {e}"))
+                },
+            );
+        }
+    }
+
+    pub(crate) fn trigger_cvpn_routes_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        if let Some(id) = self.selected_cvpn_endpoint_id() {
+            let client = self.aws_clients.ec2_vpc_client();
+            self.trigger_lazy(
+                |app| &mut app.lazy.cvpn_routes,
+                id.clone(),
+                event_tx,
+                async move {
+                    crate::aws::services::vpc::fetch_cvpn_routes(&client, &id)
+                        .await
+                        .map_err(|e| format!("Routes unavailable: {e}"))
+                },
+            );
+        }
+    }
+
+    pub(crate) fn trigger_cvpn_networks_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        if let Some(id) = self.selected_cvpn_endpoint_id() {
+            let client = self.aws_clients.ec2_vpc_client();
+            self.trigger_lazy(
+                |app| &mut app.lazy.cvpn_networks,
+                id.clone(),
+                event_tx,
+                async move {
+                    crate::aws::services::vpc::fetch_cvpn_targets(&client, &id)
+                        .await
+                        .map_err(|e| format!("Target networks unavailable: {e}"))
+                },
+            );
+        }
+    }
+
+    pub(crate) fn trigger_cvpn_connections_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        if let Some(id) = self.selected_cvpn_endpoint_id() {
+            let client = self.aws_clients.ec2_vpc_client();
+            self.trigger_lazy(
+                |app| &mut app.lazy.cvpn_connections,
+                id.clone(),
+                event_tx,
+                async move {
+                    crate::aws::services::vpc::fetch_cvpn_connections(&client, &id)
+                        .await
+                        .map_err(|e| format!("Connections unavailable: {e}"))
+                },
+            );
+        }
+    }
+
+    /// A Client VPN endpoint's `Log Group` row names a CloudWatch log group
+    /// (a bare name, not an ARN), so the generic classifier can't route it.
+    pub fn cvpn_row_jump_target(&self, key: &str, value: &str) -> Option<JumpTarget> {
+        let ep = self
+            .get_selected_resource()?
+            .as_any()
+            .downcast_ref::<crate::aws::services::vpc::ClientVpnEndpoint>()?;
+        let v = value.trim();
+        (key.trim() == "Log Group" && !v.is_empty() && ep.log_group.as_deref() == Some(v)).then(|| JumpTarget {
+            service: ServiceType::CloudWatch,
+            view: JumpView::Cw(CwView::LogGroups),
+            id: v.to_string(),
+        })
+    }
+
     fn is_selected_nat_gateway(&self) -> bool {
         self.get_selected_resource()
             .map(|r| r.as_any().is::<crate::aws::services::vpc::NatGateway>())
@@ -24062,6 +24149,7 @@ impl App {
                     .or_else(|| self.apigw_row_jump_target(k, v))
                     .or_else(|| self.cf_row_jump_target(k, v))
                     .or_else(|| self.ssm_row_jump_target(k, v))
+                    .or_else(|| self.cvpn_row_jump_target(k, v))
                     .or_else(|| self.r53_row_jump_target(k, v))
                     .or_else(|| self.rds_row_jump_target(k, v))
                     .or_else(|| self.org_row_jump_target(k, v))
@@ -29320,6 +29408,19 @@ impl App {
                 return crate::ui::widgets::details_pane::vpn_connection_section_lines(
                     vpn,
                     crate::aws::services::vpc::VpnConnectionDetailSection::from_index(self.detail_section_idx),
+                );
+            }
+            if let Some(ep) = resource
+                .as_any()
+                .downcast_ref::<crate::aws::services::vpc::ClientVpnEndpoint>()
+            {
+                return crate::ui::widgets::details_pane::client_vpn_endpoint_section_lines(
+                    ep,
+                    crate::aws::services::vpc::ClientVpnEndpointDetailSection::from_index(self.detail_section_idx),
+                    self.lazy.cvpn_rules.get(&ep.id),
+                    self.lazy.cvpn_routes.get(&ep.id),
+                    self.lazy.cvpn_networks.get(&ep.id),
+                    self.lazy.cvpn_connections.get(&ep.id),
                 );
             }
             if let Some(rule) = resource

@@ -1480,6 +1480,10 @@ fn render_details_pane_inner(app: &App, area: Rect, frame: &mut Frame) {
         render_vpn_connection_split(app, vpn, area, frame);
         return;
     }
+    if let Some(ep) = resource.and_then(|r| r.as_any().downcast_ref::<crate::aws::services::vpc::ClientVpnEndpoint>()) {
+        render_client_vpn_endpoint_split(app, ep, area, frame);
+        return;
+    }
     if let Some(rule) = resource.and_then(|r| r.as_any().downcast_ref::<ConfigRule>()) {
         render_config_rule_split(app, rule, area, frame);
         return;
@@ -3394,6 +3398,9 @@ pub fn resource_jump_target(
             if after("eigw-") {
                 return mk(ServiceType::VPC, JumpView::Vpc(VpcView::Gateways), tok);
             }
+            if after("cvpn-endpoint-") {
+                return mk(ServiceType::VPC, JumpView::Vpc(VpcView::VpnConnections), tok);
+            }
             if after("vgw-") {
                 return mk(
                     ServiceType::VPC,
@@ -4812,6 +4819,7 @@ fn jump_indicator(app: &App, key: &str, value: &str) -> Option<bool> {
         .or_else(|| app.apigw_row_jump_target(key, value))
         .or_else(|| app.cf_row_jump_target(key, value))
         .or_else(|| app.ssm_row_jump_target(key, value))
+        .or_else(|| app.cvpn_row_jump_target(key, value))
         .or_else(|| app.r53_row_jump_target(key, value))
         .or_else(|| app.rds_row_jump_target(key, value))
         .or_else(|| app.org_row_jump_target(key, value))

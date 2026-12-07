@@ -109,6 +109,14 @@ pub struct LazyStore {
     pub eps_connections: LazyMap<crate::aws::services::vpc::EpsConnections>,
     /// An endpoint service's allowed principals, keyed by `vpce-svc-` id.
     pub eps_permissions: LazyMap<Vec<crate::aws::services::vpc::EpsPermission>>,
+    /// A Client VPN endpoint's authorization rules, keyed by `cvpn-endpoint-` id.
+    pub cvpn_rules: LazyMap<crate::aws::services::vpc::CvpnList<crate::aws::services::vpc::CvpnRule>>,
+    /// A Client VPN endpoint's routes, keyed by endpoint id.
+    pub cvpn_routes: LazyMap<crate::aws::services::vpc::CvpnList<crate::aws::services::vpc::CvpnRoute>>,
+    /// A Client VPN endpoint's associated subnets, keyed by endpoint id.
+    pub cvpn_networks: LazyMap<crate::aws::services::vpc::CvpnList<crate::aws::services::vpc::CvpnTarget>>,
+    /// A Client VPN endpoint's connections, keyed by endpoint id.
+    pub cvpn_connections: LazyMap<crate::aws::services::vpc::CvpnList<crate::aws::services::vpc::CvpnConnection>>,
 
     // ── SSM ──────────────────────────────────────────────────────────────
     /// Parameter history + tags (one fetch, two sections), keyed by name.
