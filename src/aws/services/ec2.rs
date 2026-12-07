@@ -232,12 +232,29 @@ pub async fn fetch_volume_modification(
     client: aws_sdk_ec2::Client,
     volume_id: String,
 ) -> Result<Option<VolumeModification>> {
-    let resp = client
+    // A `volume-id` filter, not `VolumeIds`: asked by id, AWS answers a volume
+    // that was never modified with `InvalidVolumeModification.NotFound`
+    // instead of an empty list. Treat that code as "none" too, in case.
+    let resp = match client
         .describe_volumes_modifications()
-        .volume_ids(&volume_id)
+        .filters(
+            aws_sdk_ec2::types::Filter::builder()
+                .name("volume-id")
+                .values(&volume_id)
+                .build(),
+        )
         .send()
         .await
-        .map_err(|e| crate::error::Error::AwsSdk(crate::error::sdk_error_message(&e)))?;
+    {
+        Ok(r) => r,
+        Err(e) => {
+            use aws_sdk_ec2::error::ProvideErrorMetadata;
+            if e.code() == Some("InvalidVolumeModification.NotFound") {
+                return Ok(None);
+            }
+            return Err(crate::error::Error::AwsSdk(crate::error::sdk_error_message(&e)));
+        }
+    };
     Ok(resp.volumes_modifications().first().map(|m| {
         let changes = [
             change_pair("size", m.original_size(), m.target_size(), " GiB"),
