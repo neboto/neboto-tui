@@ -14,7 +14,8 @@ use tokio::sync::mpsc;
 /// clients (`redshift` + `redshift-serverless`), error-tolerant per type.
 /// **Clusters**: one paginated `DescribeClusters` — the response already
 /// carries the full config (nodes, endpoint, VPC, encryption, IAM roles,
-/// maintenance, tags), so no N+1 and no lazy sections. **Serverless**:
+/// maintenance, tags), so no N+1; Logging / Parameters / Schedules / Limits /
+/// Endpoints are lazy sections. **Serverless**:
 /// `ListWorkgroups` joined with `ListNamespaces` by namespace name — the
 /// workgroup carries compute/network, its namespace carries the data plane
 /// (db, admin, KMS, IAM roles, log exports); both render in one split pane.
@@ -374,6 +375,11 @@ crate::sections! {
         Overview "Overview",
         Network "Network",
         Config "Config",
+        Logging "Logging" => crate::app::App::trigger_redshift_logging_load,
+        Parameters "Parameters" => crate::app::App::trigger_redshift_parameters_load,
+        Schedules "Schedules" => crate::app::App::trigger_redshift_schedules_load,
+        Limits "Limits" => crate::app::App::trigger_redshift_limits_load,
+        Endpoints "Endpoints" => crate::app::App::trigger_redshift_endpoints_load,
         Tags "Tags",
     ]
 }
@@ -922,5 +928,427 @@ impl Resource for RedshiftSnapshot {
     }
 }
 
+// ── Lazy cluster sections (Logging / Parameters / Schedules / Limits / Endpoints) ──
+//
+// Each is one on-enter fetch keyed by cluster id. A section that makes two
+// calls (parameters per group, schedules, endpoints) keeps a `Result` per
+// call, so one failing reads "unknown" for that part instead of "none".
+
+/// Audit-logging status (`DescribeLoggingStatus`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct RedshiftLoggingStatus {
+    pub enabled: bool,
+    /// "s3" / "cloudwatch".
+    pub destination: Option<String>,
+    pub bucket: Option<String>,
+    pub key_prefix: Option<String>,
+    pub exports: Vec<String>,
+    pub last_delivery: Option<String>,
+    pub last_failure: Option<String>,
+    pub last_failure_message: Option<String>,
+}
+
+impl RedshiftLoggingStatus {
+    pub fn from_output(
+        o: &aws_sdk_redshift::operation::describe_logging_status::DescribeLoggingStatusOutput,
+    ) -> Self {
+        Self {
+            enabled: o.logging_enabled().unwrap_or(false),
+            destination: o.log_destination_type().map(|d| d.as_str().to_string()),
+            bucket: o.bucket_name().filter(|s| !s.is_empty()).map(String::from),
+            key_prefix: o.s3_key_prefix().filter(|s| !s.is_empty()).map(String::from),
+            exports: o.log_exports().to_vec(),
+            last_delivery: o.last_successful_delivery_time().map(fmt_dt),
+            last_failure: o.last_failure_time().map(fmt_dt),
+            last_failure_message: o.last_failure_message().map(String::from),
+        }
+    }
+}
+
+/// One user-set (non-default) parameter.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RedshiftParam {
+    pub name: String,
+    pub value: String,
+    /// "static" / "dynamic": whether a change needs a reboot.
+    pub apply_type: String,
+}
+
+/// A parameter group's user-set parameters, or why they couldn't be read.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RedshiftGroupParams {
+    pub group: String,
+    pub params: std::result::Result<Vec<RedshiftParam>, String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RedshiftScheduledAction {
+    pub name: String,
+    pub state: String,
+    /// "Pause" / "Resume" / "Resize → ra3.xlplus × 4".
+    pub action: String,
+    pub schedule: String,
+    pub role: Option<String>,
+    pub description: Option<String>,
+    pub next: Vec<String>,
+}
+
+impl RedshiftScheduledAction {
+    pub fn from_sdk(a: &aws_sdk_redshift::types::ScheduledAction) -> Self {
+        let action = match a.target_action() {
+            Some(t) if t.pause_cluster().is_some() => "Pause".to_string(),
+            Some(t) if t.resume_cluster().is_some() => "Resume".to_string(),
+            Some(t) => match t.resize_cluster() {
+                Some(r) => {
+                    let mut s = "Resize".to_string();
+                    match (r.node_type(), r.number_of_nodes()) {
+                        (Some(nt), Some(n)) => s.push_str(&format!(" → {} × {}", nt, n)),
+                        (None, Some(n)) => s.push_str(&format!(" → {} node(s)", n)),
+                        (Some(nt), None) => s.push_str(&format!(" → {}", nt)),
+                        _ => {}
+                    }
+                    s
+                }
+                None => "—".to_string(),
+            },
+            None => "—".to_string(),
+        };
+        Self {
+            name: a.scheduled_action_name().unwrap_or_default().to_string(),
+            state: a.state().map(|s| s.as_str().to_string()).unwrap_or_default(),
+            action,
+            schedule: a.schedule().unwrap_or_default().to_string(),
+            role: a.iam_role().filter(|s| !s.is_empty()).map(String::from),
+            description: a.scheduled_action_description().filter(|s| !s.is_empty()).map(String::from),
+            next: a.next_invocations().iter().map(fmt_dt).collect(),
+        }
+    }
+}
+
+/// The cluster's snapshot schedule (`DescribeSnapshotSchedules`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct RedshiftSnapshotSchedule {
+    pub id: String,
+    pub description: Option<String>,
+    pub definitions: Vec<String>,
+    pub next: Vec<String>,
+}
+
+impl RedshiftSnapshotSchedule {
+    pub fn from_sdk(s: &aws_sdk_redshift::types::SnapshotSchedule) -> Self {
+        Self {
+            id: s.schedule_identifier().unwrap_or_default().to_string(),
+            description: s.schedule_description().filter(|d| !d.is_empty()).map(String::from),
+            definitions: s.schedule_definitions().to_vec(),
+            next: s.next_invocations().iter().map(fmt_dt).collect(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RedshiftSchedules {
+    pub actions: std::result::Result<Vec<RedshiftScheduledAction>, String>,
+    /// `None`: the cluster has no snapshot schedule id, so nothing was asked.
+    pub snapshot_schedule: Option<std::result::Result<Option<RedshiftSnapshotSchedule>, String>>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RedshiftUsageLimit {
+    pub feature: String,
+    pub limit_type: String,
+    pub amount: i64,
+    pub period: Option<String>,
+    pub breach_action: String,
+}
+
+impl RedshiftUsageLimit {
+    pub fn from_sdk(u: &aws_sdk_redshift::types::UsageLimit) -> Self {
+        Self {
+            feature: u.feature_type().map(|f| f.as_str().to_string()).unwrap_or_default(),
+            limit_type: u.limit_type().map(|f| f.as_str().to_string()).unwrap_or_default(),
+            amount: u.amount().unwrap_or(0),
+            period: u.period().map(|p| p.as_str().to_string()),
+            breach_action: u.breach_action().map(|b| b.as_str().to_string()).unwrap_or_default(),
+        }
+    }
+
+    /// "60 min / daily → log". Usage limits count minutes (concurrency
+    /// scaling) or terabytes (Spectrum).
+    pub fn describe(&self) -> String {
+        let unit = if self.limit_type == "data-scanned" { "TB" } else { "min" };
+        let mut s = format!("{} {}", self.amount, unit);
+        if let Some(p) = &self.period {
+            s.push_str(&format!(" / {}", p));
+        }
+        if !self.breach_action.is_empty() {
+            s.push_str(&format!(" → {}", self.breach_action));
+        }
+        s
+    }
+}
+
+/// A managed VPC endpoint into the cluster.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RedshiftEndpoint {
+    pub name: String,
+    pub status: String,
+    pub address: Option<String>,
+    pub port: Option<i32>,
+    pub vpc_id: Option<String>,
+    pub vpc_endpoint_id: Option<String>,
+    pub subnet_group: Option<String>,
+    pub security_groups: Vec<String>,
+    pub owner: Option<String>,
+}
+
+impl RedshiftEndpoint {
+    pub fn from_sdk(e: &aws_sdk_redshift::types::EndpointAccess) -> Self {
+        Self {
+            name: e.endpoint_name().unwrap_or_default().to_string(),
+            status: e.endpoint_status().unwrap_or_default().to_string(),
+            address: e.address().map(String::from),
+            port: e.port(),
+            vpc_id: e.vpc_endpoint().and_then(|v| v.vpc_id()).map(String::from),
+            vpc_endpoint_id: e.vpc_endpoint().and_then(|v| v.vpc_endpoint_id()).map(String::from),
+            subnet_group: e.subnet_group_name().map(String::from),
+            security_groups: e
+                .vpc_security_groups()
+                .iter()
+                .filter_map(|g| g.vpc_security_group_id().map(String::from))
+                .collect(),
+            owner: e.resource_owner().map(String::from),
+        }
+    }
+}
+
+/// A cross-account grant to create endpoints into the cluster.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RedshiftEndpointAuth {
+    pub grantee: String,
+    pub status: String,
+    pub all_vpcs: bool,
+    pub vpcs: Vec<String>,
+    pub endpoint_count: i32,
+}
+
+impl RedshiftEndpointAuth {
+    pub fn from_sdk(a: &aws_sdk_redshift::types::EndpointAuthorization) -> Self {
+        Self {
+            grantee: a.grantee().unwrap_or_default().to_string(),
+            status: a.status().map(|s| s.as_str().to_string()).unwrap_or_default(),
+            all_vpcs: a.allowed_all_vpcs().unwrap_or(false),
+            vpcs: a.allowed_vpcs().to_vec(),
+            endpoint_count: a.endpoint_count().unwrap_or(0),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RedshiftEndpoints {
+    pub endpoints: std::result::Result<Vec<RedshiftEndpoint>, String>,
+    pub authorizations: std::result::Result<Vec<RedshiftEndpointAuth>, String>,
+}
+
+pub async fn fetch_logging_status(
+    client: RedshiftClient,
+    cluster: String,
+) -> std::result::Result<RedshiftLoggingStatus, String> {
+    let out = client
+        .describe_logging_status()
+        .cluster_identifier(&cluster)
+        .send()
+        .await
+        .map_err(|e| crate::error::sdk_error_message(&e))?;
+    Ok(RedshiftLoggingStatus::from_output(&out))
+}
+
+/// Parameters set away from the default (`Source=user`), per attached group.
+/// Never fails as a whole: each group carries its own `Result`.
+pub async fn fetch_user_parameters(client: RedshiftClient, groups: Vec<String>) -> Vec<RedshiftGroupParams> {
+    let mut out = Vec::new();
+    for group in groups {
+        let mut params = Vec::new();
+        let mut failed = None;
+        let mut pages = client
+            .describe_cluster_parameters()
+            .parameter_group_name(&group)
+            .source("user")
+            .into_paginator()
+            .send();
+        while let Some(page) = pages.next().await {
+            match page {
+                Ok(p) => params.extend(p.parameters().iter().map(|p| RedshiftParam {
+                    name: p.parameter_name().unwrap_or_default().to_string(),
+                    value: p.parameter_value().unwrap_or_default().to_string(),
+                    apply_type: p.apply_type().map(|a| a.as_str().to_string()).unwrap_or_default(),
+                })),
+                Err(e) => {
+                    failed = Some(crate::error::sdk_error_message(&e));
+                    break;
+                }
+            }
+        }
+        params.sort_by(|a, b| a.name.cmp(&b.name));
+        out.push(RedshiftGroupParams { group, params: failed.map_or(Ok(params), Err) });
+    }
+    out
+}
+
+pub async fn fetch_schedules(
+    client: RedshiftClient,
+    cluster: String,
+    snapshot_schedule: Option<String>,
+) -> RedshiftSchedules {
+    let filter = aws_sdk_redshift::types::ScheduledActionFilter::builder()
+        .name(aws_sdk_redshift::types::ScheduledActionFilterName::ClusterIdentifier)
+        .values(&cluster)
+        .build();
+    let mut actions = Vec::new();
+    let mut failed = None;
+    let mut pages = client.describe_scheduled_actions().filters(filter).into_paginator().send();
+    while let Some(page) = pages.next().await {
+        match page {
+            Ok(p) => actions.extend(p.scheduled_actions().iter().map(RedshiftScheduledAction::from_sdk)),
+            Err(e) => {
+                failed = Some(crate::error::sdk_error_message(&e));
+                break;
+            }
+        }
+    }
+    let snapshot_schedule = match snapshot_schedule {
+        None => None,
+        Some(id) => Some(
+            client
+                .describe_snapshot_schedules()
+                .schedule_identifier(&id)
+                .send()
+                .await
+                .map(|o| o.snapshot_schedules().first().map(RedshiftSnapshotSchedule::from_sdk))
+                .map_err(|e| crate::error::sdk_error_message(&e)),
+        ),
+    };
+    RedshiftSchedules { actions: failed.map_or(Ok(actions), Err), snapshot_schedule }
+}
+
+pub async fn fetch_usage_limits(
+    client: RedshiftClient,
+    cluster: String,
+) -> std::result::Result<Vec<RedshiftUsageLimit>, String> {
+    let mut out = Vec::new();
+    let mut pages = client.describe_usage_limits().cluster_identifier(&cluster).into_paginator().send();
+    while let Some(page) = pages.next().await {
+        let p = page.map_err(|e| crate::error::sdk_error_message(&e))?;
+        out.extend(p.usage_limits().iter().map(RedshiftUsageLimit::from_sdk));
+    }
+    Ok(out)
+}
+
+pub async fn fetch_endpoints(client: RedshiftClient, cluster: String) -> RedshiftEndpoints {
+    let mut endpoints = Vec::new();
+    let mut ep_err = None;
+    let mut pages = client.describe_endpoint_access().cluster_identifier(&cluster).into_paginator().send();
+    while let Some(page) = pages.next().await {
+        match page {
+            Ok(p) => endpoints.extend(p.endpoint_access_list().iter().map(RedshiftEndpoint::from_sdk)),
+            Err(e) => {
+                ep_err = Some(crate::error::sdk_error_message(&e));
+                break;
+            }
+        }
+    }
+    let mut auths = Vec::new();
+    let mut auth_err = None;
+    let mut pages = client
+        .describe_endpoint_authorization()
+        .cluster_identifier(&cluster)
+        .grantee(false)
+        .into_paginator()
+        .send();
+    while let Some(page) = pages.next().await {
+        match page {
+            Ok(p) => auths.extend(p.endpoint_authorization_list().iter().map(RedshiftEndpointAuth::from_sdk)),
+            Err(e) => {
+                auth_err = Some(crate::error::sdk_error_message(&e));
+                break;
+            }
+        }
+    }
+    RedshiftEndpoints {
+        endpoints: ep_err.map_or(Ok(endpoints), Err),
+        authorizations: auth_err.map_or(Ok(auths), Err),
+    }
+}
+
 // ── CloudWatch metrics (`m` overlay) ──────────────────────────────────────────
 
+
+#[cfg(test)]
+mod lazy_tests {
+    use super::*;
+    use aws_sdk_redshift::types as t;
+
+    #[test]
+    fn scheduled_action_reads_pause_and_resize_targets() {
+        let pause = t::ScheduledAction::builder()
+            .scheduled_action_name("p")
+            .schedule("cron(0 22 * * ? *)")
+            .state(t::ScheduledActionState::Active)
+            .target_action(
+                t::ScheduledActionType::builder()
+                    .pause_cluster(t::PauseClusterMessage::builder().cluster_identifier("c").build())
+                    .build(),
+            )
+            .build();
+        let a = RedshiftScheduledAction::from_sdk(&pause);
+        assert_eq!((a.action.as_str(), a.state.as_str()), ("Pause", "ACTIVE"));
+        let resize = t::ScheduledAction::builder()
+            .target_action(
+                t::ScheduledActionType::builder()
+                    .resize_cluster(
+                        t::ResizeClusterMessage::builder()
+                            .cluster_identifier("c")
+                            .node_type("ra3.xlplus")
+                            .number_of_nodes(4)
+                            .build(),
+                    )
+                    .build(),
+            )
+            .build();
+        assert_eq!(RedshiftScheduledAction::from_sdk(&resize).action, "Resize → ra3.xlplus × 4");
+    }
+
+    #[test]
+    fn usage_limit_units_follow_the_limit_type() {
+        let u = RedshiftUsageLimit {
+            feature: "cross-region-datasharing".into(),
+            limit_type: "data-scanned".into(),
+            amount: 5,
+            period: Some("weekly".into()),
+            breach_action: "disable".into(),
+        };
+        assert_eq!(u.describe(), "5 TB / weekly → disable");
+    }
+
+    #[test]
+    fn logging_status_without_a_destination_is_just_disabled() {
+        let o = aws_sdk_redshift::operation::describe_logging_status::DescribeLoggingStatusOutput::builder()
+            .logging_enabled(false)
+            .build();
+        let s = RedshiftLoggingStatus::from_output(&o);
+        assert!(!s.enabled && s.destination.is_none() && s.bucket.is_none());
+    }
+
+    #[test]
+    fn endpoint_access_flattens_vpc_and_security_groups() {
+        let e = t::EndpointAccess::builder()
+            .endpoint_name("ep")
+            .endpoint_status("active")
+            .port(5439)
+            .vpc_endpoint(t::VpcEndpoint::builder().vpc_id("vpc-1").vpc_endpoint_id("vpce-1").build())
+            .vpc_security_groups(t::VpcSecurityGroupMembership::builder().vpc_security_group_id("sg-1").build())
+            .build();
+        let x = RedshiftEndpoint::from_sdk(&e);
+        assert_eq!(x.vpc_id.as_deref(), Some("vpc-1"));
+        assert_eq!(x.security_groups, vec!["sg-1".to_string()]);
+    }
+}

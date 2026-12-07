@@ -1394,6 +1394,11 @@
       "Overview",
       "Network",
       "Config",
+      "Logging",
+      "Parameters",
+      "Schedules",
+      "Limits",
+      "Endpoints",
       "Tags"
     ],
     "Redshift Workgroup": [

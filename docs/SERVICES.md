@@ -1894,6 +1894,21 @@ the service you're touching.
   health, IOPS); on a workgroup `AWS/Redshift-Serverless` (dim `Workgroup`:
   RPU capacity, compute-seconds billing proxy, connections, queries
   running/queued) — both share one `redshift_metrics_time_range`.
+  **Cluster lazy sections** (Logging / Parameters / Schedules / Limits /
+  Endpoints, all keyed by cluster id on `LazyStore`): `DescribeLoggingStatus`
+  (logging off renders `✗ Disabled`, the audit-trail finding);
+  `DescribeClusterParameters` is called **per attached group with
+  `Source=user`** so only non-default values come back (the full list is
+  ~100 rows of defaults); `DescribeScheduledActions` is filtered by
+  `ClusterIdentifier` (a filter returns an empty list where an id list would
+  error) and the snapshot schedule is read by the id already on the cluster.
+  Sections that make two calls (schedules, endpoints + grants) keep a
+  `Result` per call, so one failing reads `⚠ … unknown`, never "none".
+  `DescribeEndpointAuthorization` is asked with `Grantee=false` (grants this
+  account made). Usage-limit amounts are minutes for `time` limits and TB for
+  `data-scanned`. **Left for later** (#404): subnet groups, datashares, event
+  subscriptions, zero-ETL integrations, snapshot copy grants, resource policy
+  and Advisor recommendations. Never call `GetClusterCredentials*`.
 - **Firewall Manager** (`@fms`, `fms.rs`) — browse-only, four sub-tabs
   streamed as sequential error-tolerant batches: **Policies** (`ListPolicies`
   → per-policy `GetPolicy` **and** `ListComplianceStatus`, both best-effort in

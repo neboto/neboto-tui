@@ -13,7 +13,7 @@ Redshift is a managed data warehouse for analytical SQL on large datasets. You c
 ## In neboto
 
 - Three tabs: Clusters, Serverless and Snapshots. The three lists load separately, so one failing does not hide the others.
-- Cluster panes have Overview, Network, Config and Tags. Serverless panes have Overview, Namespace and Network. A serverless row joins the workgroup with its namespace.
+- Cluster panes have Overview, Network, Config, Logging, Parameters, Schedules, Limits, Endpoints and Tags. The middle five load when you open them: audit logging (off is marked with a red cross), non-default parameters, scheduled pause, resume and resize plus the snapshot schedule, usage limits, and managed VPC endpoints with cross-account grants. Serverless panes have Overview, Namespace and Network. A serverless row joins the workgroup with its namespace.
 - The state shows the full cluster status: paused counts as Stopped, resizing and modifying as Pending, and hardware failure or an incompatible setting as Unavailable.
 - Red crosses and warnings mark things like missing encryption, public access and absent log exports.
 - Snapshots covers both kinds. Automated ones count as noise, so **a** hides them. VPC, subnet, security group, KMS and IAM role rows jump to those resources.

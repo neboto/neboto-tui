@@ -35,7 +35,10 @@ use crate::aws::services::controltower::{
 };
 use crate::aws::services::invoicing::Invoice;
 use crate::aws::services::kinesis::{FirehoseStream, KinesisStream};
-use crate::aws::services::redshift::{RedshiftCluster, RedshiftWorkgroup};
+use crate::aws::services::redshift::{
+    RedshiftCluster, RedshiftEndpoints, RedshiftGroupParams, RedshiftLoggingStatus, RedshiftSchedules,
+    RedshiftUsageLimit, RedshiftWorkgroup,
+};
 use crate::aws::services::athena::{
     fmt_millis, AthenaDatabase, AthenaNamedQuery, AthenaQueryExecution, AthenaWorkgroup,
 };

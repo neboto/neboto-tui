@@ -439,6 +439,13 @@ pub struct LazyStore {
     /// A file system's access points, keyed by file-system id.
     pub efs_access_points: LazyMap<Vec<crate::aws::services::efs::EfsAccessPoint>>,
 
+    // ── Redshift cluster sections, keyed by cluster id ───────────────────
+    pub redshift_logging: LazyMap<crate::aws::services::redshift::RedshiftLoggingStatus>,
+    pub redshift_parameters: LazyMap<Vec<crate::aws::services::redshift::RedshiftGroupParams>>,
+    pub redshift_schedules: LazyMap<crate::aws::services::redshift::RedshiftSchedules>,
+    pub redshift_limits: LazyMap<Vec<crate::aws::services::redshift::RedshiftUsageLimit>>,
+    pub redshift_endpoints: LazyMap<crate::aws::services::redshift::RedshiftEndpoints>,
+
     // ── ElastiCache / OpenSearch ─────────────────────────────────────────
     /// A cache's tags (node-based or serverless), keyed by ARN.
     pub elasticache_tags: LazyMap<Vec<(String, String)>>,
