@@ -194,8 +194,8 @@ pub async fn fetch_instance_status(
             .map(|e| ScheduledEvent {
                 code: e.code().map(|c| c.as_str().to_string()).unwrap_or_default(),
                 description: e.description().unwrap_or_default().to_string(),
-                not_before: e.not_before().map(|t| t.to_string()),
-                not_after: e.not_after().map(|t| t.to_string()),
+                not_before: e.not_before().map(|t| crate::aws::services::cloudwatch::fmt_epoch_secs(t.secs())),
+                not_after: e.not_after().map(|t| crate::aws::services::cloudwatch::fmt_epoch_secs(t.secs())),
             })
             .collect(),
     }))
