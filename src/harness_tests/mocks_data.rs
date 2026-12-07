@@ -660,6 +660,18 @@ pub(super) fn mocks() -> Vec<Mock> {
             )),
         ),
         (
+            ServiceType::ElastiCache,
+            "ElastiCacheServerless",
+            Box::new(svc::elasticache::ElastiCacheServerless::from_sdk(
+                &aws_sdk_elasticache::types::ServerlessCache::builder()
+                    .serverless_cache_name("mock-serverless")
+                    .arn("arn:aws:elasticache:us-east-1:123456789012:serverlesscache:mock-serverless")
+                    .engine("valkey")
+                    .status("available")
+                    .build(),
+            )),
+        ),
+        (
             ServiceType::Efs,
             "EfsFileSystem",
             Box::new(svc::efs::EfsFileSystem::from_sdk(

@@ -148,6 +148,45 @@ impl AwsService for ElastiCacheService {
             });
         }
 
+        // Phase 4: serverless caches. A separate API with its own shape (no
+        // nodes; usage limits instead of a node type), so its own row type.
+        let mut serverless: Vec<Box<dyn Resource>> = Vec::new();
+        let mut sl_paginator = self
+            .client
+            .describe_serverless_caches()
+            .into_paginator()
+            .items()
+            .send();
+        while let Some(item) = sl_paginator.next().await {
+            match item {
+                Ok(c) => {
+                    serverless.push(Box::new(ElastiCacheServerless::from_sdk(&c)) as Box<dyn Resource>);
+                }
+                Err(e) => {
+                    let _ = event_tx.send(Event::ResourceLoadWarning {
+                        service: service_type,
+                        warning: format!(
+                            "serverless caches: {}",
+                            crate::error::sdk_error_message(&e)
+                        ),
+                    });
+                    break;
+                }
+            }
+        }
+        if !serverless.is_empty() {
+            total += serverless.len();
+            let _ = event_tx.send(Event::ResourcesPartiallyLoaded {
+                service: service_type,
+                resources: serverless,
+                progress: LoadProgress {
+                    loaded_count: total,
+                    total_count: None,
+                    status_message: None,
+                },
+            });
+        }
+
         let _ = event_tx.send(Event::ResourcesFullyLoaded {
             service: service_type,
             total_count: total,
@@ -500,6 +539,275 @@ impl Resource for ElastiCacheCluster {
     }
 }
 
+// ── Serverless caches ─────────────────────────────────────────────────────────
+
+/// A serverless cache (`DescribeServerlessCaches`). No nodes or node type:
+/// capacity is the usage limits (data storage and ECPU/s), and AWS places it
+/// across the subnets it was given. Always encrypted at rest and in transit.
+#[derive(Debug, Clone)]
+pub struct ElastiCacheServerless {
+    pub name: String,
+    pub arn: String,
+    pub description: String,
+    pub status: String,
+    pub engine: String,
+    pub major_engine_version: String,
+    pub full_engine_version: String,
+    pub created: String,
+    /// "1–10 GB", "up to 10 GB"; empty when unlimited.
+    pub data_storage_limit: String,
+    /// "1000–5000 ECPU/s"; empty when unlimited.
+    pub ecpu_limit: String,
+    pub endpoint: Option<String>,
+    pub reader_endpoint: Option<String>,
+    /// `vpc` or `public`.
+    pub connection_type: String,
+    pub network_type: String,
+    pub security_group_ids: Vec<String>,
+    pub subnet_ids: Vec<String>,
+    pub user_group_id: String,
+    /// `sse-elasticache` or `sse-kms`.
+    pub storage_encryption: String,
+    pub kms_key_id: String,
+    pub snapshot_retention: Option<i32>,
+    pub daily_snapshot_time: String,
+    /// (status, cutover mode, migration endpoint) while a migration is on.
+    pub migration: Option<(String, String, String)>,
+    /// (type, status), e.g. ("dynamodb", "enabled").
+    pub integrations: Vec<(String, String)>,
+    pub tags: HashMap<String, String>,
+}
+
+impl ElastiCacheServerless {
+    pub fn from_sdk(c: &aws_sdk_elasticache::types::ServerlessCache) -> Self {
+        let s = |v: Option<&str>| v.unwrap_or_default().to_string();
+        let limits = c.cache_usage_limits();
+        let data_storage_limit = limits
+            .and_then(|l| l.data_storage())
+            .map(|d| {
+                let unit = d.unit().map(|u| u.as_str().to_string()).unwrap_or_else(|| "GB".to_string());
+                fmt_range(d.minimum(), d.maximum(), &unit)
+            })
+            .unwrap_or_default();
+        let ecpu_limit = limits
+            .and_then(|l| l.ecpu_per_second())
+            .map(|e| fmt_range(e.minimum(), e.maximum(), "ECPU/s"))
+            .unwrap_or_default();
+        Self {
+            name: s(c.serverless_cache_name()),
+            arn: s(c.arn()),
+            description: s(c.description()).trim().to_string(),
+            status: s(c.status()),
+            engine: s(c.engine()),
+            major_engine_version: s(c.major_engine_version()),
+            full_engine_version: s(c.full_engine_version()),
+            created: c
+                .create_time()
+                .map(|t| crate::aws::services::cloudwatch::fmt_epoch_secs(t.secs()))
+                .unwrap_or_default(),
+            data_storage_limit,
+            ecpu_limit,
+            endpoint: fmt_endpoint(c.endpoint()),
+            reader_endpoint: fmt_endpoint(c.reader_endpoint()),
+            connection_type: c.connection_type().map(|t| t.as_str().to_string()).unwrap_or_default(),
+            network_type: c.network_type().map(|t| t.as_str().to_string()).unwrap_or_default(),
+            security_group_ids: c.security_group_ids().to_vec(),
+            subnet_ids: c.subnet_ids().to_vec(),
+            user_group_id: s(c.user_group_id()),
+            storage_encryption: c
+                .storage_encryption_type()
+                .map(|t| t.as_str().to_string())
+                .unwrap_or_default(),
+            kms_key_id: s(c.kms_key_id()),
+            snapshot_retention: c.snapshot_retention_limit(),
+            daily_snapshot_time: s(c.daily_snapshot_time()),
+            migration: c.migration().map(|m| {
+                (
+                    s(m.status()),
+                    s(m.cutover_mode()),
+                    fmt_endpoint(m.migration_endpoint()).unwrap_or_default(),
+                )
+            }),
+            integrations: c
+                .integrations()
+                .iter()
+                .map(|i| {
+                    (
+                        i.integration_type().map(|t| t.as_str().to_string()).unwrap_or_default(),
+                        i.status().map(|t| t.as_str().to_string()).unwrap_or_default(),
+                    )
+                })
+                .collect(),
+            tags: HashMap::new(),
+        }
+    }
+
+    /// "Valkey 8 (serverless)", with the full version when AWS gives one.
+    pub fn engine_summary(&self) -> String {
+        let version = if self.full_engine_version.is_empty() {
+            &self.major_engine_version
+        } else {
+            &self.full_engine_version
+        };
+        let mut s = self.engine.clone();
+        if !version.is_empty() {
+            s.push(' ');
+            s.push_str(version);
+        }
+        s.push_str(" (serverless)");
+        s
+    }
+
+    pub fn is_public(&self) -> bool {
+        self.connection_type.eq_ignore_ascii_case("public")
+    }
+}
+
+/// "1–10 GB", "up to 10 GB", "at least 1 GB"; empty when neither bound is set.
+fn fmt_range(min: Option<i32>, max: Option<i32>, unit: &str) -> String {
+    match (min, max) {
+        (Some(lo), Some(hi)) => format!("{}–{} {}", lo, hi, unit),
+        (None, Some(hi)) => format!("up to {} {}", hi, unit),
+        (Some(lo), None) => format!("at least {} {}", lo, unit),
+        (None, None) => String::new(),
+    }
+}
+
+crate::sections! {
+    pub enum ElastiCacheServerlessDetailSection,
+    pub static ELASTICACHE_SERVERLESS_SECTIONS = [
+        Overview "Overview",
+        Network "Network",
+        Snapshots "Snapshots" => crate::app::App::trigger_elasticache_serverless_snapshots_load,
+        Tags "Tags" => crate::app::App::trigger_elasticache_tags_load,
+    ]
+}
+
+impl Resource for ElastiCacheServerless {
+    fn security_group_ids(&self) -> Vec<String> {
+        self.security_group_ids.clone()
+    }
+
+    fn detail_sections(&self) -> Option<&'static crate::sections::SectionDescriptor> {
+        Some(&ELASTICACHE_SERVERLESS_SECTIONS)
+    }
+
+    fn id(&self) -> &str {
+        &self.name
+    }
+
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn resource_type(&self) -> &str {
+        "ElastiCache Serverless Cache"
+    }
+
+    fn list_summary(&self) -> Option<String> {
+        Some(format!("{} serverless", self.engine))
+    }
+
+    fn state(&self) -> ResourceState {
+        match self.status.to_ascii_lowercase().as_str() {
+            "available" => ResourceState::Available,
+            "creating" => ResourceState::Creating,
+            "modifying" => ResourceState::Pending,
+            "deleting" => ResourceState::Deleting,
+            "create-failed" => ResourceState::Unavailable,
+            other => ResourceState::Unknown(other.to_string()),
+        }
+    }
+
+    fn state_label(&self) -> String {
+        native_state_label(&self.status, || self.state())
+    }
+
+    fn tags(&self) -> &HashMap<String, String> {
+        &self.tags
+    }
+
+    fn search_text(&self) -> String {
+        format!("{} {} serverless {}", self.name, self.engine, self.arn)
+    }
+
+    fn details(&self) -> Vec<(String, String)> {
+        vec![
+            ("Name".to_string(), self.name.clone()),
+            ("Engine".to_string(), self.engine_summary()),
+            ("Status".to_string(), self.status.clone()),
+            (
+                "Endpoint".to_string(),
+                self.endpoint.clone().unwrap_or_else(|| "—".to_string()),
+            ),
+        ]
+    }
+
+    fn console_url(&self, region: &str) -> Option<String> {
+        Some(format!(
+            "https://{}.console.aws.amazon.com/elasticache/home?region={}#/serverless/{}",
+            region, region, self.name
+        ))
+    }
+
+    fn clone_box(&self) -> Box<dyn Resource> {
+        Box::new(self.clone())
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+/// One serverless cache snapshot (`DescribeServerlessCacheSnapshots`).
+#[derive(Debug, Clone)]
+pub struct ServerlessSnapshot {
+    pub name: String,
+    /// `automated` or `manual`.
+    pub snapshot_type: String,
+    pub status: String,
+    pub created: String,
+    pub created_secs: i64,
+    pub expires: String,
+    /// Bytes, as AWS returns it (a string).
+    pub size_bytes: String,
+}
+
+/// Newest first; the Snapshots section shows this many.
+pub const SERVERLESS_SNAPSHOT_CAP: usize = 50;
+
+pub async fn fetch_serverless_snapshots(
+    client: ElastiCacheClient,
+    cache_name: String,
+) -> Result<Vec<ServerlessSnapshot>> {
+    let mut out = Vec::new();
+    let mut pages = client
+        .describe_serverless_cache_snapshots()
+        .serverless_cache_name(&cache_name)
+        .into_paginator()
+        .items()
+        .send();
+    while let Some(item) = pages.next().await {
+        let snap =
+            item.map_err(|e| crate::error::Error::AwsSdk(crate::error::sdk_error_message(&e)))?;
+        let fmt = |t: Option<&aws_smithy_types::DateTime>| {
+            t.map(|t| crate::aws::services::cloudwatch::fmt_epoch_secs(t.secs()))
+                .unwrap_or_default()
+        };
+        out.push(ServerlessSnapshot {
+            name: snap.serverless_cache_snapshot_name().unwrap_or_default().to_string(),
+            snapshot_type: snap.snapshot_type().unwrap_or_default().to_string(),
+            status: snap.status().unwrap_or_default().to_string(),
+            created: fmt(snap.create_time()),
+            created_secs: snap.create_time().map(|t| t.secs()).unwrap_or(0),
+            expires: fmt(snap.expiry_time()),
+            size_bytes: snap.bytes_used_for_cache().unwrap_or_default().to_string(),
+        });
+    }
+    out.sort_by_key(|s| std::cmp::Reverse(s.created_secs));
+    Ok(out)
+}
+
 // ── Endpoint formatting ───────────────────────────────────────────────────────
 
 fn fmt_endpoint(ep: Option<&aws_sdk_elasticache::types::Endpoint>) -> Option<String> {
@@ -535,3 +843,69 @@ pub async fn fetch_elasticache_tags(
 
 // ── CloudWatch metrics (`m` overlay) ──────────────────────────────────────────
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aws_sdk_elasticache::types::{
+        CacheUsageLimits, ConnectionType, DataStorage, DataStorageUnit, EcpuPerSecond, Endpoint,
+        ServerlessCache,
+    };
+
+    fn cache() -> ServerlessCache {
+        ServerlessCache::builder()
+            .serverless_cache_name("sessions")
+            .arn("arn:aws:elasticache:us-east-1:111:serverlesscache:sessions")
+            .engine("valkey")
+            .major_engine_version("8")
+            .status("available")
+            .endpoint(Endpoint::builder().address("sessions.serverless.use1.cache.amazonaws.com").port(6379).build())
+            .cache_usage_limits(
+                CacheUsageLimits::builder()
+                    .data_storage(DataStorage::builder().maximum(10).unit(DataStorageUnit::Gb).build())
+                    .ecpu_per_second(EcpuPerSecond::builder().minimum(1000).maximum(5000).build())
+                    .build(),
+            )
+            .security_group_ids("sg-0abc")
+            .subnet_ids("subnet-0a")
+            .build()
+    }
+
+    #[test]
+    fn a_serverless_cache_reads_its_limits_endpoint_and_network() {
+        let c = ElastiCacheServerless::from_sdk(&cache());
+        assert_eq!(c.id(), "sessions");
+        assert_eq!(c.engine_summary(), "valkey 8 (serverless)");
+        assert_eq!(c.list_summary().as_deref(), Some("valkey serverless"));
+        assert_eq!(c.data_storage_limit, "up to 10 GB");
+        assert_eq!(c.ecpu_limit, "1000–5000 ECPU/s");
+        assert_eq!(c.endpoint.as_deref(), Some("sessions.serverless.use1.cache.amazonaws.com:6379"));
+        assert_eq!(c.security_group_ids(), vec!["sg-0abc".to_string()]);
+        assert_eq!(c.subnet_ids, vec!["subnet-0a".to_string()]);
+        assert!(matches!(c.state(), ResourceState::Available));
+        assert!(!c.is_public());
+    }
+
+    #[test]
+    fn status_matching_ignores_case() {
+        let mut c = ElastiCacheServerless::from_sdk(&cache());
+        c.status = "CREATE-FAILED".to_string();
+        assert!(matches!(c.state(), ResourceState::Unavailable));
+    }
+
+    #[test]
+    fn a_public_connection_is_flagged() {
+        let c = ElastiCacheServerless::from_sdk(
+            &ServerlessCache::builder().connection_type(ConnectionType::Public).build(),
+        );
+        assert!(c.is_public());
+    }
+
+    #[test]
+    fn ranges_name_whichever_bounds_are_set() {
+        assert_eq!(fmt_range(Some(1), Some(10), "GB"), "1–10 GB");
+        assert_eq!(fmt_range(None, Some(10), "GB"), "up to 10 GB");
+        assert_eq!(fmt_range(Some(1), None, "GB"), "at least 1 GB");
+        assert_eq!(fmt_range(None, None, "GB"), "");
+    }
+}

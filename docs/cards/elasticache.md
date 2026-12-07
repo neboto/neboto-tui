@@ -6,18 +6,19 @@ ElastiCache runs managed in-memory caches: Valkey, Redis OSS and Memcached. Appl
 
 - **Replication group**: a Valkey or Redis OSS cache with a primary and replicas, possibly split into shards (cluster mode).
 - **Cache cluster**: a standalone Memcached cache or a single Redis node.
+- **Serverless cache**: no nodes to size. AWS scales it within the usage limits you set (data storage and ECPU per second).
 - **Node type**: the instance size, which sets memory and network.
 - **Multi-AZ and automatic failover**: replicas in other zones that take over if the primary fails.
 - **Encryption**: at rest, and in transit with TLS. An AUTH token adds a password.
 
 ## In neboto
 
-- One list, where each row is one logical cache: a replication group or a standalone cache cluster. The Type column says which.
+- One list, where each row is one logical cache: a replication group, a standalone cache cluster or a serverless cache. Serverless rows say serverless beside the engine.
 - The pane has Overview, Nodes, Network and Tags. Tags are fetched when you open them.
 - Overview shows status, engine, node type, the primary and reader endpoints, whether cluster mode is on, and Multi-AZ and failover.
 - It also shows the security basics: encryption at rest, encryption in transit and whether an AUTH token is set, with a red cross where off. The AUTH token value is never read. Snapshot retention and the maintenance window are shown as well.
 - **m** charts engine, memory and connection metrics for the primary node.
-- Serverless caches are not listed here.
+- A serverless cache has Overview, Network, Snapshots and Tags. Overview shows its endpoints, usage limits, encryption and user group, and warns when it is public. Snapshots are fetched when you open them.
 
 ## Learn more
 

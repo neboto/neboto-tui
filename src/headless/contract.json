@@ -839,6 +839,12 @@
       "Network",
       "Tags"
     ],
+    "ElastiCache Serverless Cache": [
+      "Overview",
+      "Network",
+      "Snapshots",
+      "Tags"
+    ],
     "Enabled Baseline": [
       "Overview",
       "Parameters",

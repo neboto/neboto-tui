@@ -435,8 +435,11 @@ pub struct LazyStore {
     pub efs_access_points: LazyMap<Vec<crate::aws::services::efs::EfsAccessPoint>>,
 
     // ── ElastiCache / OpenSearch ─────────────────────────────────────────
-    /// A cache cluster's tags, keyed by ARN.
+    /// A cache's tags (node-based or serverless), keyed by ARN.
     pub elasticache_tags: LazyMap<Vec<(String, String)>>,
+    /// A serverless cache's snapshots, newest first, keyed by cache name.
+    pub elasticache_serverless_snapshots:
+        LazyMap<Vec<crate::aws::services::elasticache::ServerlessSnapshot>>,
     /// A domain's tags, keyed by ARN.
     pub opensearch_tags: LazyMap<Vec<(String, String)>>,
 
