@@ -3185,7 +3185,11 @@ impl AgentCoreDataset {
                 .draft_status()
                 .map(|s| s.as_str().to_string())
                 .unwrap_or_default(),
-            schema_type: d.schema_type().as_str().to_string(),
+            // Optional since aws-sdk-bedrockagentcorecontrol 1.107.
+            schema_type: d
+                .schema_type()
+                .map(|t| t.as_str().to_string())
+                .unwrap_or_default(),
             example_count: d.example_count(),
             created: fmt_dt(Some(d.created_at())),
             updated: fmt_dt(Some(d.updated_at())),

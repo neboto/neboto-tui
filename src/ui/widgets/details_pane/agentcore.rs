@@ -1717,7 +1717,10 @@ pub fn agentcore_dataset_section_lines(
                 ("ID".to_string(), ds.dataset_id.clone()),
                 ("ARN".to_string(), ds.arn.clone()),
                 ("Status".to_string(), ds.status.clone()),
-                ("Schema".to_string(), ds.schema_type.clone()),
+                (
+                    "Schema".to_string(),
+                    if ds.schema_type.is_empty() { "—".to_string() } else { ds.schema_type.clone() },
+                ),
                 ("Examples".to_string(), ds.example_count.to_string()),
                 ("Created".to_string(), ds.created.clone()),
                 ("Updated".to_string(), ds.updated.clone()),

@@ -315,6 +315,7 @@ pub static FIXTURES: &[Fixture] = &[
     // instance that failed its ELB health check. Build #87 is a month old,
     // so the 1h scan stops at it.
     fx!("config", "SelectResourceConfig", "SelectResourceConfig.json"),
+    // CodeBuild speaks RPC v2 CBOR (SDK 1.150+): timestamps `{"$timestamp": …}`.
     fx!("codebuild", "ListBuilds", "ListBuilds.json"),
     fx!("codebuild", "BatchGetBuilds", when ["orders-worker-image"], "BatchGetBuilds.json"),
     fx!("autoscaling", "DescribeScalingActivities", "DescribeScalingActivities.xml"),
