@@ -1260,6 +1260,19 @@ the service you're touching.
 - **Transfer Family** (`@transfer`) — N+1 streaming load (`DescribeServer` per
   server); Users lazy. `m` metrics (`AWS/Transfer`, dim `ServerId`):
   bytes/files in+out and on-upload workflow success/failure.
+- **Cognito Security / Federation / identity-pool Roles** (#419) — three lazy
+  sections. Security = `GetUserPoolMfaConfig` + `DescribeRiskConfiguration`
+  (pool level: no client id, so per-client overrides are not shown); each half
+  fails alone as a `⚠` row, and an unconfigured pool reads "Not configured".
+  SMS/email message templates and the SMS external id are left out; the SMS
+  SNS role ARN is shown (it jumps). Federation = `ListIdentityProviders`
+  (name + type only) + `ListResourceServers` with scopes, capped at
+  `MAX_COGNITO_FEDERATION`. **`DescribeIdentityProvider` is never called**:
+  its `ProviderDetails` can include the provider's client secret. The identity
+  pool became a split pane (Overview / Roles / Tags): Roles =
+  `GetIdentityPoolRoles`, the authenticated and unauthenticated role ARNs
+  (jump to IAM) plus per-provider role mappings (Token or Rules). Log delivery
+  and multi-region replicas were left out.
 - **Cognito user-pool Groups** (#106) — a lazy section on the **pool**
   pane, inverted from the group side: `ListGroups` (capped
   `MAX_COGNITO_GROUPS=50`) + one `ListUsersInGroup` page per group

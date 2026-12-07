@@ -15709,6 +15709,72 @@ impl App {
         );
     }
 
+    /// Lazy Security section on a user pool: MFA config + threat protection.
+    pub(crate) fn trigger_cognito_security_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        let Some(pool_id) = self.get_selected_resource().and_then(|r| {
+            r.as_any()
+                .downcast_ref::<crate::aws::services::cognito::CognitoUserPool>()
+                .map(|p| p.id.clone())
+        }) else {
+            return;
+        };
+        let client = self.aws_clients.cognito_idp_client();
+        self.trigger_lazy(
+            |app| &mut app.lazy.cognito_security,
+            pool_id.clone(),
+            event_tx,
+            async move {
+                crate::aws::services::cognito::fetch_cognito_security(client, pool_id)
+                    .await
+                    .map_err(|e| format!("Security settings unavailable: {}", e.message()))
+            },
+        );
+    }
+
+    /// Lazy Federation section on a user pool: identity providers + resource servers.
+    pub(crate) fn trigger_cognito_federation_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        let Some(pool_id) = self.get_selected_resource().and_then(|r| {
+            r.as_any()
+                .downcast_ref::<crate::aws::services::cognito::CognitoUserPool>()
+                .map(|p| p.id.clone())
+        }) else {
+            return;
+        };
+        let client = self.aws_clients.cognito_idp_client();
+        self.trigger_lazy(
+            |app| &mut app.lazy.cognito_federation,
+            pool_id.clone(),
+            event_tx,
+            async move {
+                crate::aws::services::cognito::fetch_cognito_federation(client, pool_id)
+                    .await
+                    .map_err(|e| format!("Federation settings unavailable: {}", e.message()))
+            },
+        );
+    }
+
+    /// Lazy Roles section on an identity pool: `GetIdentityPoolRoles`.
+    pub(crate) fn trigger_cognito_identity_roles_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        let Some(pool_id) = self.get_selected_resource().and_then(|r| {
+            r.as_any()
+                .downcast_ref::<crate::aws::services::cognito::CognitoIdentityPool>()
+                .map(|p| p.id.clone())
+        }) else {
+            return;
+        };
+        let client = self.aws_clients.cognito_identity_client();
+        self.trigger_lazy(
+            |app| &mut app.lazy.cognito_identity_roles,
+            pool_id.clone(),
+            event_tx,
+            async move {
+                crate::aws::services::cognito::fetch_cognito_identity_roles(client, pool_id)
+                    .await
+                    .map_err(|e| format!("Roles unavailable: {}", e.message()))
+            },
+        );
+    }
+
     fn is_selected_ecr_repo(&self) -> bool {
         self.get_selected_resource()
             .map(|r| r.as_any().downcast_ref::<crate::aws::services::ecr::EcrRepository>().is_some())
@@ -28963,6 +29029,18 @@ impl App {
                     crate::aws::services::cognito::CognitoUserPoolDetailSection::from_index(self.detail_section_idx),
                     self.lazy.cognito_clients.get(&pool.id),
                     self.lazy.cognito_groups.get(&pool.id),
+                    self.lazy.cognito_security.get(&pool.id),
+                    self.lazy.cognito_federation.get(&pool.id),
+                );
+            }
+            if let Some(pool) = resource
+                .as_any()
+                .downcast_ref::<crate::aws::services::cognito::CognitoIdentityPool>()
+            {
+                return crate::ui::widgets::details_pane::cognito_identity_pool_section_lines(
+                    pool,
+                    crate::aws::services::cognito::CognitoIdentityPoolDetailSection::from_index(self.detail_section_idx),
+                    self.lazy.cognito_identity_roles.get(&pool.id),
                 );
             }
             if let Some(img) = resource
