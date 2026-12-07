@@ -809,7 +809,8 @@
       "Overview",
       "Settings",
       "Tags",
-      "Capacity Providers"
+      "Capacity Providers",
+      "Container Instances"
     ],
     "ECS Service": [
       "Overview",
@@ -818,7 +819,8 @@
       "Networking",
       "Events",
       "Tags",
-      "Optimizer"
+      "Optimizer",
+      "Deploy History"
     ],
     "ECS Task": [
       "Overview",

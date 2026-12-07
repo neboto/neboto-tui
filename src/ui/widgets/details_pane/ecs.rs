@@ -101,6 +101,7 @@ pub fn ecs_cluster_section_lines(
     cluster: &EcsCluster,
     section: EcsClusterDetailSection,
     providers: Option<&crate::lazy::Lazy<Vec<crate::aws::services::ecs::EcsCapacityProviderInfo>>>,
+    instances: Option<&crate::lazy::Lazy<crate::aws::services::ecs::EcsContainerInstances>>,
 ) -> Vec<(String, String)> {
     match section {
         EcsClusterDetailSection::Overview => {
@@ -161,6 +162,7 @@ pub fn ecs_cluster_section_lines(
         }
         EcsClusterDetailSection::Tags => map_tags_lines(&cluster.tags),
         EcsClusterDetailSection::CapacityProviders => ecs_capacity_provider_lines(cluster, providers),
+        EcsClusterDetailSection::Instances => ecs_container_instance_lines(cluster, instances),
     }
 }
 
@@ -277,6 +279,198 @@ fn ecs_capacity_provider_lines(
     rows
 }
 
+/// `1024 of 2048 units free (50%)`, or `—` when ECS reported neither number.
+fn free_of(remaining: Option<i64>, registered: Option<i64>, unit: &str) -> String {
+    match (remaining, registered) {
+        (Some(r), Some(t)) if t > 0 => {
+            format!("{r} of {t} {unit} free ({}%)", r * 100 / t)
+        }
+        (Some(r), Some(t)) => format!("{r} of {t} {unit} free"),
+        (Some(r), None) => format!("{r} {unit} free"),
+        _ => "—".to_string(),
+    }
+}
+
+/// The cluster's EC2 container instances: what you check when tasks won't
+/// place — agent connectivity, draining, and CPU / memory left to schedule.
+/// A Fargate-only cluster registers none, so it gets a note instead.
+fn ecs_container_instance_lines(
+    cluster: &EcsCluster,
+    instances: Option<&crate::lazy::Lazy<crate::aws::services::ecs::EcsContainerInstances>>,
+) -> Vec<(String, String)> {
+    let mut rows: Vec<(String, String)> = vec![(String::new(), String::new())];
+    if cluster.container_instances == 0 && instances.is_none() {
+        rows.push((
+            String::new(),
+            "No container instances — this cluster runs Fargate (or has no EC2 capacity registered). \
+             Container instances exist only for EC2-backed capacity."
+                .to_string(),
+        ));
+        rows.push((String::new(), String::new()));
+        return rows;
+    }
+    let found = match instances {
+        None | Some(Lazy::Loading) => {
+            rows.push((String::new(), "Loading…".to_string()));
+            return rows;
+        }
+        Some(Lazy::Error(e)) => {
+            rows.extend(error_rows(e));
+            return rows;
+        }
+        Some(Lazy::Loaded(found)) => found,
+    };
+    if found.items.is_empty() {
+        rows.push((String::new(), "No container instances registered".to_string()));
+        rows.push((String::new(), String::new()));
+        return rows;
+    }
+    let down = found.items.iter().filter(|i| !i.agent_connected).count();
+    let draining = found.items.iter().filter(|i| i.status == "DRAINING").count();
+    rows.push(("Instances".to_string(), found.items.len().to_string()));
+    if down > 0 {
+        rows.push(("  Agent disconnected".to_string(), format!("✗ {down}")));
+    }
+    if draining > 0 {
+        rows.push(("  Draining".to_string(), draining.to_string()));
+    }
+    rows.push((String::new(), String::new()));
+    for i in &found.items {
+        rows.push((i.short_id(), String::new()));
+        if let Some(id) = &i.ec2_instance_id {
+            // An i-… id, so Enter jumps to the EC2 instance.
+            rows.push(("  EC2 Instance".to_string(), id.clone()));
+        }
+        let status = match &i.status_reason {
+            Some(r) => format!("{} — {r}", i.status),
+            None => i.status.clone(),
+        };
+        rows.push(("  Status".to_string(), status));
+        rows.push((
+            "  Agent".to_string(),
+            if i.agent_connected { "✓ connected" } else { "✗ disconnected" }.to_string(),
+        ));
+        rows.push(("  CPU".to_string(), free_of(i.cpu_remaining, i.cpu_registered, "units")));
+        rows.push(("  Memory".to_string(), free_of(i.memory_remaining, i.memory_registered, "MiB")));
+        rows.push((
+            "  Tasks".to_string(),
+            format!("{} running · {} pending", i.running_tasks, i.pending_tasks),
+        ));
+        if let Some(v) = &i.agent_version {
+            let upd = match i.agent_update_status.as_deref() {
+                Some("FAILED") => " · ✗ agent update FAILED".to_string(),
+                Some(s) => format!(" · update {s}"),
+                None => String::new(),
+            };
+            rows.push(("  Agent Version".to_string(), format!("{v}{upd}")));
+        }
+        if let Some(v) = &i.docker_version {
+            rows.push(("  Docker".to_string(), v.clone()));
+        }
+        if let Some(h) = &i.health {
+            rows.push(("  Health".to_string(), h.clone()));
+        }
+        if let Some(cp) = &i.capacity_provider {
+            rows.push(("  Capacity Provider".to_string(), cp.clone()));
+        }
+        if let Some(t) = i.registered_secs {
+            rows.push((
+                "  Registered".to_string(),
+                crate::aws::services::cloudwatch::fmt_epoch_secs(t),
+            ));
+        }
+        rows.push((String::new(), String::new()));
+    }
+    if found.truncated {
+        rows.push((
+            String::new(),
+            format!(
+                "· first {} instances only — the cluster has more",
+                crate::aws::services::ecs::MAX_CONTAINER_INSTANCES
+            ),
+        ));
+    }
+    rows
+}
+
+/// Deployment history, newest first: status, when, which task definition,
+/// and why a rollout was rolled back or stopped.
+fn ecs_service_history_lines(
+    history: Option<&crate::lazy::Lazy<Vec<crate::aws::services::ecs::EcsServiceDeployment>>>,
+) -> Vec<(String, String)> {
+    let mut rows: Vec<(String, String)> = vec![(String::new(), String::new())];
+    let list = match history {
+        None | Some(Lazy::Loading) => {
+            rows.push((String::new(), "Loading…".to_string()));
+            return rows;
+        }
+        Some(Lazy::Error(e)) => {
+            rows.extend(error_rows(e));
+            return rows;
+        }
+        Some(Lazy::Loaded(list)) => list,
+    };
+    if list.is_empty() {
+        rows.push((String::new(), "No service deployments recorded for this service".to_string()));
+        rows.push((String::new(), String::new()));
+        return rows;
+    }
+    for d in list {
+        let when = d
+            .created_secs
+            .map(crate::aws::services::cloudwatch::fmt_epoch_secs)
+            .unwrap_or_else(|| "—".to_string());
+        let mark = match d.status.as_str() {
+            "SUCCESSFUL" => "✓ ",
+            "ROLLBACK_FAILED" | "ROLLBACK_SUCCESSFUL" | "ROLLBACK_IN_PROGRESS" | "ROLLBACK_REQUESTED" | "STOPPED" => "✗ ",
+            _ => "",
+        };
+        rows.push((when, format!("{mark}{}", d.status)));
+        if let Some(r) = &d.status_reason {
+            rows.push(("  Reason".to_string(), r.clone()));
+        }
+        if let Some(td) = d.target_task_definition.as_ref().or(d.target_revision_arn.as_ref()) {
+            rows.push(("  Target".to_string(), td.clone()));
+        }
+        rows.push((
+            "  Tasks".to_string(),
+            format!("{} running / {} requested ({} pending)", d.running, d.requested, d.pending),
+        ));
+        if let Some(t) = d.finished_secs {
+            rows.push(("  Finished".to_string(), crate::aws::services::cloudwatch::fmt_epoch_secs(t)));
+        }
+        if let Some(stage) = &d.lifecycle_stage {
+            if d.status == "IN_PROGRESS" {
+                rows.push(("  Stage".to_string(), stage.clone()));
+            }
+        }
+        if let Some((reason, to)) = &d.rollback {
+            let to = to.as_deref().map(|a| a.rsplit('/').next().unwrap_or(a)).unwrap_or("previous revision");
+            rows.push((
+                "  Rolled Back".to_string(),
+                match reason {
+                    Some(r) => format!("to {to} — {r}"),
+                    None => format!("to {to}"),
+                },
+            ));
+        }
+        if let Some(cb) = &d.circuit_breaker {
+            rows.push(("  Circuit Breaker".to_string(), cb.clone()));
+        }
+        if !d.triggered_alarms.is_empty() {
+            rows.push(("  Alarms Triggered".to_string(), format!("⚠ {}", d.triggered_alarms.join(", "))));
+        }
+        rows.push((String::new(), String::new()));
+    }
+    if list.len() >= crate::aws::services::ecs::MAX_SERVICE_DEPLOYMENTS {
+        rows.push((
+            String::new(),
+            format!("· newest {} deployments only", crate::aws::services::ecs::MAX_SERVICE_DEPLOYMENTS),
+        ));
+    }
+    rows
+}
+
 // ── ECS Service split pane ──────────────────────────────────────────────────
 
 pub(super) fn render_ecs_service_split(app: &App, svc: &EcsServiceInfo, area: Rect, frame: &mut Frame) {
@@ -316,6 +510,7 @@ pub fn ecs_service_section_lines(
     optimizer: Option<&Lazy<Option<crate::aws::services::computeoptimizer::OptimizerRec>>>,
     enrollment: Option<&crate::aws::services::computeoptimizer::CoEnrollment>,
     drift: &[crate::aws::services::ecr::DigestDrift],
+    history: Option<&Lazy<Vec<crate::aws::services::ecs::EcsServiceDeployment>>>,
 ) -> Vec<(String, String)> {
     match section {
         EcsServiceDetailSection::Overview => {
@@ -599,6 +794,7 @@ pub fn ecs_service_section_lines(
         }
         EcsServiceDetailSection::Tags => map_tags_lines(&svc.tags),
         EcsServiceDetailSection::Optimizer => optimizer_lines(optimizer, enrollment),
+        EcsServiceDetailSection::History => ecs_service_history_lines(history),
     }
 }
 
@@ -964,5 +1160,101 @@ pub fn ecs_task_section_lines(
             rows
         }
         EcsTaskDetailSection::Tags => map_tags_lines(&task.tags),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::aws::services::ecs::{EcsContainerInstance, EcsContainerInstances, EcsServiceDeployment};
+
+    fn cluster(registered: i32) -> EcsCluster {
+        EcsCluster::from_sdk(
+            &aws_sdk_ecs::types::Cluster::builder()
+                .cluster_name("c")
+                .registered_container_instances_count(registered)
+                .build(),
+        )
+    }
+
+    fn instance() -> EcsContainerInstance {
+        EcsContainerInstance {
+            arn: "arn:aws:ecs:us-east-1:1:container-instance/c/abc".into(),
+            ec2_instance_id: Some("i-0abc".into()),
+            status: "ACTIVE".into(),
+            status_reason: None,
+            agent_connected: false,
+            running_tasks: 2,
+            pending_tasks: 1,
+            agent_version: Some("1.80.0".into()),
+            docker_version: None,
+            capacity_provider: None,
+            agent_update_status: None,
+            health: None,
+            registered_secs: None,
+            cpu_registered: Some(2048),
+            cpu_remaining: Some(512),
+            memory_registered: Some(4000),
+            memory_remaining: None,
+        }
+    }
+
+    fn text(rows: &[(String, String)]) -> String {
+        rows.iter().map(|(k, v)| format!("{k}|{v}")).collect::<Vec<_>>().join("\n")
+    }
+
+    #[test]
+    fn fargate_only_cluster_explains_why_there_are_no_container_instances() {
+        let t = text(&ecs_container_instance_lines(&cluster(0), None));
+        assert!(t.contains("No container instances"), "{t}");
+        assert!(!t.contains("Loading"));
+    }
+
+    #[test]
+    fn container_instances_cover_loading_error_and_loaded() {
+        let c = cluster(1);
+        assert!(text(&ecs_container_instance_lines(&c, None)).contains("Loading…"));
+        assert!(text(&ecs_container_instance_lines(&c, Some(&Lazy::Loading))).contains("Loading…"));
+        let err: Lazy<EcsContainerInstances> = Lazy::Error("Container instances unavailable: denied".into());
+        assert!(text(&ecs_container_instance_lines(&c, Some(&err))).contains("⚠ Container instances unavailable: denied"));
+        let loaded = Lazy::Loaded(EcsContainerInstances { items: vec![instance()], truncated: true });
+        let t = text(&ecs_container_instance_lines(&c, Some(&loaded)));
+        assert!(t.contains("  EC2 Instance|i-0abc"), "{t}");
+        assert!(t.contains("✗ disconnected"));
+        assert!(t.contains("512 of 2048 units free (25%)"));
+        assert!(t.contains("  Memory|—"), "an unreported number is a dash, not 0");
+        assert!(t.contains("2 running · 1 pending"));
+        assert!(t.contains("first 200 instances only"));
+    }
+
+    #[test]
+    fn deploy_history_covers_loading_error_empty_and_loaded() {
+        assert!(text(&ecs_service_history_lines(None)).contains("Loading…"));
+        let err: Lazy<Vec<EcsServiceDeployment>> = Lazy::Error("Deployment history unavailable: x".into());
+        assert!(text(&ecs_service_history_lines(Some(&err))).contains("⚠ Deployment history unavailable: x"));
+        let empty = Lazy::Loaded(Vec::new());
+        assert!(text(&ecs_service_history_lines(Some(&empty))).contains("No service deployments recorded"));
+        let d = EcsServiceDeployment {
+            arn: "a".into(),
+            status: "ROLLBACK_SUCCESSFUL".into(),
+            status_reason: Some("breaker".into()),
+            lifecycle_stage: None,
+            created_secs: Some(1_700_000_000),
+            finished_secs: None,
+            target_revision_arn: Some("arn:rev/2".into()),
+            target_task_definition: Some("arn:aws:ecs:r:1:task-definition/w:15".into()),
+            source_revision_count: 1,
+            requested: 2,
+            running: 0,
+            pending: 0,
+            rollback: Some((Some("Circuit breaker triggered".into()), Some("arn:rev/1".into()))),
+            circuit_breaker: None,
+            triggered_alarms: vec!["high-5xx".into()],
+        };
+        let t = text(&ecs_service_history_lines(Some(&Lazy::Loaded(vec![d]))));
+        assert!(t.contains("2023-11-14 22:13|✗ ROLLBACK_SUCCESSFUL"), "{t}");
+        assert!(t.contains("  Target|arn:aws:ecs:r:1:task-definition/w:15"));
+        assert!(t.contains("to 1 — Circuit breaker triggered"));
+        assert!(t.contains("⚠ high-5xx"));
     }
 }
