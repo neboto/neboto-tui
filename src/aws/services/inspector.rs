@@ -238,6 +238,94 @@ impl AwsService for InspectorService {
             });
         }
 
+        // ── Suppression filters (why a finding seems to be missing) ──────────
+        let mut filters: Vec<Box<dyn Resource>> = Vec::new();
+        let mut f_token: Option<String> = None;
+        loop {
+            let mut req = self.client.list_filters().max_results(100);
+            if let Some(t) = &f_token {
+                req = req.next_token(t);
+            }
+            match req.send().await {
+                Ok(page) => {
+                    for f in page.filters() {
+                        filters.push(Box::new(InspFilter::from_sdk(f)) as Box<dyn Resource>);
+                    }
+                    f_token = next_page_token(page.next_token(), &f_token);
+                    if f_token.is_none() {
+                        break;
+                    }
+                }
+                Err(e) => {
+                    let _ = event_tx.send(Event::ResourceLoadWarning {
+                        service: service_type,
+                        warning: format!("filters: {}", crate::error::sdk_error_message(&e)),
+                    });
+                    break;
+                }
+            }
+        }
+        if !filters.is_empty() {
+            total += filters.len();
+            let _ = event_tx.send(Event::ResourcesPartiallyLoaded {
+                service: service_type,
+                resources: filters,
+                progress: LoadProgress {
+                    loaded_count: total,
+                    total_count: None,
+                    status_message: None,
+                },
+            });
+        }
+
+        // ── Member accounts (administrator / delegated admin only) ───────────
+        let mut members: Vec<Box<dyn Resource>> = Vec::new();
+        let mut m_token: Option<String> = None;
+        loop {
+            // `only_associated(false)` so removed / disassociated members show
+            // too: an account that fell out of the org is a coverage gap.
+            let mut req = self.client.list_members().only_associated(false).max_results(50);
+            if let Some(t) = &m_token {
+                req = req.next_token(t);
+            }
+            match req.send().await {
+                Ok(page) => {
+                    for m in page.members() {
+                        members.push(Box::new(InspMember::from_sdk(m)) as Box<dyn Resource>);
+                    }
+                    m_token = next_page_token(page.next_token(), &m_token);
+                    if m_token.is_none() {
+                        break;
+                    }
+                }
+                Err(e) => {
+                    // Not being the administrator is expected for most
+                    // accounts; stay silent then (the tab's empty state says
+                    // so) and warn for anything else.
+                    let msg = crate::error::sdk_error_message(&e);
+                    if !is_not_admin_error(&msg) {
+                        let _ = event_tx.send(Event::ResourceLoadWarning {
+                            service: service_type,
+                            warning: format!("members: {}", msg),
+                        });
+                    }
+                    break;
+                }
+            }
+        }
+        if !members.is_empty() {
+            total += members.len();
+            let _ = event_tx.send(Event::ResourcesPartiallyLoaded {
+                service: service_type,
+                resources: members,
+                progress: LoadProgress {
+                    loaded_count: total,
+                    total_count: None,
+                    status_message: None,
+                },
+            });
+        }
+
         let _ = event_tx.send(Event::ResourcesFullyLoaded {
             service: service_type,
             total_count: total,
@@ -900,6 +988,346 @@ impl Resource for InspCoverage {
             ("Scan Type".to_string(), self.scan_type.clone()),
             ("Scan Status".to_string(), self.scan_status.clone()),
         ]
+    }
+    fn clone_box(&self) -> Box<dyn Resource> {
+        Box::new(self.clone())
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+// ── InspFilter (suppression and other filters) ───────────────────────────────
+
+/// `ListMembers` is administrator-only; the service says so in words, which is
+/// the only signal we get that this account simply isn't one.
+fn is_not_admin_error(msg: &str) -> bool {
+    let m = msg.to_lowercase();
+    m.contains("administrator") || m.contains("delegated") || m.contains("organization")
+}
+
+fn fmt_string_filters(fs: &[aws_sdk_inspector2::types::StringFilter]) -> String {
+    fs.iter()
+        .map(|f| match f.comparison().as_str() {
+            "EQUALS" => format!("= {}", f.value()),
+            "PREFIX" => format!("starts with {}", f.value()),
+            "NOT_EQUALS" => format!("≠ {}", f.value()),
+            other => format!("{} {}", other.to_lowercase(), f.value()),
+        })
+        .collect::<Vec<_>>()
+        .join(" or ")
+}
+
+fn fmt_date_filters(fs: &[aws_sdk_inspector2::types::DateFilter]) -> String {
+    fs.iter()
+        .map(|f| match (f.start_inclusive(), f.end_inclusive()) {
+            (Some(a), Some(b)) => format!("{} to {}", fmt_dt(a), fmt_dt(b)),
+            (Some(a), None) => format!("from {}", fmt_dt(a)),
+            (None, Some(b)) => format!("until {}", fmt_dt(b)),
+            (None, None) => "any date".to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join(" or ")
+}
+
+fn fmt_number_filters(fs: &[aws_sdk_inspector2::types::NumberFilter]) -> String {
+    fs.iter()
+        .map(|f| match (f.lower_inclusive(), f.upper_inclusive()) {
+            (Some(a), Some(b)) => format!("{} to {}", a, b),
+            (Some(a), None) => format!(">= {}", a),
+            (None, Some(b)) => format!("<= {}", b),
+            (None, None) => "any".to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join(" or ")
+}
+
+fn fmt_map_filters(fs: &[aws_sdk_inspector2::types::MapFilter]) -> String {
+    fs.iter()
+        .map(|f| match f.value() {
+            Some(v) => format!("{} = {}", f.key(), v),
+            None => format!("{} (any value)", f.key()),
+        })
+        .collect::<Vec<_>>()
+        .join(" or ")
+}
+
+fn fmt_port_filters(fs: &[aws_sdk_inspector2::types::PortRangeFilter]) -> String {
+    fs.iter()
+        .map(|f| match (f.begin_inclusive(), f.end_inclusive()) {
+            (Some(a), Some(b)) if a == b => a.to_string(),
+            (Some(a), Some(b)) => format!("{}-{}", a, b),
+            (Some(a), None) => format!("{}+", a),
+            (None, Some(b)) => format!("up to {}", b),
+            (None, None) => "any port".to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join(" or ")
+}
+
+fn fmt_package_filters(fs: &[aws_sdk_inspector2::types::PackageFilter]) -> String {
+    fs.iter()
+        .map(|f| {
+            let mut parts: Vec<String> = Vec::new();
+            let mut s = |label: &str, v: Option<&aws_sdk_inspector2::types::StringFilter>| {
+                if let Some(v) = v {
+                    parts.push(format!(
+                        "{} {}",
+                        label,
+                        fmt_string_filters(std::slice::from_ref(v))
+                    ));
+                }
+            };
+            s("name", f.name());
+            s("version", f.version());
+            s("release", f.release());
+            s("architecture", f.architecture());
+            s("layer hash", f.source_layer_hash());
+            s("layer ARN", f.source_lambda_layer_arn());
+            s("file path", f.file_path());
+            if let Some(e) = f.epoch() {
+                parts.push(format!("epoch {}", fmt_number_filters(std::slice::from_ref(e))));
+            }
+            parts.join(", ")
+        })
+        .collect::<Vec<_>>()
+        .join(" or ")
+}
+
+/// Every populated criterion of a filter as `(field, condition)` rows. The
+/// macro lists the fields once per value shape, and nothing stops at the first
+/// populated field: a rule that suppresses on severity *and* package *and*
+/// account must read as all three, or it looks broader than it is.
+fn flatten_criteria(c: &aws_sdk_inspector2::types::FilterCriteria) -> Vec<(String, String)> {
+    let mut rows: Vec<(String, String)> = Vec::new();
+    macro_rules! flat {
+        ($fmt:ident: $($field:ident),+ $(,)?) => {
+            $(
+                if !c.$field().is_empty() {
+                    rows.push((stringify!($field).replace('_', " "), $fmt(c.$field())));
+                }
+            )+
+        };
+    }
+    flat!(fmt_string_filters:
+        finding_arn, aws_account_id, finding_type, severity, finding_status, title,
+        resource_type, resource_id, ecr_image_architecture, ecr_image_registry,
+        ecr_image_repository_name, ecr_image_tags, ecr_image_hash, network_protocol,
+        component_id, component_type, vulnerability_id, vulnerability_source,
+        vendor_severity, related_vulnerabilities, fix_available, lambda_function_name,
+        lambda_function_layers, lambda_function_runtime, lambda_function_execution_role_arn,
+        exploit_available, code_vulnerability_detector_name, code_vulnerability_detector_tags,
+        code_vulnerability_file_path, code_repository_project_name,
+        code_repository_provider_type, machine_image_id, machine_image_name,
+        machine_image_owner_account_id, machine_image_platform, cloud_provider,
+        cloud_provider_region, cloud_provider_account_id, cloud_provider_org_id,
+        cloud_vm_image_reference, cloud_vm_network_id, cloud_vm_subnet_ids,
+        cloud_image_repository_name, cloud_image_registry, cloud_image_digest,
+        cloud_image_tags, cloud_image_architecture, cloud_serverless_function_name,
+        cloud_serverless_function_runtime, cloud_serverless_function_execution_role);
+    flat!(fmt_date_filters:
+        first_observed_at, last_observed_at, updated_at, ecr_image_pushed_at,
+        ecr_image_last_in_use_at, lambda_function_last_modified_at, cloud_image_pushed_at,
+        cloud_image_last_in_use_at, cloud_serverless_function_last_modified_at);
+    flat!(fmt_number_filters:
+        inspector_score, ecr_image_in_use_count, epss_score, cloud_image_in_use_count);
+    flat!(fmt_map_filters: resource_tags);
+    flat!(fmt_port_filters: port_range);
+    flat!(fmt_package_filters: vulnerable_packages);
+    rows
+}
+
+#[derive(Debug, Clone)]
+pub struct InspFilter {
+    pub arn: String,
+    pub name: String,
+    /// `SUPPRESS` hides matching findings; `NONE` is a saved view only.
+    pub action: String,
+    pub description: String,
+    pub reason: String,
+    pub owner_id: String,
+    pub created_at: String,
+    pub updated_at: String,
+    pub criteria: Vec<(String, String)>,
+    pub tags: HashMap<String, String>,
+    pub search_blob: String,
+}
+
+impl InspFilter {
+    fn from_sdk(f: &aws_sdk_inspector2::types::Filter) -> Self {
+        let criteria = f.criteria().map(flatten_criteria).unwrap_or_default();
+        let action = f.action().as_str().to_string();
+        let description = f.description().unwrap_or_default().to_string();
+        let reason = f.reason().unwrap_or_default().to_string();
+        let mut blob = format!("{} {} {} {}", f.name(), action, description, reason);
+        for (k, v) in &criteria {
+            blob.push(' ');
+            blob.push_str(k);
+            blob.push(' ');
+            blob.push_str(v);
+        }
+        if action == "SUPPRESS" {
+            blob.push_str(" suppression suppressed hides");
+        }
+        Self {
+            arn: f.arn().to_string(),
+            name: f.name().to_string(),
+            action,
+            description,
+            reason,
+            owner_id: f.owner_id().to_string(),
+            created_at: fmt_dt(f.created_at()),
+            updated_at: fmt_dt(f.updated_at()),
+            criteria,
+            tags: f.tags().cloned().unwrap_or_default(),
+            search_blob: blob,
+        }
+    }
+
+    pub fn suppresses(&self) -> bool {
+        self.action == "SUPPRESS"
+    }
+}
+
+impl Resource for InspFilter {
+    fn id(&self) -> &str {
+        &self.arn
+    }
+    fn name(&self) -> &str {
+        &self.name
+    }
+    fn resource_type(&self) -> &str {
+        "Inspector Filter"
+    }
+    fn list_summary(&self) -> Option<String> {
+        Some(format!("{} criteria", self.criteria.len()))
+    }
+    /// A suppression rule is hiding findings, so it reads as a warning; a
+    /// plain saved filter hides nothing.
+    fn state(&self) -> ResourceState {
+        if self.suppresses() {
+            ResourceState::Pending
+        } else {
+            ResourceState::Available
+        }
+    }
+    fn state_label(&self) -> String {
+        native_state_label(&self.action, || self.state())
+    }
+    fn tags(&self) -> &HashMap<String, String> {
+        &self.tags
+    }
+    fn search_text(&self) -> String {
+        self.search_blob.clone()
+    }
+    fn details(&self) -> Vec<(String, String)> {
+        let mut rows = vec![
+            ("Name".to_string(), self.name.clone()),
+            (
+                "Action".to_string(),
+                if self.suppresses() {
+                    "SUPPRESS (matching findings are hidden)".to_string()
+                } else {
+                    self.action.clone()
+                },
+            ),
+        ];
+        push_some(&mut rows, "Description", Some(&self.description));
+        push_some(&mut rows, "Reason", Some(&self.reason));
+        rows.push(("Owner".to_string(), self.owner_id.clone()));
+        rows.push(("Created".to_string(), self.created_at.clone()));
+        rows.push(("Updated".to_string(), self.updated_at.clone()));
+        rows.push(("ARN".to_string(), self.arn.clone()));
+        if self.criteria.is_empty() {
+            rows.push(("Criteria".to_string(), "none (matches every finding)".to_string()));
+        } else {
+            for (k, v) in &self.criteria {
+                rows.push((format!("Criterion: {}", k), v.clone()));
+            }
+        }
+        rows
+    }
+    fn console_url(&self, region: &str) -> Option<String> {
+        Some(format!(
+            "https://{region}.console.aws.amazon.com/inspector/v2/home?region={region}#/suppression-rules"
+        ))
+    }
+    fn clone_box(&self) -> Box<dyn Resource> {
+        Box::new(self.clone())
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+// ── InspMember (organization member accounts) ────────────────────────────────
+
+#[derive(Debug, Clone)]
+pub struct InspMember {
+    pub account_id: String,
+    pub relationship_status: String,
+    pub delegated_admin: String,
+    pub updated_at: String,
+    pub tags: HashMap<String, String>,
+}
+
+impl InspMember {
+    fn from_sdk(m: &aws_sdk_inspector2::types::Member) -> Self {
+        Self {
+            account_id: m.account_id().unwrap_or_default().to_string(),
+            relationship_status: m
+                .relationship_status()
+                .map(|s| s.as_str().to_string())
+                .unwrap_or_default(),
+            delegated_admin: m.delegated_admin_account_id().unwrap_or_default().to_string(),
+            updated_at: m.updated_at().map(fmt_dt).unwrap_or_default(),
+            tags: HashMap::new(),
+        }
+    }
+}
+
+impl Resource for InspMember {
+    fn id(&self) -> &str {
+        &self.account_id
+    }
+    fn name(&self) -> &str {
+        &self.account_id
+    }
+    fn resource_type(&self) -> &str {
+        "Inspector Member"
+    }
+    /// Anything but `ENABLED` is an account Inspector isn't scanning.
+    fn state(&self) -> ResourceState {
+        match self.relationship_status.as_str() {
+            "ENABLED" => ResourceState::Available,
+            "CREATED" | "INVITED" | "EMAIL_VERIFICATION_IN_PROGRESS" => ResourceState::Pending,
+            "" => ResourceState::Unknown(String::new()),
+            "DISABLED" | "REMOVED" | "RESIGNED" | "DELETED" | "ACCOUNT_SUSPENDED"
+            | "EMAIL_VERIFICATION_FAILED" | "REGION_DISABLED"
+            | "CANNOT_CREATE_DETECTOR_IN_ORG_MASTER" => ResourceState::Unavailable,
+            other => ResourceState::Unknown(other.to_string()),
+        }
+    }
+    fn state_label(&self) -> String {
+        native_state_label(&self.relationship_status, || self.state())
+    }
+    fn tags(&self) -> &HashMap<String, String> {
+        &self.tags
+    }
+    fn search_text(&self) -> String {
+        format!(
+            "{} {} {} member account",
+            self.account_id, self.relationship_status, self.delegated_admin
+        )
+    }
+    fn details(&self) -> Vec<(String, String)> {
+        let mut rows = vec![
+            ("Account".to_string(), self.account_id.clone()),
+            ("Relationship".to_string(), self.relationship_status.clone()),
+        ];
+        push_some(&mut rows, "Delegated Admin", Some(&self.delegated_admin));
+        push_some(&mut rows, "Updated", Some(&self.updated_at));
+        rows
     }
     fn clone_box(&self) -> Box<dyn Resource> {
         Box::new(self.clone())
@@ -1610,5 +2038,107 @@ mod tests {
     #[test]
     fn short_digest_without_sha_is_unchanged() {
         assert_eq!(short_digest("no-digest-here"), "no-digest-here");
+    }
+
+    #[test]
+    fn suppression_filter_flattens_every_populated_criterion() {
+        use aws_sdk_inspector2::types::{
+            DateFilter, Filter, FilterAction, FilterCriteria, NumberFilter, PackageFilter,
+        };
+        let crit = FilterCriteria::builder()
+            .severity(eq("LOW"))
+            .severity(eq("INFORMATIONAL"))
+            .aws_account_id(eq("111122223333"))
+            .resource_id(
+                StringFilter::builder()
+                    .comparison(StringComparison::Prefix)
+                    .value("i-0abc")
+                    .build()
+                    .unwrap(),
+            )
+            .inspector_score(
+                NumberFilter::builder()
+                    .lower_inclusive(1.0)
+                    .upper_inclusive(4.0)
+                    .build(),
+            )
+            .first_observed_at(
+                DateFilter::builder()
+                    .start_inclusive(aws_smithy_types::DateTime::from_secs(1_700_000_000))
+                    .build(),
+            )
+            .vulnerable_packages(PackageFilter::builder().name(eq("openssl")).build())
+            .build();
+        let f = InspFilter::from_sdk(
+            &Filter::builder()
+                .arn("arn:aws:inspector2:us-east-1:111122223333:owner/111122223333/filter/abc")
+                .owner_id("111122223333")
+                .name("ignore-low")
+                .action(FilterAction::Suppress)
+                .reason("accepted risk")
+                .criteria(crit)
+                .created_at(aws_smithy_types::DateTime::from_secs(1_700_000_000))
+                .updated_at(aws_smithy_types::DateTime::from_secs(1_700_000_000))
+                .build()
+                .unwrap(),
+        );
+        let get = |k: &str| f.criteria.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
+        assert_eq!(get("severity"), Some("= LOW or = INFORMATIONAL"));
+        assert_eq!(get("aws account id"), Some("= 111122223333"));
+        assert_eq!(get("resource id"), Some("starts with i-0abc"));
+        assert_eq!(get("inspector score"), Some("1 to 4"));
+        assert!(get("first observed at").unwrap().starts_with("from "));
+        assert_eq!(get("vulnerable packages"), Some("name = openssl"));
+        assert_eq!(f.criteria.len(), 6);
+        assert!(f.suppresses());
+        assert_eq!(f.state(), ResourceState::Pending);
+        assert!(f.search_text().contains("suppression"));
+        assert!(f.search_text().contains("accepted risk"));
+        assert!(f.details().iter().any(|(k, _)| k == "Criterion: severity"));
+    }
+
+    #[test]
+    fn filter_without_criteria_says_it_matches_everything() {
+        use aws_sdk_inspector2::types::{Filter, FilterAction};
+        let f = InspFilter::from_sdk(
+            &Filter::builder()
+                .arn("a")
+                .owner_id("1")
+                .name("view")
+                .action(FilterAction::None)
+                .created_at(aws_smithy_types::DateTime::from_secs(0))
+                .updated_at(aws_smithy_types::DateTime::from_secs(0))
+                .build()
+                .unwrap(),
+        );
+        assert!(!f.suppresses());
+        assert_eq!(f.state(), ResourceState::Available);
+        let c = f.details().into_iter().find(|(k, _)| k == "Criteria").unwrap();
+        assert!(c.1.contains("every finding"));
+    }
+
+    #[test]
+    fn member_status_maps_to_state_and_only_enabled_is_green() {
+        use aws_sdk_inspector2::types::{Member, RelationshipStatus};
+        let m = |s| {
+            InspMember::from_sdk(
+                &Member::builder()
+                    .account_id("222233334444")
+                    .relationship_status(s)
+                    .delegated_admin_account_id("111122223333")
+                    .build(),
+            )
+        };
+        assert_eq!(m(RelationshipStatus::Enabled).state(), ResourceState::Available);
+        assert_eq!(m(RelationshipStatus::Invited).state(), ResourceState::Pending);
+        assert_eq!(m(RelationshipStatus::Removed).state(), ResourceState::Unavailable);
+        assert!(m(RelationshipStatus::Enabled).search_text().contains("111122223333"));
+        assert_eq!(m(RelationshipStatus::Removed).state_label(), "removed");
+    }
+
+    #[test]
+    fn not_admin_errors_are_recognised_by_their_wording() {
+        assert!(is_not_admin_error("Account is not the delegated administrator"));
+        assert!(!is_not_admin_error("Rate exceeded"));
     }
 }

@@ -12,8 +12,9 @@ Amazon Inspector scans EC2 instances, container images in ECR and Lambda functio
 
 ## In neboto
 
-- Three tabs: Findings, By Resource and Coverage. **t** limits findings by severity, starting at High and above.
+- Five tabs: Findings, By Resource, Coverage, Filters and Members. **t** limits findings by severity, starting at High and above.
 - By Resource groups the loaded findings into one row per resource. **⏎** on a finding header jumps to it in Findings.
+- Filters lists suppression rules, the usual reason a finding seems to be missing, with every criterion spelled out. Members lists the organization accounts, for the administrator only.
 - Loads stop at 1000 findings or coverage rows and say so. A resource's counts cover only what was loaded.
 - A finding without a score reads for example "CRITICAL (no score)", never a zero score.
 - Search matches packages, file paths, CVEs and tags, and words such as fixable and exploitable.
