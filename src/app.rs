@@ -13704,7 +13704,7 @@ impl App {
             async move {
                 crate::aws::services::elasticache::fetch_serverless_snapshots(client, name)
                     .await
-                    .map_err(|e| format!("Snapshots unavailable: {}", e))
+                    .map_err(|e| format!("Snapshots unavailable: {}", e.message()))
             },
         );
     }
