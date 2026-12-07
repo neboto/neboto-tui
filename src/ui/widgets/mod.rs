@@ -17,6 +17,7 @@ pub mod ec2_tabs;
 pub mod ecs_tabs;
 pub mod elb_tabs;
 pub mod eventbridge_tabs;
+pub mod elasticache_tabs;
 pub mod fms_tabs;
 pub mod keycast_box;
 pub mod kinesis_tabs;

@@ -846,13 +846,41 @@
       "Overview",
       "Nodes",
       "Network",
+      "Updates",
+      "Events",
       "Tags"
+    ],
+    "ElastiCache Global Datastore": [
+      "Overview",
+      "Members"
+    ],
+    "ElastiCache Parameter Group": [
+      "Overview",
+      "Parameters"
     ],
     "ElastiCache Serverless Cache": [
       "Overview",
       "Network",
       "Snapshots",
+      "Events",
       "Tags"
+    ],
+    "ElastiCache Snapshot": [
+      "Overview",
+      "Configuration"
+    ],
+    "ElastiCache Subnet Group": [
+      "Overview",
+      "Subnets"
+    ],
+    "ElastiCache User": [
+      "Overview",
+      "Access"
+    ],
+    "ElastiCache User Group": [
+      "Overview",
+      "Users",
+      "Caches"
     ],
     "Enabled Baseline": [
       "Overview",

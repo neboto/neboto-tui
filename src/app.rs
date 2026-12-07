@@ -120,6 +120,7 @@ pub fn has_sub_tabs(service: ServiceType) -> bool {
             | ServiceType::Glue
             | ServiceType::Ses
             | ServiceType::Fms
+            | ServiceType::ElastiCache
             | ServiceType::CloudFront
             | ServiceType::CloudTrail
             | ServiceType::ControlTower
@@ -395,6 +396,7 @@ macro_rules! sub_tab_table {
             Ses => ses_view: SesView [Identities, ConfigurationSets, Suppression],
             CloudTrail => cloudtrail_view: CloudTrailView [Events, Trails, Insights],
             Fms => fms_view: FmsView [Policies, AppsLists, ProtocolsLists, ResourceSets],
+            ElastiCache => elasticache_view: ElastiCacheView [Caches, Backups, Users, SubnetGroups, ParamGroups, GlobalDatastores],
         )
     };
 }
@@ -1165,6 +1167,33 @@ impl FmsView {
     }
 }
 
+/// Sub-tab view for ElastiCache.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum ElastiCacheView {
+    /// Replication groups, standalone cache clusters and serverless caches.
+    Caches,
+    /// Node-based and serverless snapshots.
+    Backups,
+    /// RBAC users and user groups.
+    Users,
+    SubnetGroups,
+    ParamGroups,
+    GlobalDatastores}
+
+impl ElastiCacheView {
+    /// Pipe-separated alternatives are allowed (grouped tabs) — see
+    /// `type_filter_matches`.
+    pub fn resource_type_filter(&self) -> &'static str {
+        match self {
+            ElastiCacheView::Caches => "ElastiCache Cluster|ElastiCache Serverless Cache",
+            ElastiCacheView::Backups => "ElastiCache Snapshot",
+            ElastiCacheView::Users => "ElastiCache User|ElastiCache User Group",
+            ElastiCacheView::SubnetGroups => "ElastiCache Subnet Group",
+            ElastiCacheView::ParamGroups => "ElastiCache Parameter Group",
+            ElastiCacheView::GlobalDatastores => "ElastiCache Global Datastore"}
+    }
+}
+
 /// Sub-tab view for the Glue service.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum GlueView {
@@ -1373,6 +1402,7 @@ pub enum JumpView {
     Glue(GlueView),
     Ses(SesView),
     Fms(FmsView),
+    ElastiCache(ElastiCacheView),
     Redshift(RedshiftView),
     Changes(ChangesView),
     ControlTower(ControlTowerView),
@@ -2910,6 +2940,7 @@ pub struct App {
     // Firewall Manager sub-tab view + per-type detail sections + the phase-0
     // admin posture (folded into policy Overviews + the non-admin empty state).
     pub fms_view: FmsView,
+    pub elasticache_view: ElastiCacheView,
     pub fms_admin: Option<crate::aws::services::fms::FmsAdminInfo>,
 
     // Glue sub-tab view + per-type detail sections (all sub-tabs load eagerly;
@@ -3724,6 +3755,7 @@ impl App {
 
             athena_view: AthenaView::Workgroups,
             fms_view: FmsView::Policies,
+            elasticache_view: ElastiCacheView::Caches,
             fms_admin: None,
             glue_view: GlueView::Databases,
 
@@ -6895,6 +6927,39 @@ impl App {
             }
         }
 
+        // ElastiCache (Caches / Backups / Users / Subnet Groups / Parameter Groups /
+        // Global Datastores) sub-tab switching
+        if !self.search_active && self.current_service == Some(ServiceType::ElastiCache) {
+            let views = [
+                ElastiCacheView::Caches,
+                ElastiCacheView::Backups,
+                ElastiCacheView::Users,
+                ElastiCacheView::SubnetGroups,
+                ElastiCacheView::ParamGroups,
+                ElastiCacheView::GlobalDatastores,
+            ];
+            match key.code {
+                KeyCode::Char(c @ '1'..='6') => {
+                    let idx = c as usize - '1' as usize;
+                    self.elasticache_view = views[idx];
+                    self.update_search();
+                    return Ok(());
+                }
+                KeyCode::Tab | KeyCode::BackTab => {
+                    let cur = views.iter().position(|v| *v == self.elasticache_view).unwrap_or(0);
+                    let next = if key.code == KeyCode::Tab {
+                        (cur + 1) % views.len()
+                    } else {
+                        (cur + views.len() - 1) % views.len()
+                    };
+                    self.elasticache_view = views[next];
+                    self.update_search();
+                    return Ok(());
+                }
+                _ => {}
+            }
+        }
+
         // FMS (Policies / Apps Lists / Protocols Lists / Resource Sets) sub-tab switching
         if !self.search_active && self.current_service == Some(ServiceType::Fms) {
             let views = [
@@ -9163,6 +9228,7 @@ impl App {
             Some(ServiceType::Ses) => Some(self.ses_view.resource_type_filter()),
             Some(ServiceType::CloudTrail) => Some(self.cloudtrail_view.resource_type_filter()),
             Some(ServiceType::Fms) => Some(self.fms_view.resource_type_filter()),
+            Some(ServiceType::ElastiCache) => Some(self.elasticache_view.resource_type_filter()),
             _ => None}
     }
 
@@ -13707,6 +13773,170 @@ impl App {
                     .map_err(|e| format!("Snapshots unavailable: {}", e.message()))
             },
         );
+    }
+
+    /// The selected cache as a `DescribeEvents` source: (source, id).
+    fn selected_elasticache_event_source(
+        &self,
+    ) -> Option<(crate::aws::services::elasticache::EventSource, String)> {
+        use crate::aws::services::elasticache::{CacheKind, EventSource};
+        if let Some(c) = self.get_selected_resource().and_then(|r| {
+            r.as_any().downcast_ref::<crate::aws::services::elasticache::ElastiCacheCluster>()
+        }) {
+            let source = match c.kind {
+                CacheKind::ReplicationGroup => EventSource::ReplicationGroup,
+                CacheKind::CacheCluster => EventSource::CacheCluster,
+            };
+            return Some((source, c.id.clone()));
+        }
+        self.selected_elasticache_serverless()
+            .map(|c| (EventSource::ServerlessCache, c.name))
+    }
+
+    /// Lazy-load the selected cache's events (last 14 days).
+    pub(crate) fn trigger_elasticache_events_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        let Some((source, id)) = self.selected_elasticache_event_source() else {
+            return;
+        };
+        let client = self.aws_clients.elasticache_client();
+        self.trigger_lazy(
+            |app| &mut app.lazy.elasticache_events,
+            source.key(&id),
+            event_tx,
+            async move {
+                crate::aws::services::elasticache::fetch_elasticache_events(client, source, id)
+                    .await
+                    .map_err(|e| format!("Events unavailable: {}", e.message()))
+            },
+        );
+    }
+
+    /// Lazy-load the selected node-based cache's service updates.
+    pub(crate) fn trigger_elasticache_updates_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        use crate::aws::services::elasticache::CacheKind;
+        let Some((source, id, is_group)) = self.get_selected_resource().and_then(|r| {
+            r.as_any()
+                .downcast_ref::<crate::aws::services::elasticache::ElastiCacheCluster>()
+                .map(|c| {
+                    let is_group = c.kind == CacheKind::ReplicationGroup;
+                    let source = if is_group {
+                        crate::aws::services::elasticache::EventSource::ReplicationGroup
+                    } else {
+                        crate::aws::services::elasticache::EventSource::CacheCluster
+                    };
+                    (source, c.id.clone(), is_group)
+                })
+        }) else {
+            return;
+        };
+        let client = self.aws_clients.elasticache_client();
+        self.trigger_lazy(
+            |app| &mut app.lazy.elasticache_updates,
+            source.key(&id),
+            event_tx,
+            async move {
+                crate::aws::services::elasticache::fetch_elasticache_updates(client, is_group, id)
+                    .await
+                    .map_err(|e| format!("Updates unavailable: {}", e.message()))
+            },
+        );
+    }
+
+    /// Lazy-load the selected parameter group's non-default parameters.
+    pub(crate) fn trigger_elasticache_parameters_load(
+        &mut self,
+        event_tx: &mpsc::UnboundedSender<Event>,
+    ) {
+        let Some(name) = self.get_selected_resource().and_then(|r| {
+            r.as_any()
+                .downcast_ref::<crate::aws::services::elasticache::ElastiCacheParamGroup>()
+                .map(|g| g.name.clone())
+        }) else {
+            return;
+        };
+        let client = self.aws_clients.elasticache_client();
+        self.trigger_lazy(
+            |app| &mut app.lazy.elasticache_parameters,
+            name.clone(),
+            event_tx,
+            async move {
+                crate::aws::services::elasticache::fetch_elasticache_parameters(client, name)
+                    .await
+                    .map_err(|e| format!("Parameters unavailable: {}", e.message()))
+            },
+        );
+    }
+
+    /// Ids of the node-based caches whose `pick` field equals `name` (the
+    /// "Used By" rows of a subnet / parameter group pane), from the list
+    /// already in memory, so no extra fetch.
+    fn elasticache_users_of(
+        &self,
+        name: &str,
+        pick: impl Fn(&crate::aws::services::elasticache::ElastiCacheCluster) -> Option<&str>,
+    ) -> Vec<String> {
+        let mut ids: Vec<String> = self
+            .resources
+            .iter()
+            .filter_map(|r| {
+                r.as_any().downcast_ref::<crate::aws::services::elasticache::ElastiCacheCluster>()
+            })
+            .filter(|c| pick(c) == Some(name))
+            .map(|c| c.id.clone())
+            .collect();
+        ids.sort();
+        ids
+    }
+
+    /// Section rows for the ElastiCache sub-tab types other than the caches.
+    fn elasticache_tab_section_lines(&self, resource: &dyn Resource) -> Option<Vec<(String, String)>> {
+        use crate::aws::services::elasticache as ec;
+        use crate::ui::widgets::details_pane as dp;
+        let idx = self.detail_section_idx;
+        let any = resource.as_any();
+        if let Some(s) = any.downcast_ref::<ec::ElastiCacheSnapshot>() {
+            return Some(dp::elasticache_snapshot_section_lines(
+                s,
+                ec::ElastiCacheSnapshotDetailSection::from_index(idx),
+            ));
+        }
+        if let Some(u) = any.downcast_ref::<ec::ElastiCacheUser>() {
+            return Some(dp::elasticache_user_section_lines(
+                u,
+                ec::ElastiCacheUserDetailSection::from_index(idx),
+            ));
+        }
+        if let Some(g) = any.downcast_ref::<ec::ElastiCacheUserGroup>() {
+            return Some(dp::elasticache_user_group_section_lines(
+                g,
+                ec::ElastiCacheUserGroupDetailSection::from_index(idx),
+            ));
+        }
+        if let Some(g) = any.downcast_ref::<ec::ElastiCacheSubnetGroup>() {
+            let used_by = self.elasticache_users_of(&g.name, |c| c.subnet_group.as_deref());
+            return Some(dp::elasticache_subnet_group_section_lines(
+                g,
+                ec::ElastiCacheSubnetGroupDetailSection::from_index(idx),
+                &used_by,
+            ));
+        }
+        if let Some(g) = any.downcast_ref::<ec::ElastiCacheParamGroup>() {
+            let used_by = self.elasticache_users_of(&g.name, |c| c.parameter_group.as_deref());
+            return Some(dp::elasticache_param_group_section_lines(
+                g,
+                ec::ElastiCacheParamGroupDetailSection::from_index(idx),
+                &used_by,
+                self.lazy.elasticache_parameters.get(&g.name),
+            ));
+        }
+        if let Some(g) = any.downcast_ref::<ec::ElastiCacheGlobal>() {
+            return Some(dp::elasticache_global_section_lines(
+                g,
+                ec::ElastiCacheGlobalDetailSection::from_index(idx),
+                self.current_region.as_str(),
+            ));
+        }
+        None
     }
 
     /// Tags for either cache type: both are keyed by ARN.
@@ -21296,6 +21526,7 @@ impl App {
             JumpView::Glue(x) => self.glue_view = *x,
             JumpView::Ses(x) => self.ses_view = *x,
             JumpView::Fms(x) => self.fms_view = *x,
+            JumpView::ElastiCache(x) => self.elasticache_view = *x,
             JumpView::Redshift(x) => self.redshift_view = *x,
             JumpView::Changes(x) => self.changes_view = *x,
             JumpView::ControlTower(x) => self.controltower_view = *x,
@@ -22092,6 +22323,7 @@ impl App {
             Some(ServiceType::Glue) => JumpView::Glue(self.glue_view),
             Some(ServiceType::Ses) => JumpView::Ses(self.ses_view),
             Some(ServiceType::Fms) => JumpView::Fms(self.fms_view),
+            Some(ServiceType::ElastiCache) => JumpView::ElastiCache(self.elasticache_view),
             Some(ServiceType::Redshift) => JumpView::Redshift(self.redshift_view),
             Some(ServiceType::Changes) => JumpView::Changes(self.changes_view),
             Some(ServiceType::ControlTower) => JumpView::ControlTower(self.controltower_view),
@@ -23745,6 +23977,32 @@ impl App {
         }
     }
 
+    /// ElastiCache rows → sibling sub-tabs, keyed by the row's label (cache,
+    /// subnet group, parameter group and user ids have no recognisable prefix).
+    /// The labels are the `EC_ROW_*` constants in the pane code.
+    pub fn elasticache_row_jump_target(&self, key: &str, value: &str) -> Option<JumpTarget> {
+        use crate::ui::widgets::details_pane as dp;
+        if self.current_service != Some(ServiceType::ElastiCache) {
+            return None;
+        }
+        let value = value.trim();
+        if value.is_empty() || value == "—" || value.starts_with('·') {
+            return None;
+        }
+        let view = match key.trim() {
+            k if k == dp::EC_ROW_CACHE || k == dp::EC_ROW_MEMBER => ElastiCacheView::Caches,
+            k if k == dp::EC_ROW_SUBNET_GROUP => ElastiCacheView::SubnetGroups,
+            k if k == dp::EC_ROW_PARAM_GROUP => ElastiCacheView::ParamGroups,
+            k if k == dp::EC_ROW_USER_GROUP || k == dp::EC_ROW_USER => ElastiCacheView::Users,
+            _ => return None,
+        };
+        Some(JumpTarget {
+            service: ServiceType::ElastiCache,
+            view: JumpView::ElastiCache(view),
+            id: value.to_string(),
+        })
+    }
+
     /// RDS rows → sibling sub-tabs. Instance/cluster/snapshot identifiers have
     /// no recognizable prefix, so rows are keyed by their label: cluster
     /// members ("Writer"/"Reader") and replica rows jump to Instances,
@@ -24064,6 +24322,7 @@ impl App {
                     .or_else(|| self.ssm_row_jump_target(k, v))
                     .or_else(|| self.r53_row_jump_target(k, v))
                     .or_else(|| self.rds_row_jump_target(k, v))
+                    .or_else(|| self.elasticache_row_jump_target(k, v))
                     .or_else(|| self.org_row_jump_target(k, v))
                     .or_else(|| self.sh_row_jump_target(k, v))
                     .or_else(|| self.eb_row_jump_target(k, v))
@@ -28121,11 +28380,22 @@ impl App {
                 .as_any()
                 .downcast_ref::<crate::aws::services::elasticache::ElastiCacheCluster>()
             {
+                use crate::aws::services::elasticache::{CacheKind, EventSource};
+                let key = match c.kind {
+                    CacheKind::ReplicationGroup => EventSource::ReplicationGroup,
+                    CacheKind::CacheCluster => EventSource::CacheCluster,
+                }
+                .key(&c.id);
                 return crate::ui::widgets::details_pane::elasticache_section_lines(
                     c,
                     crate::aws::services::elasticache::ElastiCacheDetailSection::from_index(self.detail_section_idx),
+                    self.lazy.elasticache_updates.get(&key),
+                    self.lazy.elasticache_events.get(&key),
                     self.lazy.elasticache_tags.get(&c.arn),
                 );
+            }
+            if let Some(rows) = self.elasticache_tab_section_lines(resource) {
+                return rows;
             }
             if let Some(c) = resource
                 .as_any()
@@ -28137,6 +28407,9 @@ impl App {
                         self.detail_section_idx,
                     ),
                     self.lazy.elasticache_serverless_snapshots.get(&c.name),
+                    self.lazy.elasticache_events.get(
+                        &crate::aws::services::elasticache::EventSource::ServerlessCache.key(&c.name),
+                    ),
                     self.lazy.elasticache_tags.get(&c.arn),
                 );
             }

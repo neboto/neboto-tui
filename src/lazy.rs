@@ -443,6 +443,14 @@ pub struct LazyStore {
     /// A serverless cache's snapshots, newest first, keyed by cache name.
     pub elasticache_serverless_snapshots:
         LazyMap<Vec<crate::aws::services::elasticache::ServerlessSnapshot>>,
+    /// A parameter group's non-default parameters and the total found, keyed by
+    /// group name.
+    pub elasticache_parameters:
+        LazyMap<(Vec<crate::aws::services::elasticache::ElastiCacheParameter>, usize)>,
+    /// A cache's events, newest first, keyed by `EventSource::key`.
+    pub elasticache_events: LazyMap<Vec<crate::aws::services::elasticache::ElastiCacheEvent>>,
+    /// A node-based cache's service updates, keyed by `EventSource::key`.
+    pub elasticache_updates: LazyMap<Vec<crate::aws::services::elasticache::ElastiCacheUpdate>>,
     /// A domain's tags, keyed by ARN.
     pub opensearch_tags: LazyMap<Vec<(String, String)>>,
 
