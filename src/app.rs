@@ -16262,7 +16262,7 @@ impl App {
             async move {
                 crate::aws::services::ec2::fetch_volume_modification(client, id)
                     .await
-                    .map_err(|e| format!("Modification status unavailable: {}", e))
+                    .map_err(|e| format!("Modification status unavailable: {}", e.message()))
             },
         );
     }
