@@ -201,6 +201,8 @@ pub struct LazyStore {
     /// Last-14-days events (instance or cluster), keyed by `kind:id` so an
     /// instance and cluster sharing a name can't collide.
     pub rds_events: LazyMap<Vec<crate::aws::services::rds::RdsEvent>>,
+    /// A cluster's custom endpoints, keyed by cluster id.
+    pub rds_cluster_endpoints: LazyMap<Vec<crate::aws::services::rds::RdsClusterEndpoint>>,
     /// An instance's native DB log files `(files, total)`, keyed by DB id.
     pub rds_log_files: LazyMap<(Vec<crate::aws::services::rds::RdsLogFile>, usize)>,
     /// A parameter group's parameters `(params, total)`, keyed by

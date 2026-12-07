@@ -564,6 +564,40 @@ impl AwsService for RdsService {
             }
         }
 
+        // Aurora global databases — best-effort; accounts without any list none.
+        if rds_only {
+            let mut globals: Vec<Box<dyn Resource>> = Vec::new();
+            let mut paginator = self.client.describe_global_clusters().into_paginator().send();
+            while let Some(result) = paginator.next().await {
+                match result {
+                    Ok(page) => globals.extend(
+                        page.global_clusters()
+                            .iter()
+                            .map(|g| Box::new(RdsGlobalCluster::from_sdk(g)) as Box<dyn Resource>),
+                    ),
+                    Err(e) => {
+                        let _ = event_tx.send(Event::ResourceLoadWarning {
+                            service: service_type,
+                            warning: format!("Global databases: {}", crate::error::sdk_error_message(&e)),
+                        });
+                        break;
+                    }
+                }
+            }
+            if !globals.is_empty() {
+                total += globals.len();
+                let _ = event_tx.send(Event::ResourcesPartiallyLoaded {
+                    service: service_type,
+                    resources: globals,
+                    progress: LoadProgress {
+                        loaded_count: total,
+                        total_count: None,
+                        status_message: Some("Loading global databases…".to_string()),
+                    },
+                });
+            }
+        }
+
         let _ = event_tx.send(Event::ResourcesFullyLoaded {
             service: service_type,
             total_count: total,
@@ -1337,7 +1371,7 @@ crate::sections! {
     pub enum RdsClusterDetailSection,
     pub static RDS_CLUSTER_SECTIONS = [
         Overview "Overview",
-        Endpoints "Endpoints",
+        Endpoints "Endpoints" => crate::app::App::trigger_rds_cluster_endpoints_load,
         Members "Members",
         Backups "Backups",
         Maintenance "Maintenance" => crate::app::App::trigger_rds_maintenance_load,
@@ -2320,6 +2354,210 @@ impl Resource for RdsSubnetGroup {
     }
 }
 
+// ── Aurora global databases (Global sub-tab) ─────────────────────────────────
+
+/// One regional cluster in a global database.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RdsGlobalMember {
+    pub cluster_arn: String,
+    pub is_writer: bool,
+    /// `connected` / `pending-resync` / …; None for the writer.
+    pub sync_status: Option<String>,
+    pub write_forwarding: Option<String>,
+    /// Reader clusters fed by this member (their ARNs).
+    pub readers: Vec<String>,
+}
+
+impl RdsGlobalMember {
+    /// The region and cluster name from the ARN
+    /// (`arn:aws:rds:<region>:<acct>:cluster:<name>`); empty when it isn't one.
+    pub fn region_and_name(&self) -> (String, String) {
+        let parts: Vec<&str> = self.cluster_arn.splitn(7, ':').collect();
+        match parts.as_slice() {
+            [_, _, _, region, _, _, name] => (region.to_string(), name.to_string()),
+            _ => (String::new(), self.cluster_arn.clone()),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct RdsGlobalCluster {
+    pub id: String,
+    pub arn: String,
+    pub status: String,
+    pub engine: String,
+    pub engine_version: String,
+    pub database_name: Option<String>,
+    pub storage_encrypted: bool,
+    pub deletion_protection: bool,
+    /// The writer endpoint that follows the primary across a failover.
+    pub endpoint: Option<String>,
+    /// `(status, from cluster ARN, to cluster ARN, data loss allowed)` while a
+    /// failover or switchover is recorded.
+    pub failover: Option<(String, String, String, bool)>,
+    pub members: Vec<RdsGlobalMember>,
+    pub tags: HashMap<String, String>,
+}
+
+impl RdsGlobalCluster {
+    pub fn from_sdk(g: &aws_sdk_rds::types::GlobalCluster) -> Self {
+        Self {
+            id: g.global_cluster_identifier().unwrap_or("").to_string(),
+            arn: g.global_cluster_arn().unwrap_or("").to_string(),
+            status: g.status().unwrap_or("").to_string(),
+            engine: g.engine().unwrap_or("").to_string(),
+            engine_version: g.engine_version().unwrap_or("").to_string(),
+            database_name: g.database_name().map(|s| s.to_string()),
+            storage_encrypted: g.storage_encrypted().unwrap_or(false),
+            deletion_protection: g.deletion_protection().unwrap_or(false),
+            endpoint: g.endpoint().map(|s| s.to_string()),
+            failover: g.failover_state().map(|f| {
+                (
+                    f.status().map(|s| s.as_str().to_string()).unwrap_or_default(),
+                    f.from_db_cluster_arn().unwrap_or("").to_string(),
+                    f.to_db_cluster_arn().unwrap_or("").to_string(),
+                    f.is_data_loss_allowed().unwrap_or(false),
+                )
+            }),
+            members: g
+                .global_cluster_members()
+                .iter()
+                .map(|m| RdsGlobalMember {
+                    cluster_arn: m.db_cluster_arn().unwrap_or("").to_string(),
+                    is_writer: m.is_writer().unwrap_or(false),
+                    sync_status: m.synchronization_status().map(|s| s.as_str().to_string()),
+                    write_forwarding: m.global_write_forwarding_status().map(|s| s.as_str().to_string()),
+                    readers: m.readers().iter().map(|s| s.to_string()).collect(),
+                })
+                .collect(),
+            tags: g
+                .tag_list()
+                .iter()
+                .filter_map(|t| Some((t.key()?.to_string(), t.value().unwrap_or("").to_string())))
+                .collect(),
+        }
+    }
+}
+
+impl Resource for RdsGlobalCluster {
+    fn cli_command(&self) -> Option<String> {
+        Some(format!(
+            "aws rds describe-global-clusters --global-cluster-identifier {}",
+            crate::aws::resource::shell_quote(&self.id)
+        ))
+    }
+
+    fn id(&self) -> &str {
+        &self.id
+    }
+
+    fn name(&self) -> &str {
+        &self.id
+    }
+
+    fn resource_type(&self) -> &str {
+        "RDS Global Database"
+    }
+
+    fn list_summary(&self) -> Option<String> {
+        let s = format!("{} {} · {} regions", self.engine, self.engine_version, self.members.len());
+        Some(s.trim().to_string())
+    }
+
+    fn state(&self) -> ResourceState {
+        if self.status == "available" {
+            ResourceState::Available
+        } else {
+            ResourceState::Pending
+        }
+    }
+
+    fn state_label(&self) -> String {
+        native_state_label(&self.status, || self.state())
+    }
+
+    fn tags(&self) -> &HashMap<String, String> {
+        &self.tags
+    }
+
+    fn search_text(&self) -> String {
+        let members: Vec<String> = self
+            .members
+            .iter()
+            .map(|m| {
+                let (region, name) = m.region_and_name();
+                format!("{region} {name}")
+            })
+            .collect();
+        format!("{} {} {} {}", self.id, self.engine, self.engine_version, members.join(" "))
+    }
+
+    // Flat: members are key-value rows, the failover state is a few more.
+    fn details(&self) -> Vec<(String, String)> {
+        let yn = |b: bool| if b { "Yes" } else { "No" }.to_string();
+        let mut rows = vec![
+            ("Global Database".to_string(), self.id.clone()),
+            ("Status".to_string(), self.status.clone()),
+            ("Engine".to_string(), format!("{} {}", self.engine, self.engine_version)),
+        ];
+        if let Some(db) = &self.database_name {
+            rows.push(("Database".to_string(), db.clone()));
+        }
+        rows.push(("Encrypted".to_string(), yn(self.storage_encrypted)));
+        rows.push(("Deletion Protection".to_string(), yn(self.deletion_protection)));
+        if let Some(e) = &self.endpoint {
+            rows.push(("Writer Endpoint".to_string(), e.clone()));
+        }
+        if !self.arn.is_empty() {
+            rows.push(("ARN".to_string(), self.arn.clone()));
+        }
+        if let Some((status, from, to, loss)) = &self.failover {
+            rows.push((String::new(), String::new()));
+            rows.push(("Failover".to_string(), String::new()));
+            rows.push(("  Status".to_string(), format!("⚠ {status}")));
+            rows.push(("  From".to_string(), from.clone()));
+            rows.push(("  To".to_string(), to.clone()));
+            rows.push(("  Data Loss Allowed".to_string(), yn(*loss)));
+        }
+        rows.push((String::new(), String::new()));
+        rows.push((format!("Members ({})", self.members.len()), String::new()));
+        // Writer first, then secondaries by region.
+        let mut members: Vec<&RdsGlobalMember> = self.members.iter().collect();
+        members.sort_by_key(|m| (!m.is_writer, m.region_and_name()));
+        for m in members {
+            let (region, name) = m.region_and_name();
+            let role = if m.is_writer { "primary" } else { "secondary" };
+            rows.push((format!("  {role} · {region}"), name));
+            if let Some(s) = &m.sync_status {
+                let s = if s == "connected" { s.clone() } else { format!("⚠ {s}") };
+                rows.push(("    Sync".to_string(), s));
+            }
+            if let Some(w) = &m.write_forwarding {
+                rows.push(("    Write Forwarding".to_string(), w.clone()));
+            }
+            for r in &m.readers {
+                rows.push(("    Reader".to_string(), r.clone()));
+            }
+        }
+        flat_tag_rows(&self.tags, &mut rows);
+        rows
+    }
+
+    fn clone_box(&self) -> Box<dyn Resource> {
+        Box::new(self.clone())
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+
+    fn console_url(&self, region: &str) -> Option<String> {
+        Some(format!(
+            "https://{region}.console.aws.amazon.com/rds/home?region={region}#global-databases:"
+        ))
+    }
+}
+
 // ── RDS Proxy (Proxies sub-tab) ──────────────────────────────────────────────
 
 /// One database credential a proxy logs in with. The secret is a Secrets
@@ -2849,6 +3087,60 @@ pub async fn fetch_rds_pending_maintenance(
     Ok(actions)
 }
 
+// ── Custom cluster endpoints (lazy, `DescribeDBClusterEndpoints`) ────────────
+
+/// A user-defined cluster endpoint: a DNS name that targets a chosen subset of
+/// the cluster's instances (the built-in writer and reader are on the cluster
+/// itself).
+#[derive(Debug, Clone, PartialEq)]
+pub struct RdsClusterEndpoint {
+    pub id: String,
+    pub endpoint: String,
+    pub status: String,
+    /// `READER` (reads balanced over the members) or `ANY` (reads and writes).
+    pub kind: String,
+    /// Instances always in the endpoint; empty means "every instance not excluded".
+    pub static_members: Vec<String>,
+    pub excluded_members: Vec<String>,
+}
+
+impl RdsClusterEndpoint {
+    pub fn from_sdk(e: &aws_sdk_rds::types::DbClusterEndpoint) -> Self {
+        Self {
+            id: e.db_cluster_endpoint_identifier().unwrap_or("").to_string(),
+            endpoint: e.endpoint().unwrap_or("").to_string(),
+            status: e.status().unwrap_or("").to_string(),
+            kind: e.custom_endpoint_type().unwrap_or("").to_string(),
+            static_members: e.static_members().iter().map(|s| s.to_string()).collect(),
+            excluded_members: e.excluded_members().iter().map(|s| s.to_string()).collect(),
+        }
+    }
+}
+
+/// The custom endpoints of one cluster. The `db-cluster-endpoint-type=custom`
+/// filter drops the built-in writer/reader, and a cluster with none answers an
+/// empty list (not a not-found error), so an empty result is a real "none".
+pub async fn fetch_rds_cluster_endpoints(
+    client: RdsClient,
+    cluster_id: String,
+) -> Result<Vec<RdsClusterEndpoint>> {
+    use aws_sdk_rds::types::Filter;
+    let filter = |n: &str, v: &str| Filter::builder().name(n).values(v).build();
+    let mut out = Vec::new();
+    let mut paginator = client
+        .describe_db_cluster_endpoints()
+        .filters(filter("db-cluster-endpoint-type", "custom"))
+        .filters(filter("db-cluster-id", &cluster_id))
+        .into_paginator()
+        .send();
+    while let Some(page) = paginator.next().await {
+        let page =
+            page.map_err(|e| crate::error::Error::AwsSdk(crate::error::sdk_error_message(&e)))?;
+        out.extend(page.db_cluster_endpoints().iter().map(RdsClusterEndpoint::from_sdk));
+    }
+    Ok(out)
+}
+
 // ── Recent events (lazy, `DescribeEvents`) ───────────────────────────────────
 
 /// The API's ceiling is 14 days; that's the window we show.
@@ -2994,5 +3286,86 @@ pub fn rds_metric_specs(family: RdsFamily) -> &'static [crate::aws::metrics::Met
         RdsFamily::Rds => crate::aws::metrics::RDS_DATABASE,
         RdsFamily::DocDb => crate::aws::metrics::DOCDB_DATABASE,
         RdsFamily::Neptune => crate::aws::metrics::NEPTUNE_DATABASE,
+    }
+}
+
+#[cfg(test)]
+mod endpoint_and_global_tests {
+    use super::*;
+    use aws_sdk_rds::types::{FailoverState, FailoverStatus, GlobalCluster, GlobalClusterMember};
+
+    #[test]
+    fn a_custom_endpoint_reads_its_members_and_type() {
+        let e = aws_sdk_rds::types::DbClusterEndpoint::builder()
+            .db_cluster_endpoint_identifier("analytics")
+            .endpoint("analytics.cluster-custom-x.us-east-1.rds.amazonaws.com")
+            .status("available")
+            .custom_endpoint_type("READER")
+            .static_members("db-1")
+            .excluded_members("db-2")
+            .build();
+        let e = RdsClusterEndpoint::from_sdk(&e);
+        assert_eq!(e.id, "analytics");
+        assert_eq!(e.kind, "READER");
+        assert_eq!(e.static_members, ["db-1"]);
+        assert_eq!(e.excluded_members, ["db-2"]);
+    }
+
+    fn global() -> RdsGlobalCluster {
+        let member = |arn: &str, writer: bool| {
+            let b = GlobalClusterMember::builder().db_cluster_arn(arn).is_writer(writer);
+            if writer {
+                b.build()
+            } else {
+                b.synchronization_status("connected".into()).build()
+            }
+        };
+        RdsGlobalCluster::from_sdk(
+            &GlobalCluster::builder()
+                .global_cluster_identifier("orders-global")
+                .status("available")
+                .engine("aurora-postgresql")
+                .engine_version("16.4")
+                .global_cluster_members(member("arn:aws:rds:eu-west-1:123456789012:cluster:orders-eu", false))
+                .global_cluster_members(member("arn:aws:rds:us-east-1:123456789012:cluster:orders-us", true))
+                .build(),
+        )
+    }
+
+    #[test]
+    fn a_global_database_lists_its_writer_first_with_region_and_cluster() {
+        let rows = global().details();
+        let at = |k: &str| rows.iter().position(|(key, _)| key == k).unwrap();
+        let w = at("  primary · us-east-1");
+        let r = at("  secondary · eu-west-1");
+        assert!(w < r);
+        assert_eq!(rows[w].1, "orders-us");
+        assert_eq!(rows[r].1, "orders-eu");
+    }
+
+    #[test]
+    fn a_recorded_failover_is_flagged_on_the_global_database() {
+        let g = GlobalCluster::builder()
+            .global_cluster_identifier("g")
+            .failover_state(
+                FailoverState::builder()
+                    .status(FailoverStatus::FailingOver)
+                    .from_db_cluster_arn("arn:aws:rds:us-east-1:1:cluster:a")
+                    .to_db_cluster_arn("arn:aws:rds:eu-west-1:1:cluster:b")
+                    .is_data_loss_allowed(false)
+                    .build(),
+            )
+            .build();
+        let rows = RdsGlobalCluster::from_sdk(&g).details();
+        assert!(rows.iter().any(|(k, v)| k == "  Status" && v.contains("failing-over")));
+        let mut quiet = RdsGlobalCluster::from_sdk(&g);
+        quiet.failover = None;
+        assert!(!quiet.details().iter().any(|(k, _)| k == "Failover"));
+    }
+
+    #[test]
+    fn a_global_database_is_searchable_by_member_region() {
+        assert!(global().search_text().contains("eu-west-1"));
+        assert_eq!(global().resource_type(), "RDS Global Database");
     }
 }

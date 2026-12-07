@@ -354,7 +354,7 @@ macro_rules! sub_tab_table {
             Route53 => r53_view: R53View [Zones, Records, HealthChecks],
             CloudFront => cf_view: CloudFrontView [Distributions, Functions, Policies, Oacs],
             CloudWatch => cw_view: CwView [Alarms, LogGroups, Dashboards, Metrics, CrossAccount, Streams, Insights, AccountPolicies],
-            RDS => rds_view: RdsView [Instances, Clusters, Snapshots, ParamGroups, OptionGroups, SubnetGroups, Proxies],
+            RDS => rds_view: RdsView [Instances, Clusters, Snapshots, ParamGroups, OptionGroups, SubnetGroups, Proxies, Global],
             DocumentDB => docdb_view: DocDbView [Clusters, Instances, Snapshots, ParamGroups, SubnetGroups],
             Neptune => neptune_view: NeptuneView [Clusters, Instances, Snapshots, ParamGroups, SubnetGroups],
             IAM => iam_view: IamView [Roles, Policies, Users, Groups, AccessAnalyzer, IdentityProviders, Account, InstanceProfiles],
@@ -1310,7 +1310,8 @@ pub enum RdsView {
     ParamGroups,
     OptionGroups,
     SubnetGroups,
-    Proxies}
+    Proxies,
+    Global}
 
 impl RdsView {
     pub fn resource_type_filter(&self) -> &'static str {
@@ -1321,7 +1322,8 @@ impl RdsView {
             RdsView::ParamGroups => "RDS Parameter Group",
             RdsView::OptionGroups => "RDS Option Group",
             RdsView::SubnetGroups => "RDS Subnet Group",
-            RdsView::Proxies => "RDS Proxy"}
+            RdsView::Proxies => "RDS Proxy",
+            RdsView::Global => "RDS Global Database"}
     }
 }
 
@@ -6504,6 +6506,11 @@ impl App {
                     self.update_search();
                     return Ok(());
                 }
+                KeyCode::Char('8') => {
+                    self.rds_view = RdsView::Global;
+                    self.update_search();
+                    return Ok(());
+                }
                 KeyCode::Tab => {
                     self.rds_view = match self.rds_view {
                         RdsView::Instances => RdsView::Clusters,
@@ -6512,19 +6519,21 @@ impl App {
                         RdsView::ParamGroups => RdsView::OptionGroups,
                         RdsView::OptionGroups => RdsView::SubnetGroups,
                         RdsView::SubnetGroups => RdsView::Proxies,
-                        RdsView::Proxies => RdsView::Instances};
+                        RdsView::Proxies => RdsView::Global,
+                        RdsView::Global => RdsView::Instances};
                     self.update_search();
                     return Ok(());
                 }
                 KeyCode::BackTab => {
                     self.rds_view = match self.rds_view {
-                        RdsView::Instances => RdsView::Proxies,
+                        RdsView::Instances => RdsView::Global,
                         RdsView::Clusters => RdsView::Instances,
                         RdsView::Snapshots => RdsView::Clusters,
                         RdsView::ParamGroups => RdsView::Snapshots,
                         RdsView::OptionGroups => RdsView::ParamGroups,
                         RdsView::SubnetGroups => RdsView::OptionGroups,
-                        RdsView::Proxies => RdsView::SubnetGroups};
+                        RdsView::Proxies => RdsView::SubnetGroups,
+                        RdsView::Global => RdsView::Proxies};
                     self.update_search();
                     return Ok(());
                 }
@@ -30138,6 +30147,7 @@ impl App {
                     self.lazy
                         .rds_events
                         .get(&Self::rds_events_key(&cluster.cluster_identifier, true)),
+                    self.lazy.rds_cluster_endpoints.get(&cluster.cluster_identifier),
                 );
             }
             if let Some(lb) = resource
@@ -32208,6 +32218,34 @@ impl App {
                 crate::aws::services::rds::fetch_rds_events(client, fetch_id, is_cluster)
                     .await
                     .map_err(crate::error::Error::message)
+            },
+        );
+    }
+
+    /// Lazy-load the selected RDS cluster's custom endpoints (Endpoints
+    /// section). Only RDS/Aurora clusters: DocumentDB has no custom endpoints.
+    pub(crate) fn trigger_rds_cluster_endpoints_load(
+        &mut self,
+        event_tx: &mpsc::UnboundedSender<Event>,
+    ) {
+        let Some(id) = self.get_selected_resource().and_then(|r| {
+            r.as_any()
+                .downcast_ref::<crate::aws::services::rds::RdsCluster>()
+                .filter(|c| c.listed_as == crate::aws::services::rds::RdsFamily::Rds)
+                .map(|c| c.cluster_identifier.clone())
+        }) else {
+            return;
+        };
+        let client = self.aws_clients.rds_client();
+        let fetch_id = id.clone();
+        self.trigger_lazy(
+            |app| &mut app.lazy.rds_cluster_endpoints,
+            id,
+            event_tx,
+            async move {
+                crate::aws::services::rds::fetch_rds_cluster_endpoints(client, fetch_id)
+                    .await
+                    .map_err(|e| format!("Custom endpoints unavailable: {}", e.message()))
             },
         );
     }

@@ -989,9 +989,9 @@ the service you're touching.
   lazy `DescribePipe` (`lazy.eb_pipe_detail` — filter patterns, role, logging,
   KMS, tags). `arn_jump_target` routes `events`/`scheduler`/`pipes` ARNs to the
   right sub-tab (`JumpView::Eb`).
-- **RDS** (`@rds`) — seven sub-tabs: Instances / Clusters / **Snapshots** (3) /
+- **RDS** (`@rds`) — eight sub-tabs: Instances / Clusters / **Snapshots** (3) /
   **Param Groups** (4) / **Option Groups** (5) / **Subnet Groups** (6) /
-  **Proxies** (7), all streamed as best-effort batches after the
+  **Proxies** (7) / **Global** (8), all streamed as best-effort batches after the
   instances+clusters core.
   Snapshots unify `DescribeDBSnapshots` + `DescribeDBClusterSnapshots`
   (self-owned) into one `RdsSnapshot` (**automated/awsbackup snapshots are
@@ -1026,6 +1026,20 @@ the service you're touching.
   "Cluster"/"Source Cluster"/"Replication Source" → Clusters, "Snapshot" →
   Snapshots, "Parameter Group"/"Option Group"/"Subnet Group" → their
   sub-tabs, status suffixes stripped).
+- **RDS Global** (Global sub-tab, key 8, #401) — `DescribeGlobalClusters` is the
+  last best-effort phase of the RDS-only load (one call; a denial warns). Flat
+  `details()`, no split pane: members are `primary · <region>` /
+  `secondary · <region>` rows (writer first) valued with the cluster name,
+  parsed from the member ARN. Member keys are deliberately not the `Cluster` /
+  `Writer` jump labels, since a secondary lives in another region and a
+  same-region jump would resolve the wrong row. A recorded `FailoverState` adds a
+  ⚠ Failover block. **Custom cluster endpoints** are a lazy `DescribeDBClusterEndpoints`
+  on the cluster Endpoints section (`lazy.rds_cluster_endpoints`, keyed by
+  cluster id), filtered server-side to `db-cluster-endpoint-type=custom` +
+  `db-cluster-id` so the built-in reader/writer don't repeat and "none" is an
+  empty list, not an error. RDS clusters only: DocumentDB rows skip the hook and the block.
+  An empty `static_members` means "every instance not excluded", rendered as
+  `all instances`.
 - **RDS Proxy** (Proxies sub-tab, key 7, #106) — `DescribeDBProxies` is the
   last best-effort phase of the load. Pane: Overview (eager — network, TLS,
   role, idle timeout, debug logging, auth entries) / **Targets** (lazy
