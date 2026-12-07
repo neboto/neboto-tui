@@ -660,6 +660,12 @@ pub struct LazyStore {
     pub iam_credential_report: LazyMap<crate::aws::services::iam::IamCredentialReport>,
     /// Access Advisor report, keyed by the role / user / group / policy ARN.
     pub iam_last_accessed: LazyMap<crate::aws::services::iam::IamLastAccessed>,
+    /// An unused-access finding's `GetFindingV2` details, keyed `analyzer ARN|finding id`.
+    pub unused_finding_details: LazyMap<crate::aws::services::iam::UnusedFindingDetails>,
+    /// An unused-permission finding's recommendation, keyed like the details.
+    pub unused_finding_recommendation: LazyMap<crate::aws::services::iam::FindingRecommendation>,
+    /// An analyzer's archive rules, keyed by analyzer ARN.
+    pub analyzer_archive_rules: LazyMap<Vec<crate::aws::services::iam::AnalyzerArchiveRule>>,
     /// An account's parents/OUs + attached SCPs, keyed by account id.
     pub org_account_details: LazyMap<crate::aws::services::organizations::OrgAccountDetails>,
     /// An SCP's document + attached targets, keyed by policy id.

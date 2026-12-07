@@ -78,6 +78,25 @@ pub(super) fn mocks() -> Vec<Mock> {
         ),
         (
             ServiceType::IAM,
+            "AccessAnalyzerUnusedFinding",
+            Box::new(svc::iam::AccessAnalyzerUnusedFinding::from_sdk(
+                &aws_sdk_accessanalyzer::types::FindingSummaryV2::builder()
+                    .id("mock-unused-finding-id")
+                    .resource("arn:aws:iam::123456789012:role/mock-role")
+                    .resource_type(aws_sdk_accessanalyzer::types::ResourceType::AwsIamRole)
+                    .resource_owner_account("123456789012")
+                    .finding_type(aws_sdk_accessanalyzer::types::FindingType::UnusedIamRole)
+                    .created_at(aws_smithy_types::DateTime::from_secs(0))
+                    .analyzed_at(aws_smithy_types::DateTime::from_secs(0))
+                    .updated_at(aws_smithy_types::DateTime::from_secs(0))
+                    .status(aws_sdk_accessanalyzer::types::FindingStatus::Active)
+                    .build()
+                    .unwrap(),
+                "arn:aws:access-analyzer:us-east-1:123456789012:analyzer/mock-unused",
+            )),
+        ),
+        (
+            ServiceType::IAM,
             "IamIdentityProvider",
             Box::new(svc::iam::IamIdentityProvider::from_saml(
                 &aws_sdk_iam::types::SamlProviderListEntry::builder()

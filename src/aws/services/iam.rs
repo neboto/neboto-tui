@@ -359,11 +359,14 @@ impl AwsService for IamService {
         // error-tolerant — no analyzer / a permission gap must not break the
         // core IAM load, which has already streamed above.
         if let Ok(analyzers) = self.analyzer_client.list_analyzers().send().await {
-            let arns: Vec<String> = analyzers
+            // External-access analyzers keep the v1 path below untouched.
+            // Unused-access analyzers (`*_UNUSED_ACCESS`) reject v1
+            // `ListFindings`, so they go through `ListFindingsV2` instead.
+            let (unused, external): (Vec<_>, Vec<_>) = analyzers
                 .analyzers()
                 .iter()
-                .map(|a| a.arn().to_string())
-                .collect();
+                .partition(|a| is_unused_access_analyzer(a.r#type().as_str()));
+            let arns: Vec<String> = external.iter().map(|a| a.arn().to_string()).collect();
             for arn in arns {
                 let mut batch: Vec<Box<dyn Resource>> = Vec::new();
                 let mut paginator = self
@@ -400,6 +403,26 @@ impl AwsService for IamService {
                         status_message: Some("Loading Access Analyzer findings...".to_string()),
                     },
                 });
+            }
+            for a in unused {
+                let arn = a.arn().to_string();
+                match stream_unused_findings(
+                    &self.analyzer_client,
+                    &arn,
+                    &event_tx,
+                    service_type,
+                    &mut total,
+                )
+                .await
+                {
+                    Ok(()) => {}
+                    Err(warning) => {
+                        let _ = event_tx.send(Event::ResourceLoadWarning {
+                            service: service_type,
+                            warning: format!("Access Analyzer unused-access findings ({}): {}", a.name(), warning),
+                        });
+                    }
+                }
             }
         }
 
@@ -1576,6 +1599,450 @@ pub async fn fetch_principal_policy_documents(
     // throttles a burst of twenty.
     let docs: Vec<IamPolicyDoc> = futures::stream::iter(wanted).buffered(5).collect().await;
     Ok(IamPolicyDocs { omitted: total - docs.len(), docs })
+}
+
+// ── Access Analyzer unused-access finding (IamView::AccessAnalyzer) ───────────
+//
+// Unused-access analyzers (`ACCOUNT_UNUSED_ACCESS` / `ORGANIZATION_UNUSED_ACCESS`)
+// reject v1 `ListFindings`, so their findings come from `ListFindingsV2`. The
+// external-access path stays on v1 exactly as before (its shape is richer there
+// — principal, actions, conditions — and `@audit`'s public-access relay reads
+// it). Both kinds share the Analyzer sub-tab through a pipe filter.
+
+/// How many unused-access findings one analyzer streams. A big account has a
+/// finding per idle role and key, so this keeps the list bounded.
+const UNUSED_FINDINGS_CAP: usize = 2000;
+
+/// Whether an analyzer type (`Type::as_str`) is an unused-access analyzer.
+pub(crate) fn is_unused_access_analyzer(analyzer_type: &str) -> bool {
+    analyzer_type.ends_with("_UNUSED_ACCESS")
+}
+
+#[derive(Debug, Clone)]
+pub struct AccessAnalyzerUnusedFinding {
+    pub id: String,
+    pub analyzer_arn: String,
+    /// The API's name: `UnusedIAMRole`, `UnusedIAMUserAccessKey`,
+    /// `UnusedIAMUserPassword` or `UnusedPermission`.
+    pub finding_type: String,
+    pub resource: String,
+    pub resource_type: String,
+    pub owner_account: String,
+    pub status: String,
+    pub analyzed_at: String,
+    pub updated_at: String,
+    /// The finding's own error, when the analysis of the resource failed.
+    pub error: Option<String>,
+    pub tags: HashMap<String, String>,
+}
+
+impl AccessAnalyzerUnusedFinding {
+    pub fn from_sdk(f: &aws_sdk_accessanalyzer::types::FindingSummaryV2, analyzer_arn: &str) -> Self {
+        Self {
+            id: f.id().to_string(),
+            analyzer_arn: analyzer_arn.to_string(),
+            finding_type: f
+                .finding_type()
+                .map(|t| t.as_str().to_string())
+                .unwrap_or_else(|| "Unused access".to_string()),
+            resource: f.resource().unwrap_or("").to_string(),
+            resource_type: f.resource_type().as_str().to_string(),
+            owner_account: f.resource_owner_account().to_string(),
+            status: f.status().as_str().to_string(),
+            analyzed_at: fmt_epoch_secs(f.analyzed_at().secs()),
+            updated_at: fmt_epoch_secs(f.updated_at().secs()),
+            error: f.error().map(str::to_string),
+            tags: HashMap::new(),
+        }
+    }
+
+    /// The lazy-store key for this finding's details and recommendation:
+    /// finding ids are only unique within one analyzer.
+    pub fn lazy_key(&self) -> String {
+        format!("{}|{}", self.analyzer_arn, self.id)
+    }
+
+    /// Recommendations exist only for unused-permission findings.
+    pub fn has_recommendation(&self) -> bool {
+        self.finding_type == "UnusedPermission"
+    }
+}
+
+/// Stream an unused-access analyzer's ACTIVE findings page by page.
+/// `Err` is a warning for the caller, never fatal: the core IAM load is done.
+async fn stream_unused_findings(
+    client: &aws_sdk_accessanalyzer::Client,
+    analyzer_arn: &str,
+    event_tx: &mpsc::UnboundedSender<Event>,
+    service_type: ServiceType,
+    total: &mut usize,
+) -> std::result::Result<(), String> {
+    use aws_sdk_accessanalyzer::types::Criterion;
+    let mut paginator = client
+        .list_findings_v2()
+        .analyzer_arn(analyzer_arn)
+        // Archived / resolved findings are noise, same as the v1 path.
+        .filter("status", Criterion::builder().eq("ACTIVE").build())
+        .into_paginator()
+        .send();
+    let mut seen = 0usize;
+    while let Some(result) = paginator.next().await {
+        let page = result.map_err(|e| crate::error::sdk_error_message(&e))?;
+        let batch: Vec<Box<dyn Resource>> = page
+            .findings()
+            .iter()
+            .take(UNUSED_FINDINGS_CAP.saturating_sub(seen))
+            .map(|f| Box::new(AccessAnalyzerUnusedFinding::from_sdk(f, analyzer_arn)) as Box<dyn Resource>)
+            .collect();
+        seen += page.findings().len();
+        if !batch.is_empty() {
+            *total += batch.len();
+            let _ = event_tx.send(Event::ResourcesPartiallyLoaded {
+                service: service_type,
+                resources: batch,
+                progress: LoadProgress {
+                    loaded_count: *total,
+                    total_count: None,
+                    status_message: Some("Loading Access Analyzer unused-access findings...".to_string()),
+                },
+            });
+        }
+        if seen > UNUSED_FINDINGS_CAP {
+            return Err(format!("showing the first {UNUSED_FINDINGS_CAP} findings only"));
+        }
+    }
+    Ok(())
+}
+
+crate::sections! {
+    pub enum AccessAnalyzerUnusedDetailSection,
+    pub static ACCESS_ANALYZER_UNUSED_SECTIONS = [
+        Overview "Overview" => crate::app::App::trigger_unused_finding_details_load,
+        Unused "Unused access" => crate::app::App::trigger_unused_finding_unused_load,
+        ArchiveRules "Archive rules" => crate::app::App::trigger_analyzer_archive_rules_load,
+    ]
+}
+
+impl Resource for AccessAnalyzerUnusedFinding {
+    fn detail_sections(&self) -> Option<&'static crate::sections::SectionDescriptor> {
+        Some(&ACCESS_ANALYZER_UNUSED_SECTIONS)
+    }
+
+    fn id(&self) -> &str {
+        &self.id
+    }
+
+    fn name(&self) -> &str {
+        // The role / user reads better in the list than its full ARN.
+        self.resource
+            .rsplit('/')
+            .next()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&self.id)
+    }
+
+    fn resource_type(&self) -> &str {
+        "Access Analyzer Unused Finding"
+    }
+
+    fn list_summary(&self) -> Option<String> {
+        Some(self.finding_type.clone())
+    }
+
+    fn is_noise(&self) -> bool {
+        self.status != "ACTIVE"
+    }
+
+    fn state(&self) -> ResourceState {
+        match self.status.as_str() {
+            "ACTIVE" => ResourceState::Unknown("ACTIVE".to_string()), // warning (yellow)
+            _ => ResourceState::Available,
+        }
+    }
+
+    fn state_label(&self) -> String {
+        native_state_label(&self.status, || self.state())
+    }
+
+    fn tags(&self) -> &HashMap<String, String> {
+        &self.tags
+    }
+
+    fn search_text(&self) -> String {
+        format!(
+            "{} {} {} {} {} unused",
+            self.resource, self.resource_type, self.finding_type, self.status, self.owner_account
+        )
+    }
+
+    fn details(&self) -> Vec<(String, String)> {
+        vec![
+            ("Type".to_string(), self.finding_type.clone()),
+            ("Resource".to_string(), self.resource.clone()),
+            ("Status".to_string(), self.status.clone()),
+        ]
+    }
+
+    fn console_url(&self, region: &str) -> Option<String> {
+        Some(format!(
+            "https://{}.console.aws.amazon.com/access-analyzer/home?region={}#/unused-access",
+            region, region
+        ))
+    }
+
+    fn clone_box(&self) -> Box<dyn Resource> {
+        Box::new(self.clone())
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+/// What `GetFindingV2` says about one unused-access finding — every populated
+/// `finding_details` variant is flattened, not just the first.
+#[derive(Debug, Clone, Default)]
+pub struct UnusedFindingDetails {
+    /// When the role / key / password / permission was last used, if ever.
+    pub last_accessed: Option<String>,
+    pub access_key_id: Option<String>,
+    pub service_namespace: Option<String>,
+    /// Unused actions of an UnusedPermission finding, with each one's last use.
+    pub actions: Vec<(String, Option<String>)>,
+}
+
+pub async fn fetch_unused_finding_details(
+    client: aws_sdk_accessanalyzer::Client,
+    analyzer_arn: String,
+    id: String,
+) -> std::result::Result<UnusedFindingDetails, String> {
+    use aws_sdk_accessanalyzer::types::FindingDetails;
+    let resp = client
+        .get_finding_v2()
+        .analyzer_arn(&analyzer_arn)
+        .id(&id)
+        .send()
+        .await
+        .map_err(|e| format!("Finding details unavailable: {}", crate::error::sdk_error_message(&e)))?;
+    let fmt = |d: Option<&aws_smithy_types::DateTime>| d.map(|d| fmt_epoch_secs(d.secs()));
+    let mut out = UnusedFindingDetails::default();
+    for d in resp.finding_details() {
+        match d {
+            FindingDetails::UnusedIamRoleDetails(r) => out.last_accessed = fmt(r.last_accessed()),
+            FindingDetails::UnusedIamUserPasswordDetails(p) => out.last_accessed = fmt(p.last_accessed()),
+            FindingDetails::UnusedIamUserAccessKeyDetails(k) => {
+                out.last_accessed = fmt(k.last_accessed());
+                out.access_key_id = Some(k.access_key_id().to_string());
+            }
+            FindingDetails::UnusedPermissionDetails(p) => {
+                out.last_accessed = fmt(p.last_accessed());
+                out.service_namespace = Some(p.service_namespace().to_string());
+                out.actions = p
+                    .actions()
+                    .iter()
+                    .map(|a| (a.action().to_string(), fmt(a.last_accessed())))
+                    .collect();
+            }
+            _ => {}
+        }
+    }
+    Ok(out)
+}
+
+/// `GetFindingRecommendation` for an unused-permission finding. Never
+/// `GenerateFindingRecommendation`: that starts a job, so it isn't read-only.
+#[derive(Debug, Clone, Default)]
+pub struct FindingRecommendation {
+    /// No recommendation has been generated for this finding yet (the API
+    /// answers `ResourceNotFoundException`).
+    pub not_generated: bool,
+    /// `SUCCEEDED` / `FAILED` / `IN_PROGRESS`.
+    pub status: String,
+    pub completed_at: Option<String>,
+    pub error: Option<String>,
+    pub steps: Vec<RecommendationStep>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct RecommendationStep {
+    /// `CREATE_POLICY` / `DETACH_POLICY`.
+    pub action: String,
+    pub existing_policy_id: Option<String>,
+    pub policy_updated_at: Option<String>,
+    /// The suggested replacement policy document (not a secret).
+    pub recommended_policy: Option<String>,
+}
+
+pub async fn fetch_finding_recommendation(
+    client: aws_sdk_accessanalyzer::Client,
+    analyzer_arn: String,
+    id: String,
+) -> std::result::Result<FindingRecommendation, String> {
+    use aws_sdk_accessanalyzer::error::ProvideErrorMetadata;
+    use aws_sdk_accessanalyzer::types::RecommendedStep;
+    let resp = match client
+        .get_finding_recommendation()
+        .analyzer_arn(&analyzer_arn)
+        .id(&id)
+        .send()
+        .await
+    {
+        Ok(r) => r,
+        Err(e) if e.code() == Some("ResourceNotFoundException") => {
+            return Ok(FindingRecommendation { not_generated: true, ..Default::default() });
+        }
+        Err(e) => {
+            return Err(format!("Recommendation unavailable: {}", crate::error::sdk_error_message(&e)));
+        }
+    };
+    let fmt = |d: &aws_smithy_types::DateTime| fmt_epoch_secs(d.secs());
+    let steps = resp
+        .recommended_steps()
+        .iter()
+        .filter_map(|s| match s {
+            RecommendedStep::UnusedPermissionsRecommendedStep(u) => Some(RecommendationStep {
+                action: u.recommended_action().as_str().to_string(),
+                existing_policy_id: u.existing_policy_id().map(str::to_string),
+                policy_updated_at: u.policy_updated_at().map(fmt),
+                recommended_policy: u.recommended_policy().map(str::to_string),
+            }),
+            _ => None,
+        })
+        .collect();
+    Ok(FindingRecommendation {
+        not_generated: false,
+        status: resp.status().as_str().to_string(),
+        completed_at: resp.completed_at().map(fmt),
+        error: resp.error().map(|e| format!("{}: {}", e.code(), e.message())),
+        steps,
+    })
+}
+
+/// One archive rule of an analyzer: findings matching its filter are archived
+/// on arrival, which is why they never show in the list.
+#[derive(Debug, Clone)]
+pub struct AnalyzerArchiveRule {
+    pub name: String,
+    /// `(field, condition)` pairs, sorted by field.
+    pub filter: Vec<(String, String)>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+/// A filter criterion as one line: every populated operator is shown, since a
+/// range or an include-and-exclude arrives as several on one criterion.
+pub fn format_criterion(c: &aws_sdk_accessanalyzer::types::Criterion) -> String {
+    let mut parts = Vec::new();
+    if !c.eq().is_empty() {
+        parts.push(format!("is {}", c.eq().join(" or ")));
+    }
+    if !c.neq().is_empty() {
+        parts.push(format!("is not {}", c.neq().join(" or ")));
+    }
+    if !c.contains().is_empty() {
+        parts.push(format!("contains {}", c.contains().join(" or ")));
+    }
+    if let Some(e) = c.exists() {
+        parts.push(if e { "exists".to_string() } else { "is absent".to_string() });
+    }
+    parts.join("; ")
+}
+
+pub async fn fetch_analyzer_archive_rules(
+    client: aws_sdk_accessanalyzer::Client,
+    analyzer_arn: String,
+) -> std::result::Result<Vec<AnalyzerArchiveRule>, String> {
+    let mut paginator = client
+        .list_archive_rules()
+        .analyzer_name(analyzer_name_from_arn(&analyzer_arn))
+        .into_paginator()
+        .send();
+    let mut out = Vec::new();
+    while let Some(page) = paginator.next().await {
+        let page = page.map_err(|e| format!("Archive rules unavailable: {}", crate::error::sdk_error_message(&e)))?;
+        for r in page.archive_rules() {
+            let mut filter: Vec<(String, String)> = r
+                .filter()
+                .iter()
+                .map(|(k, c)| (k.clone(), format_criterion(c)))
+                .collect();
+            filter.sort();
+            out.push(AnalyzerArchiveRule {
+                name: r.rule_name().to_string(),
+                filter,
+                created_at: fmt_epoch_secs(r.created_at().secs()),
+                updated_at: fmt_epoch_secs(r.updated_at().secs()),
+            });
+        }
+    }
+    Ok(out)
+}
+
+/// `arn:aws:access-analyzer:region:acct:analyzer/NAME` → `NAME`
+/// (`ListArchiveRules` takes the name, not the ARN).
+pub(crate) fn analyzer_name_from_arn(arn: &str) -> &str {
+    arn.rsplit("analyzer/").next().unwrap_or(arn)
+}
+
+#[cfg(test)]
+mod access_analyzer_unused_tests {
+    use super::*;
+    use aws_sdk_accessanalyzer::types::{Criterion, FindingStatus, FindingSummaryV2, FindingType, ResourceType};
+
+    fn summary() -> FindingSummaryV2 {
+        FindingSummaryV2::builder()
+            .id("f-1")
+            .resource("arn:aws:iam::123456789012:role/legacy-reporting-role")
+            .resource_type(ResourceType::AwsIamRole)
+            .resource_owner_account("123456789012")
+            .status(FindingStatus::Active)
+            .finding_type(FindingType::UnusedIamRole)
+            .created_at(aws_smithy_types::DateTime::from_secs(0))
+            .analyzed_at(aws_smithy_types::DateTime::from_secs(86400))
+            .updated_at(aws_smithy_types::DateTime::from_secs(0))
+            .build()
+            .unwrap()
+    }
+
+    #[test]
+    fn unused_access_analyzer_types_are_told_apart_from_external_ones() {
+        assert!(is_unused_access_analyzer("ACCOUNT_UNUSED_ACCESS"));
+        assert!(is_unused_access_analyzer("ORGANIZATION_UNUSED_ACCESS"));
+        for t in ["ACCOUNT", "ORGANIZATION", "ACCOUNT_INTERNAL_ACCESS", "ORGANIZATION_INTERNAL_ACCESS"] {
+            assert!(!is_unused_access_analyzer(t), "{t}");
+        }
+    }
+
+    #[test]
+    fn an_unused_finding_reads_from_its_v2_summary() {
+        let f = AccessAnalyzerUnusedFinding::from_sdk(&summary(), "arn:aws:access-analyzer:us-east-1:123456789012:analyzer/unused");
+        assert_eq!(f.finding_type, "UnusedIAMRole");
+        assert_eq!(f.name(), "legacy-reporting-role");
+        assert_eq!(f.list_summary().as_deref(), Some("UnusedIAMRole"));
+        assert_eq!(f.analyzed_at, "1970-01-02 00:00 UTC");
+        assert!(!f.has_recommendation());
+        assert!(f.lazy_key().ends_with("|f-1"));
+        assert!(f.search_text().contains("legacy-reporting-role"));
+    }
+
+    #[test]
+    fn only_unused_permission_findings_offer_a_recommendation() {
+        let mut f = AccessAnalyzerUnusedFinding::from_sdk(&summary(), "a");
+        f.finding_type = "UnusedPermission".to_string();
+        assert!(f.has_recommendation());
+    }
+
+    #[test]
+    fn criteria_show_every_populated_operator() {
+        let c = Criterion::builder().eq("a").eq("b").neq("c").exists(true).build();
+        assert_eq!(format_criterion(&c), "is a or b; is not c; exists");
+    }
+
+    #[test]
+    fn the_analyzer_name_comes_out_of_its_arn() {
+        assert_eq!(analyzer_name_from_arn("arn:aws:access-analyzer:us-east-1:1:analyzer/my-unused"), "my-unused");
+        assert_eq!(analyzer_name_from_arn("plain"), "plain");
+    }
 }
 
 // ── Timestamp helpers ─────────────────────────────────────────────────────────

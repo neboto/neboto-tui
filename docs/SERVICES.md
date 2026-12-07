@@ -2619,9 +2619,25 @@ the service you're touching.
 - **IAM Access Analyzer** (Analyzer sub-tab, key 5) — an **extension** of the
   IAM service (second client + a late streaming step), **not** a new
   `ServiceType`; fully error-tolerant so no-analyzer / permission gaps never
-  break the core IAM load. v1 external-access findings only (the phase skips
-  unused-access analyzers, whose `ListFindings` errors; `ListFindingsV2`
-  would cover both kinds if that ever gets built).
+  break the core IAM load. **Two finding paths, split by analyzer type**:
+  external-access analyzers (`ACCOUNT` / `ORGANIZATION`) stay on v1
+  `ListFindings` (`AccessAnalyzerFinding`: principal, actions, conditions —
+  richer than v2's summary, and `@audit`'s public-access relay downcasts it);
+  unused-access analyzers (`*_UNUSED_ACCESS`, which reject v1) go through
+  `ListFindingsV2` filtered to `status = ACTIVE` (`AccessAnalyzerUnusedFinding`,
+  type string `Access Analyzer Unused Finding`; the tab's filter is the pipe
+  pair). Its list failure **warns** (a missing `ListFindingsV2` grant must not
+  read as "no unused access") and is capped at 2000 per analyzer. The v2
+  summary carries no usage data, so last-accessed comes from a lazy
+  `GetFindingV2` (every `finding_details` variant flattened); the
+  recommendation is a lazy `GetFindingRecommendation`, UnusedPermission
+  findings only, and `ResourceNotFoundException` means "none generated" —
+  `GenerateFindingRecommendation` starts a job and is never called. Archive
+  rules come from `ListArchiveRules` (keyed by analyzer ARN, takes the *name*);
+  its summary already holds the filter, so `GetArchiveRule` adds nothing.
+  Internal-access analyzers (`*_INTERNAL_ACCESS`) are still skipped. `@audit`
+  is untouched: it reads only `AccessAnalyzerFinding`, and its
+  "no analyzer" check already ignores unused-access analyzers.
 - **Security groups** — EC2 `SecurityGroup` and VPC `VpcSecurityGroup` share one
   Inbound/Outbound/Used-By/Tags split pane. "Used By" (ENIs) is lazy.
   A group with any **inbound** `0.0.0.0/0` / `::/0` rule is the one SG with a
