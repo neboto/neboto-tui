@@ -15,11 +15,257 @@ pub(super) fn render_redshift_cluster_split(app: &App, c: &RedshiftCluster, area
     );
 }
 
+/// The lazy fetches behind a cluster pane's Logging / Parameters / Schedules /
+/// Limits / Endpoints sections, each `None` until first triggered.
+#[derive(Default, Clone, Copy)]
+pub struct RedshiftLazy<'a> {
+    pub logging: Option<&'a Lazy<RedshiftLoggingStatus>>,
+    pub parameters: Option<&'a Lazy<Vec<RedshiftGroupParams>>>,
+    pub schedules: Option<&'a Lazy<RedshiftSchedules>>,
+    pub limits: Option<&'a Lazy<Vec<RedshiftUsageLimit>>>,
+    pub endpoints: Option<&'a Lazy<RedshiftEndpoints>>,
+}
+
+/// Most rows a repeating block in these sections shows before `· N more`.
+const REDSHIFT_LAZY_CAP: usize = 40;
+
+fn redshift_more(rows: &mut Vec<(String, String)>, total: usize) {
+    if total > REDSHIFT_LAZY_CAP {
+        rows.push(("  ".to_string(), format!("· {} more not shown", total - REDSHIFT_LAZY_CAP)));
+    }
+}
+
+/// A part of a lazy section whose call failed is *unknown*, never "none".
+fn redshift_unknown(rows: &mut Vec<(String, String)>, what: &str, err: &str) {
+    rows.push((format!("  ⚠ {} unknown: {}", what, err), String::new()));
+}
+
 pub fn redshift_cluster_section_lines(
     c: &RedshiftCluster,
     section: RedshiftClusterDetailSection,
+    lazy: RedshiftLazy,
 ) -> Vec<(String, String)> {
     match section {
+        RedshiftClusterDetailSection::Logging => match lazy.logging {
+            None | Some(Lazy::Loading) => vec![("".to_string(), "Loading…".to_string())],
+            Some(Lazy::Error(e)) => error_rows(e),
+            Some(Lazy::Loaded(l)) => {
+                let mut rows = vec![(
+                    "Audit Logging".to_string(),
+                    if l.enabled {
+                        "✓ Enabled".to_string()
+                    } else {
+                        "✗ Disabled — connections and queries are not recorded".to_string()
+                    },
+                )];
+                if !l.enabled {
+                    return rows;
+                }
+                if let Some(d) = &l.destination {
+                    rows.push(("Destination".to_string(), d.clone()));
+                }
+                if let Some(b) = &l.bucket {
+                    rows.push(("Bucket".to_string(), b.clone()));
+                }
+                if let Some(p) = &l.key_prefix {
+                    rows.push(("Key Prefix".to_string(), p.clone()));
+                }
+                if !l.exports.is_empty() {
+                    rows.push(("Log Exports".to_string(), l.exports.join(", ")));
+                }
+                if let Some(t) = &l.last_delivery {
+                    rows.push(("Last Delivery".to_string(), t.clone()));
+                }
+                if let Some(t) = &l.last_failure {
+                    rows.push(("Last Failure".to_string(), format!("⚠ {}", t)));
+                    if let Some(m) = &l.last_failure_message {
+                        rows.push(("  Message".to_string(), m.clone()));
+                    }
+                }
+                rows
+            }
+        },
+        RedshiftClusterDetailSection::Parameters => match lazy.parameters {
+            None | Some(Lazy::Loading) => vec![("".to_string(), "Loading…".to_string())],
+            Some(Lazy::Error(e)) => error_rows(e),
+            Some(Lazy::Loaded(groups)) => {
+                if groups.is_empty() {
+                    return vec![("".to_string(), "No parameter group attached".to_string())];
+                }
+                let mut rows = Vec::new();
+                for g in groups {
+                    if !rows.is_empty() {
+                        rows.push((String::new(), String::new()));
+                    }
+                    rows.push((g.group.clone(), String::new())); // group header
+                    if let Some((_, status)) = c.parameter_groups.iter().find(|(n, _)| *n == g.group) {
+                        if !status.is_empty() && status != "in-sync" {
+                            rows.push(("  Apply Status".to_string(), format!("⚠ {}", status)));
+                        }
+                    }
+                    match &g.params {
+                        Err(e) => redshift_unknown(&mut rows, "parameters", e),
+                        Ok(p) if p.is_empty() => {
+                            rows.push(("  ".to_string(), "All parameters at their defaults".to_string()))
+                        }
+                        Ok(p) => {
+                            for x in p.iter().take(REDSHIFT_LAZY_CAP) {
+                                let value = if x.value.chars().count() > 120 {
+                                    format!("{}…", x.value.chars().take(120).collect::<String>())
+                                } else {
+                                    x.value.clone()
+                                };
+                                let value = if x.apply_type == "static" {
+                                    format!("{} · static (reboot to apply)", value)
+                                } else {
+                                    value
+                                };
+                                rows.push((format!("  {}", x.name), value));
+                            }
+                            redshift_more(&mut rows, p.len());
+                        }
+                    }
+                }
+                rows
+            }
+        },
+        RedshiftClusterDetailSection::Schedules => match lazy.schedules {
+            None | Some(Lazy::Loading) => vec![("".to_string(), "Loading…".to_string())],
+            Some(Lazy::Error(e)) => error_rows(e),
+            Some(Lazy::Loaded(s)) => {
+                let mut rows = vec![("Scheduled Actions".to_string(), String::new())];
+                match &s.actions {
+                    Err(e) => redshift_unknown(&mut rows, "scheduled actions", e),
+                    Ok(a) if a.is_empty() => {
+                        rows.push(("  ".to_string(), "No scheduled pause, resume or resize".to_string()))
+                    }
+                    Ok(a) => {
+                        for x in a.iter().take(REDSHIFT_LAZY_CAP) {
+                            let state = if x.state.is_empty() || x.state == "ACTIVE" {
+                                String::new()
+                            } else {
+                                format!(" · ⚠ {}", x.state)
+                            };
+                            rows.push((format!("  {}", x.name), format!("{} · {}{}", x.action, x.schedule, state)));
+                            if let Some(d) = &x.description {
+                                rows.push(("    Description".to_string(), d.clone()));
+                            }
+                            if let Some(r) = &x.role {
+                                rows.push(("    Role".to_string(), r.clone())); // jumpable
+                            }
+                            if let Some(n) = x.next.first() {
+                                rows.push(("    Next Run".to_string(), n.clone()));
+                            }
+                        }
+                        redshift_more(&mut rows, a.len());
+                    }
+                }
+                rows.push((String::new(), String::new()));
+                rows.push(("Snapshot Schedule".to_string(), String::new()));
+                match &s.snapshot_schedule {
+                    None => rows.push(("  ".to_string(), "None assigned to this cluster".to_string())),
+                    Some(Err(e)) => redshift_unknown(&mut rows, "snapshot schedule", e),
+                    Some(Ok(None)) => rows.push((
+                        "  ".to_string(),
+                        format!("{} (not found)", c.snapshot_schedule.as_deref().unwrap_or("—")),
+                    )),
+                    Some(Ok(Some(sch))) => {
+                        rows.push(("  Schedule".to_string(), sch.id.clone()));
+                        if let Some(d) = &sch.description {
+                            rows.push(("  Description".to_string(), d.clone()));
+                        }
+                        for d in &sch.definitions {
+                            rows.push(("  Rate".to_string(), d.clone()));
+                        }
+                        if let Some(n) = sch.next.first() {
+                            rows.push(("  Next Run".to_string(), n.clone()));
+                        }
+                    }
+                }
+                rows
+            }
+        },
+        RedshiftClusterDetailSection::Limits => match lazy.limits {
+            None | Some(Lazy::Loading) => vec![("".to_string(), "Loading…".to_string())],
+            Some(Lazy::Error(e)) => error_rows(e),
+            Some(Lazy::Loaded(l)) if l.is_empty() => vec![(
+                "".to_string(),
+                "No usage limits (concurrency scaling and Spectrum are uncapped)".to_string(),
+            )],
+            Some(Lazy::Loaded(l)) => {
+                let mut rows: Vec<(String, String)> = l
+                    .iter()
+                    .take(REDSHIFT_LAZY_CAP)
+                    .map(|u| (u.feature.clone(), u.describe()))
+                    .collect();
+                redshift_more(&mut rows, l.len());
+                rows
+            }
+        },
+        RedshiftClusterDetailSection::Endpoints => match lazy.endpoints {
+            None | Some(Lazy::Loading) => vec![("".to_string(), "Loading…".to_string())],
+            Some(Lazy::Error(e)) => error_rows(e),
+            Some(Lazy::Loaded(e)) => {
+                let mut rows = vec![("Managed VPC Endpoints".to_string(), String::new())];
+                match &e.endpoints {
+                    Err(m) => redshift_unknown(&mut rows, "endpoints", m),
+                    Ok(v) if v.is_empty() => rows.push(("  ".to_string(), "None".to_string())),
+                    Ok(v) => {
+                        for x in v.iter().take(REDSHIFT_LAZY_CAP) {
+                            rows.push((format!("  {}", x.name), x.status.clone()));
+                            if let Some(a) = &x.address {
+                                let addr = match x.port {
+                                    Some(p) => format!("{}:{}", a, p),
+                                    None => a.clone(),
+                                };
+                                rows.push(("    Address".to_string(), addr));
+                            }
+                            if let Some(v) = &x.vpc_id {
+                                rows.push(("    VPC".to_string(), v.clone())); // jumpable
+                            }
+                            if let Some(v) = &x.vpc_endpoint_id {
+                                rows.push(("    VPC Endpoint".to_string(), v.clone()));
+                            }
+                            if let Some(g) = &x.subnet_group {
+                                rows.push(("    Subnet Group".to_string(), g.clone()));
+                            }
+                            for sg in &x.security_groups {
+                                rows.push(("    Security Group".to_string(), sg.clone())); // jumpable
+                            }
+                        }
+                        redshift_more(&mut rows, v.len());
+                    }
+                }
+                rows.push((String::new(), String::new()));
+                rows.push(("Cross-account Grants".to_string(), String::new()));
+                match &e.authorizations {
+                    Err(m) => redshift_unknown(&mut rows, "grants", m),
+                    Ok(v) if v.is_empty() => {
+                        rows.push(("  ".to_string(), "No other account may create endpoints".to_string()))
+                    }
+                    Ok(v) => {
+                        for a in v.iter().take(REDSHIFT_LAZY_CAP) {
+                            let scope = if a.all_vpcs {
+                                "all VPCs".to_string()
+                            } else {
+                                format!("{} VPC(s)", a.vpcs.len())
+                            };
+                            rows.push((
+                                format!("  {}", a.grantee),
+                                format!("{} · {} · {} endpoint(s)", a.status, scope, a.endpoint_count),
+                            ));
+                            if !a.all_vpcs {
+                                for v in &a.vpcs {
+                                    rows.push(("    VPC".to_string(), v.clone()));
+                                }
+                            }
+                        }
+                        redshift_more(&mut rows, v.len());
+                    }
+                }
+                rows
+            }
+        },
         RedshiftClusterDetailSection::Overview => {
             let mut rows = vec![
                 ("Cluster".to_string(), c.id.clone()),
@@ -399,5 +645,224 @@ pub fn redshift_workgroup_section_lines(
             }
             rows
         }
+    }
+}
+
+#[cfg(test)]
+mod lazy_section_tests {
+    use super::*;
+    use crate::aws::services::redshift::{
+        RedshiftEndpoint, RedshiftEndpointAuth, RedshiftParam, RedshiftScheduledAction, RedshiftSnapshotSchedule,
+    };
+
+    fn cluster() -> RedshiftCluster {
+        RedshiftCluster::from_sdk(
+            &aws_sdk_redshift::types::Cluster::builder()
+                .cluster_identifier("analytics")
+                .snapshot_schedule_identifier("nightly")
+                .build(),
+        )
+    }
+
+    fn flat(rows: &[(String, String)]) -> String {
+        rows.iter().map(|(k, v)| format!("{k}|{v}")).collect::<Vec<_>>().join("\n")
+    }
+
+    fn lines(section: RedshiftClusterDetailSection, lazy: RedshiftLazy) -> String {
+        flat(&redshift_cluster_section_lines(&cluster(), section, lazy))
+    }
+
+    fn logging(enabled: bool) -> RedshiftLoggingStatus {
+        RedshiftLoggingStatus {
+            enabled,
+            destination: Some("s3".into()),
+            bucket: Some("audit-bucket".into()),
+            key_prefix: None,
+            exports: vec![],
+            last_delivery: None,
+            last_failure: Some("2026-01-01 00:00 UTC".into()),
+            last_failure_message: Some("Access denied".into()),
+        }
+    }
+
+    #[test]
+    fn logging_section_covers_loading_error_and_loaded() {
+        use RedshiftClusterDetailSection::Logging;
+        assert!(lines(Logging, RedshiftLazy::default()).contains("Loading…"));
+        let err = Lazy::Error("Audit logging unavailable: denied".to_string());
+        let out = lines(Logging, RedshiftLazy { logging: Some(&err), ..Default::default() });
+        assert!(out.contains("⚠ Audit logging unavailable: denied"));
+        assert!(!out.contains("Disabled"));
+        let on = Lazy::Loaded(logging(true));
+        let out = lines(Logging, RedshiftLazy { logging: Some(&on), ..Default::default() });
+        assert!(out.contains("✓ Enabled") && out.contains("audit-bucket") && out.contains("⚠ 2026"));
+    }
+
+    #[test]
+    fn logging_disabled_is_marked_as_a_failed_control() {
+        let off = Lazy::Loaded(logging(false));
+        let out = lines(
+            RedshiftClusterDetailSection::Logging,
+            RedshiftLazy { logging: Some(&off), ..Default::default() },
+        );
+        assert!(out.contains("✗ Disabled"));
+        assert!(!out.contains("audit-bucket"));
+    }
+
+    #[test]
+    fn parameters_show_user_set_values_and_flag_static_ones() {
+        let mut c = cluster();
+        c.parameter_groups = vec![("custom".into(), "pending-reboot".into())];
+        let l = Lazy::Loaded(vec![RedshiftGroupParams {
+            group: "custom".into(),
+            params: Ok(vec![
+                RedshiftParam {
+                    name: "enable_user_activity_logging".into(),
+                    value: "true".into(),
+                    apply_type: "static".into(),
+                },
+                RedshiftParam { name: "statement_timeout".into(), value: "60000".into(), apply_type: "dynamic".into() },
+            ]),
+        }]);
+        let out = flat(&redshift_cluster_section_lines(
+            &c,
+            RedshiftClusterDetailSection::Parameters,
+            RedshiftLazy { parameters: Some(&l), ..Default::default() },
+        ));
+        assert!(out.contains("custom|"));
+        assert!(out.contains("⚠ pending-reboot"));
+        assert!(out.contains("enable_user_activity_logging|true · static"));
+        assert!(out.contains("statement_timeout|60000"));
+        assert!(!out.contains("60000 · static"));
+    }
+
+    #[test]
+    fn parameters_failure_reads_unknown_not_defaults() {
+        let l = Lazy::Loaded(vec![RedshiftGroupParams { group: "g".into(), params: Err("denied".into()) }]);
+        let out = lines(
+            RedshiftClusterDetailSection::Parameters,
+            RedshiftLazy { parameters: Some(&l), ..Default::default() },
+        );
+        assert!(out.contains("⚠ parameters unknown: denied"));
+        assert!(!out.contains("defaults"));
+        let empty = Lazy::Loaded(vec![RedshiftGroupParams { group: "g".into(), params: Ok(vec![]) }]);
+        let out = lines(
+            RedshiftClusterDetailSection::Parameters,
+            RedshiftLazy { parameters: Some(&empty), ..Default::default() },
+        );
+        assert!(out.contains("All parameters at their defaults"));
+    }
+
+    #[test]
+    fn schedules_split_actions_from_the_snapshot_schedule_and_keep_failures_apart() {
+        let l = Lazy::Loaded(RedshiftSchedules {
+            actions: Ok(vec![RedshiftScheduledAction {
+                name: "pause-nights".into(),
+                state: "DISABLED".into(),
+                action: "Pause".into(),
+                schedule: "cron(0 22 * * ? *)".into(),
+                role: Some("arn:aws:iam::1:role/sched".into()),
+                description: None,
+                next: vec!["2026-01-02 22:00 UTC".into()],
+            }]),
+            snapshot_schedule: Some(Err("denied".into())),
+        });
+        let out = lines(
+            RedshiftClusterDetailSection::Schedules,
+            RedshiftLazy { schedules: Some(&l), ..Default::default() },
+        );
+        assert!(out.contains("pause-nights|Pause · cron(0 22 * * ? *) · ⚠ DISABLED"));
+        assert!(out.contains("Role|arn:aws:iam::1:role/sched"));
+        assert!(out.contains("Next Run|2026-01-02 22:00 UTC"));
+        assert!(out.contains("⚠ snapshot schedule unknown: denied"));
+        let l = Lazy::Loaded(RedshiftSchedules {
+            actions: Ok(vec![]),
+            snapshot_schedule: Some(Ok(Some(RedshiftSnapshotSchedule {
+                id: "nightly".into(),
+                description: None,
+                definitions: vec!["rate(12 hours)".into()],
+                next: vec![],
+            }))),
+        });
+        let out = lines(
+            RedshiftClusterDetailSection::Schedules,
+            RedshiftLazy { schedules: Some(&l), ..Default::default() },
+        );
+        assert!(out.contains("No scheduled pause, resume or resize"));
+        assert!(out.contains("Rate|rate(12 hours)"));
+    }
+
+    #[test]
+    fn limits_describe_unit_period_and_breach_action() {
+        let l = Lazy::Loaded(vec![
+            RedshiftUsageLimit {
+                feature: "concurrency-scaling".into(),
+                limit_type: "time".into(),
+                amount: 60,
+                period: Some("daily".into()),
+                breach_action: "log".into(),
+            },
+            RedshiftUsageLimit {
+                feature: "spectrum".into(),
+                limit_type: "data-scanned".into(),
+                amount: 2,
+                period: None,
+                breach_action: String::new(),
+            },
+        ]);
+        let out = lines(
+            RedshiftClusterDetailSection::Limits,
+            RedshiftLazy { limits: Some(&l), ..Default::default() },
+        );
+        assert!(out.contains("concurrency-scaling|60 min / daily → log"));
+        assert!(out.contains("spectrum|2 TB"));
+        let none = Lazy::Loaded(vec![]);
+        let out = lines(
+            RedshiftClusterDetailSection::Limits,
+            RedshiftLazy { limits: Some(&none), ..Default::default() },
+        );
+        assert!(out.contains("No usage limits"));
+    }
+
+    #[test]
+    fn endpoints_list_vpc_endpoints_and_grants_with_independent_failures() {
+        let l = Lazy::Loaded(RedshiftEndpoints {
+            endpoints: Ok(vec![RedshiftEndpoint {
+                name: "ep-1".into(),
+                status: "ACTIVE".into(),
+                address: Some("ep-1.abc.us-east-1.redshift.amazonaws.com".into()),
+                port: Some(5439),
+                vpc_id: Some("vpc-0abc".into()),
+                vpc_endpoint_id: None,
+                subnet_group: Some("sg-default".into()),
+                security_groups: vec!["sg-123".into()],
+                owner: None,
+            }]),
+            authorizations: Err("denied".into()),
+        });
+        let out = lines(
+            RedshiftClusterDetailSection::Endpoints,
+            RedshiftLazy { endpoints: Some(&l), ..Default::default() },
+        );
+        assert!(out.contains("ep-1|ACTIVE"));
+        assert!(out.contains("VPC|vpc-0abc") && out.contains("Security Group|sg-123"));
+        assert!(out.contains("Address|ep-1.abc.us-east-1.redshift.amazonaws.com:5439"));
+        assert!(out.contains("⚠ grants unknown: denied"));
+        assert!(!out.contains("No other account"));
+        let l = Lazy::Loaded(RedshiftEndpoints {
+            endpoints: Ok(vec![]),
+            authorizations: Ok(vec![RedshiftEndpointAuth {
+                grantee: "222222222222".into(),
+                status: "Authorized".into(),
+                all_vpcs: true,
+                vpcs: vec![],
+                endpoint_count: 1,
+            }]),
+        });
+        let out = lines(
+            RedshiftClusterDetailSection::Endpoints,
+            RedshiftLazy { endpoints: Some(&l), ..Default::default() },
+        );
+        assert!(out.contains("222222222222|Authorized · all VPCs · 1 endpoint(s)"));
     }
 }

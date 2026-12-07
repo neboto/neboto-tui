@@ -13820,6 +13820,96 @@ impl App {
         }
     }
 
+    // ── Redshift lazy cluster sections ───────────────────────────────────────
+
+    fn selected_redshift_cluster(&self) -> Option<crate::aws::services::redshift::RedshiftCluster> {
+        self.get_selected_resource().and_then(|r| {
+            r.as_any()
+                .downcast_ref::<crate::aws::services::redshift::RedshiftCluster>()
+                .cloned()
+        })
+    }
+
+    pub(crate) fn trigger_redshift_logging_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        let Some(c) = self.selected_redshift_cluster() else {
+            return;
+        };
+        let client = self.aws_clients.redshift_client();
+        let id = c.id.clone();
+        self.trigger_lazy(
+            |app| &mut app.lazy.redshift_logging,
+            id.clone(),
+            event_tx,
+            async move {
+                crate::aws::services::redshift::fetch_logging_status(client, id)
+                    .await
+                    .map_err(|e| format!("Audit logging unavailable: {}", e))
+            },
+        );
+    }
+
+    pub(crate) fn trigger_redshift_parameters_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        let Some(c) = self.selected_redshift_cluster() else {
+            return;
+        };
+        let client = self.aws_clients.redshift_client();
+        let id = c.id.clone();
+        let groups: Vec<String> = c.parameter_groups.iter().map(|(n, _)| n.clone()).collect();
+        self.trigger_lazy(
+            |app| &mut app.lazy.redshift_parameters,
+            id,
+            event_tx,
+            async move { Ok(crate::aws::services::redshift::fetch_user_parameters(client, groups).await) },
+        );
+    }
+
+    pub(crate) fn trigger_redshift_schedules_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        let Some(c) = self.selected_redshift_cluster() else {
+            return;
+        };
+        let client = self.aws_clients.redshift_client();
+        let id = c.id.clone();
+        let schedule = c.snapshot_schedule.clone();
+        self.trigger_lazy(
+            |app| &mut app.lazy.redshift_schedules,
+            id.clone(),
+            event_tx,
+            async move { Ok(crate::aws::services::redshift::fetch_schedules(client, id, schedule).await) },
+        );
+    }
+
+    pub(crate) fn trigger_redshift_limits_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        let Some(c) = self.selected_redshift_cluster() else {
+            return;
+        };
+        let client = self.aws_clients.redshift_client();
+        let id = c.id.clone();
+        self.trigger_lazy(
+            |app| &mut app.lazy.redshift_limits,
+            id.clone(),
+            event_tx,
+            async move {
+                crate::aws::services::redshift::fetch_usage_limits(client, id)
+                    .await
+                    .map_err(|e| format!("Usage limits unavailable: {}", e))
+            },
+        );
+    }
+
+    pub(crate) fn trigger_redshift_endpoints_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        let Some(c) = self.selected_redshift_cluster() else {
+            return;
+        };
+        let client = self.aws_clients.redshift_client();
+        let id = c.id.clone();
+        self.trigger_lazy(
+            |app| &mut app.lazy.redshift_endpoints,
+            id.clone(),
+            event_tx,
+            async move { Ok(crate::aws::services::redshift::fetch_endpoints(client, id).await) },
+        );
+    }
+
     // ── Redshift selection helpers + metric triggers ─────────────────────────
 
     fn is_selected_redshift_cluster(&self) -> bool {
@@ -28288,6 +28378,13 @@ impl App {
                 return crate::ui::widgets::details_pane::redshift_cluster_section_lines(
                     c,
                     crate::aws::services::redshift::RedshiftClusterDetailSection::from_index(self.detail_section_idx),
+                    crate::ui::widgets::details_pane::RedshiftLazy {
+                        logging: self.lazy.redshift_logging.get(&c.id),
+                        parameters: self.lazy.redshift_parameters.get(&c.id),
+                        schedules: self.lazy.redshift_schedules.get(&c.id),
+                        limits: self.lazy.redshift_limits.get(&c.id),
+                        endpoints: self.lazy.redshift_endpoints.get(&c.id),
+                    },
                 );
             }
             if let Some(w) = resource
