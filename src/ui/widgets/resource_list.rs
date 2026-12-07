@@ -526,6 +526,18 @@ pub fn render_resource_list(app: &App, area: Rect, frame: &mut Frame) {
                         .to_string(),
                 )
             }
+            // ElastiCache Global Datastores: the load stays silent when the
+            // call fails (not every region offers the feature).
+            else if app.current_service == Some(crate::aws::service::ServiceType::ElastiCache)
+                && app.elasticache_view == crate::app::ElastiCacheView::GlobalDatastores
+                && app.list_state_filter.is_none()
+            {
+                (
+                    "No Global Datastores".to_string(),
+                    "none here, or the region doesn't offer them, or elasticache:DescribeGlobalReplicationGroups isn't allowed"
+                        .to_string(),
+                )
+            }
             else if app.current_service == Some(crate::aws::service::ServiceType::Inspector)
                 && app.inspector_view == crate::app::InspectorView::Filters
                 && app.list_state_filter.is_none()

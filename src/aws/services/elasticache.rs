@@ -291,18 +291,23 @@ impl AwsService for ElastiCacheService {
         // Global Datastores. The API is region-agnostic but answers from the
         // current region; a region without the feature errors, which warns
         // like any other optional phase.
+        // Global Datastores: silent on failure, unlike the phases above.
+        // The feature isn't offered in every region, and a warning there would
+        // sit on every load; the tab's empty state explains it instead.
         let mut globals: Vec<ElastiCacheGlobal> = Vec::new();
-        phase!(
-            "global datastores",
-            self.client
-                .describe_global_replication_groups()
-                .show_member_info(true)
-                .into_paginator()
-                .items()
-                .send(),
-            globals,
-            ElastiCacheGlobal::from_sdk
-        );
+        let mut gpager = self
+            .client
+            .describe_global_replication_groups()
+            .show_member_info(true)
+            .into_paginator()
+            .items()
+            .send();
+        while let Some(item) = gpager.next().await {
+            match item {
+                Ok(g) => globals.push(ElastiCacheGlobal::from_sdk(&g)),
+                Err(_) => break,
+            }
+        }
         send_batch(
             globals.into_iter().map(|g| Box::new(g) as Box<dyn Resource>).collect(),
             &mut total,
