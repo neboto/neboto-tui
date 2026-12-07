@@ -1,0 +1,21 @@
+<DescribeInstanceStatusResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/">
+  <requestId>neboto-demo</requestId>
+  <instanceStatusSet>
+    <item>
+      <instanceId>i-0a1b2c3d4e5f60001</instanceId>
+      <availabilityZone>us-east-1a</availabilityZone>
+      <instanceState><code>16</code><name>running</name></instanceState>
+      <systemStatus><status>ok</status><details><item><name>reachability</name><status>passed</status></item></details></systemStatus>
+      <instanceStatus><status>ok</status><details><item><name>reachability</name><status>passed</status></item></details></instanceStatus>
+      <attachedEbsStatus><status>ok</status><details><item><name>io-performance</name><status>passed</status></item></details></attachedEbsStatus>
+      <eventsSet>
+        <item>
+          <code>system-reboot</code>
+          <description>The instance is scheduled for a system reboot</description>
+          <notBefore>2026-12-14T10:00:00.000Z</notBefore>
+          <notAfter>2026-12-14T16:00:00.000Z</notAfter>
+        </item>
+      </eventsSet>
+    </item>
+  </instanceStatusSet>
+</DescribeInstanceStatusResponse>
