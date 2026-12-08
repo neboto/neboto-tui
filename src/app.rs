@@ -12391,6 +12391,40 @@ impl App {
         }
     }
 
+    pub(crate) fn trigger_code_deploy_targets_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        let info = self.get_selected_resource().and_then(|r| {
+            r.as_any()
+                .downcast_ref::<crate::aws::services::code::CodeDeployGroup>()
+                .map(|g| (g.group_id.clone(), g.app_name.clone(), g.group_name.clone()))
+        });
+        if let Some((group_id, app_name, group_name)) = info {
+            let client = self.aws_clients.codedeploy_client();
+            self.trigger_lazy(
+                |app| &mut app.lazy.code_deploy_targets,
+                group_id,
+                event_tx,
+                crate::aws::services::code::fetch_deployment_targets(client, app_name, group_name),
+            );
+        }
+    }
+
+    pub(crate) fn trigger_code_deploy_revisions_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        let app_name = self.get_selected_resource().and_then(|r| {
+            r.as_any()
+                .downcast_ref::<crate::aws::services::code::CodeDeployGroup>()
+                .map(|g| g.app_name.clone())
+        });
+        if let Some(app_name) = app_name {
+            let client = self.aws_clients.codedeploy_client();
+            self.trigger_lazy(
+                |app| &mut app.lazy.code_deploy_revisions,
+                app_name.clone(),
+                event_tx,
+                crate::aws::services::code::fetch_application_revisions(client, app_name),
+            );
+        }
+    }
+
     pub(crate) fn trigger_code_artifact_upstreams_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
         let info = self.get_selected_resource().and_then(|r| {
             r.as_any()
@@ -28167,6 +28201,8 @@ impl App {
                     g,
                     crate::aws::services::code::CodeDeployGroupDetailSection::from_index(self.detail_section_idx),
                     deployments_state,
+                    self.lazy.code_deploy_targets.get(&g.group_id),
+                    self.lazy.code_deploy_revisions.get(&g.app_name),
                 );
             }
             if let Some(repo) = resource

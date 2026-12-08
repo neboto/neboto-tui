@@ -3421,6 +3421,8 @@ crate::sections! {
         Overview "Overview",
         Targets "Targets",
         Deployments "Deployments" => crate::app::App::trigger_code_deploy_deployments_load,
+        Lifecycle "Lifecycle" => crate::app::App::trigger_code_deploy_targets_load,
+        Revisions "Revisions" => crate::app::App::trigger_code_deploy_revisions_load,
     ]
 }
 
@@ -3719,6 +3721,380 @@ pub async fn fetch_deployment_group_deployments(
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
+// Lazy-loaded CodeDeploy per-target lifecycle events (latest deployment)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+/// Targets fetched per deployment. Larger fleets are truncated and say so.
+const MAX_DEPLOYMENT_TARGETS: usize = 100;
+/// `BatchGetDeploymentTargets` takes at most 25 ids per call.
+const DEPLOYMENT_TARGET_BATCH: usize = 25;
+/// Revisions fetched per application (`BatchGetApplicationRevisions` max 25).
+const MAX_APP_REVISIONS: usize = 25;
+
+/// One lifecycle event of one target (a hook script, or a Lambda/ECS step).
+#[derive(Debug, Clone, Default)]
+pub struct CodeDeployLifecycleEvent {
+    pub name: String,
+    pub status: String,
+    pub start_time: String,
+    pub end_time: String,
+    /// `Diagnostics.errorCode` (`Success` on a clean run).
+    pub error_code: String,
+    pub script_name: String,
+    pub message: String,
+    /// Last bytes of the script's output — script output, not a secret.
+    pub log_tail: String,
+}
+
+/// One deployment target. The compute platform decides which `facts` exist:
+/// instance label / Lambda function + versions / ECS task sets / CFN resource.
+#[derive(Debug, Clone, Default)]
+pub struct CodeDeployTarget {
+    /// `Instance`, `Lambda`, `ECS` or `CloudFormation`.
+    pub kind: String,
+    pub id: String,
+    pub arn: String,
+    pub status: String,
+    pub last_updated: String,
+    pub facts: Vec<(String, String)>,
+    pub events: Vec<CodeDeployLifecycleEvent>,
+}
+
+/// The newest deployment of a group and its targets.
+#[derive(Debug, Clone, Default)]
+pub struct CodeDeployTargets {
+    /// Empty when the group has never deployed.
+    pub deployment_id: String,
+    pub deployment_status: String,
+    pub targets: Vec<CodeDeployTarget>,
+    /// More targets existed than `MAX_DEPLOYMENT_TARGETS`.
+    pub truncated: bool,
+}
+
+fn cd_events(events: &[aws_sdk_codedeploy::types::LifecycleEvent]) -> Vec<CodeDeployLifecycleEvent> {
+    events
+        .iter()
+        .map(|e| {
+            let d = e.diagnostics();
+            CodeDeployLifecycleEvent {
+                name: e.lifecycle_event_name().unwrap_or_default().to_string(),
+                status: e.status().map(|s| s.as_str().to_string()).unwrap_or_default(),
+                start_time: fmt_dt(e.start_time()),
+                end_time: fmt_dt(e.end_time()),
+                error_code: d
+                    .and_then(|d| d.error_code())
+                    .map(|c| c.as_str().to_string())
+                    .unwrap_or_default(),
+                script_name: d.and_then(|d| d.script_name()).unwrap_or_default().to_string(),
+                message: d.and_then(|d| d.message()).unwrap_or_default().to_string(),
+                log_tail: d.and_then(|d| d.log_tail()).unwrap_or_default().to_string(),
+            }
+        })
+        .collect()
+}
+
+fn cd_status(s: Option<&aws_sdk_codedeploy::types::TargetStatus>) -> String {
+    s.map(|s| s.as_str().to_string()).unwrap_or_default()
+}
+
+fn cd_label(l: Option<&aws_sdk_codedeploy::types::TargetLabel>) -> String {
+    l.map(|l| l.as_str().to_string()).unwrap_or_default()
+}
+
+impl CodeDeployTarget {
+    /// Flatten one `DeploymentTarget` of any of the four shapes, keeping every
+    /// populated field (a target can in principle carry more than one).
+    pub fn from_sdk(t: &aws_sdk_codedeploy::types::DeploymentTarget) -> Self {
+        let mut out = CodeDeployTarget::default();
+        let set_kind =|out: &mut CodeDeployTarget, k: &str| {
+            if out.kind.is_empty() {
+                out.kind = k.to_string();
+            }
+        };
+        if let Some(i) = t.instance_target() {
+            set_kind(&mut out, "Instance");
+            out.id = i.target_id().unwrap_or_default().to_string();
+            out.arn = i.target_arn().unwrap_or_default().to_string();
+            out.status = cd_status(i.status());
+            out.last_updated = fmt_dt(i.last_updated_at());
+            out.events.extend(cd_events(i.lifecycle_events()));
+            let label = cd_label(i.instance_label());
+            if !label.is_empty() {
+                out.facts.push(("Fleet".to_string(), label));
+            }
+        }
+        if let Some(l) = t.lambda_target() {
+            set_kind(&mut out, "Lambda");
+            if out.id.is_empty() {
+                out.id = l.target_id().unwrap_or_default().to_string();
+                out.arn = l.target_arn().unwrap_or_default().to_string();
+                out.status = cd_status(l.status());
+                out.last_updated = fmt_dt(l.last_updated_at());
+            }
+            out.events.extend(cd_events(l.lifecycle_events()));
+            if let Some(f) = l.lambda_function_info() {
+                let name = f.function_name().unwrap_or_default();
+                let alias = f.function_alias().unwrap_or_default();
+                if !name.is_empty() {
+                    out.facts.push(("Function".to_string(), name.to_string()));
+                }
+                if !alias.is_empty() {
+                    out.facts.push(("Alias".to_string(), alias.to_string()));
+                }
+                let cur = f.current_version().unwrap_or_default();
+                let tgt = f.target_version().unwrap_or_default();
+                if !cur.is_empty() || !tgt.is_empty() {
+                    out.facts.push((
+                        "Version".to_string(),
+                        format!(
+                            "{} → {} ({}% on target)",
+                            if cur.is_empty() { "—" } else { cur },
+                            if tgt.is_empty() { "—" } else { tgt },
+                            f.target_version_weight()
+                        ),
+                    ));
+                }
+            }
+        }
+        if let Some(e) = t.ecs_target() {
+            set_kind(&mut out, "ECS");
+            if out.id.is_empty() {
+                out.id = e.target_id().unwrap_or_default().to_string();
+                out.arn = e.target_arn().unwrap_or_default().to_string();
+                out.status = cd_status(e.status());
+                out.last_updated = fmt_dt(e.last_updated_at());
+            }
+            out.events.extend(cd_events(e.lifecycle_events()));
+            for ts in e.task_sets_info() {
+                let label = cd_label(ts.task_set_label());
+                out.facts.push((
+                    if label.is_empty() { "Task Set".to_string() } else { format!("{} Task Set", label) },
+                    format!(
+                        "{} · {} running / {} desired / {} pending · {}% traffic",
+                        ts.status().unwrap_or("—"),
+                        ts.running_count(),
+                        ts.desired_count(),
+                        ts.pending_count(),
+                        ts.traffic_weight()
+                    ),
+                ));
+            }
+        }
+        if let Some(c) = t.cloud_formation_target() {
+            set_kind(&mut out, "CloudFormation");
+            if out.id.is_empty() {
+                out.id = c.target_id().unwrap_or_default().to_string();
+                out.status = cd_status(c.status());
+                out.last_updated = fmt_dt(c.last_updated_at());
+            }
+            out.events.extend(cd_events(c.lifecycle_events()));
+            if let Some(rt) = c.resource_type().filter(|s| !s.is_empty()) {
+                out.facts.push(("Resource Type".to_string(), rt.to_string()));
+            }
+            out.facts.push((
+                "Version Weight".to_string(),
+                format!("{}%", c.target_version_weight()),
+            ));
+        }
+        if out.kind.is_empty() {
+            out.kind = t
+                .deployment_target_type()
+                .map(|k| k.as_str().to_string())
+                .unwrap_or_default();
+        }
+        out
+    }
+}
+
+/// The newest deployment of a group with each target's lifecycle events and
+/// diagnostics: `ListDeployments` (newest) → `BatchGetDeployments` (status)
+/// → `ListDeploymentTargets` (capped) → `BatchGetDeploymentTargets` in 25s.
+/// Failed targets are sorted first, since that is what the pane is opened for.
+pub async fn fetch_deployment_targets(
+    client: CdClient,
+    app_name: String,
+    group_name: String,
+) -> std::result::Result<CodeDeployTargets, String> {
+    use aws_sdk_codedeploy::error::ProvideErrorMetadata;
+    let fail = |what: &str, e: String| format!("{} unavailable: {}", what, e);
+
+    let list = client
+        .list_deployments()
+        .application_name(&app_name)
+        .deployment_group_name(&group_name)
+        .send()
+        .await
+        .map_err(|e| fail("Deployments", crate::error::sdk_error_message(&e)))?;
+    let Some(deployment_id) = list.deployments().first().cloned() else {
+        return Ok(CodeDeployTargets::default());
+    };
+
+    let deployment_status = client
+        .batch_get_deployments()
+        .deployment_ids(&deployment_id)
+        .send()
+        .await
+        .map_err(|e| fail("Deployment", crate::error::sdk_error_message(&e)))?
+        .deployments_info()
+        .first()
+        .and_then(|d| d.status())
+        .map(|s| s.as_str().to_string())
+        .unwrap_or_default();
+
+    let mut ids: Vec<String> = Vec::new();
+    let mut truncated = false;
+    let mut token: Option<String> = None;
+    loop {
+        let mut req = client.list_deployment_targets().deployment_id(&deployment_id);
+        if let Some(t) = &token {
+            req = req.next_token(t);
+        }
+        let resp = match req.send().await {
+            Ok(r) => r,
+            // A queued deployment has no targets yet: that is "none", not a failure.
+            Err(e) if e.code() == Some("DeploymentNotStartedException") => break,
+            Err(e) => return Err(fail("Targets", crate::error::sdk_error_message(&e))),
+        };
+        ids.extend(resp.target_ids().iter().cloned());
+        token = crate::aws::pagination::next_page_token(resp.next_token(), &token);
+        if ids.len() >= MAX_DEPLOYMENT_TARGETS {
+            truncated = ids.len() > MAX_DEPLOYMENT_TARGETS || token.is_some();
+            ids.truncate(MAX_DEPLOYMENT_TARGETS);
+            break;
+        }
+        if token.is_none() {
+            break;
+        }
+    }
+
+    let mut targets: Vec<CodeDeployTarget> = Vec::new();
+    for chunk in ids.chunks(DEPLOYMENT_TARGET_BATCH) {
+        let resp = client
+            .batch_get_deployment_targets()
+            .deployment_id(&deployment_id)
+            .set_target_ids(Some(chunk.to_vec()))
+            .send()
+            .await
+            .map_err(|e| fail("Target details", crate::error::sdk_error_message(&e)))?;
+        targets.extend(resp.deployment_targets().iter().map(CodeDeployTarget::from_sdk));
+    }
+    // Failures first (stable: the rest keep the API order).
+    targets.sort_by_key(|t| t.status != "Failed");
+    Ok(CodeDeployTargets {
+        deployment_id,
+        deployment_status,
+        targets,
+        truncated,
+    })
+}
+
+/// One registered application revision.
+#[derive(Debug, Clone, Default)]
+pub struct CodeDeployRevision {
+    /// `S3`, `GitHub`, `String` or `AppSpecContent`.
+    pub kind: String,
+    /// `s3://bucket/key`, `owner/repo@commit`, or a note for inline revisions.
+    pub location: String,
+    pub bundle_type: String,
+    pub version: String,
+    pub description: String,
+    pub register_time: String,
+    pub first_used: String,
+    pub last_used: String,
+    pub deployment_groups: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct CodeDeployRevisions {
+    pub revisions: Vec<CodeDeployRevision>,
+    /// More revisions are registered than were fetched.
+    pub more: bool,
+}
+
+impl CodeDeployRevision {
+    pub fn from_sdk(r: &aws_sdk_codedeploy::types::RevisionInfo) -> Self {
+        let mut out = CodeDeployRevision::default();
+        if let Some(loc) = r.revision_location() {
+            out.kind = loc
+                .revision_type()
+                .map(|t| t.as_str().to_string())
+                .unwrap_or_default();
+            if let Some(s3) = loc.s3_location() {
+                out.kind = "S3".to_string();
+                out.location = format!(
+                    "s3://{}/{}",
+                    s3.bucket().unwrap_or_default(),
+                    s3.key().unwrap_or_default()
+                );
+                out.bundle_type = s3
+                    .bundle_type()
+                    .map(|b| b.as_str().to_string())
+                    .unwrap_or_default();
+                out.version = s3.version().unwrap_or_default().to_string();
+            } else if let Some(gh) = loc.git_hub_location() {
+                out.kind = "GitHub".to_string();
+                out.location = format!(
+                    "{}@{}",
+                    gh.repository().unwrap_or_default(),
+                    gh.commit_id().unwrap_or_default()
+                );
+            } else if loc.app_spec_content().is_some() {
+                out.kind = "AppSpecContent".to_string();
+                out.location = "inline AppSpec (Lambda / ECS)".to_string();
+            } else if loc.string().is_some() {
+                out.kind = "String".to_string();
+                out.location = "inline AppSpec (Lambda)".to_string();
+            }
+        }
+        if let Some(g) = r.generic_revision_info() {
+            out.description = g.description().unwrap_or_default().to_string();
+            out.register_time = fmt_dt(g.register_time());
+            out.first_used = fmt_dt(g.first_used_time());
+            out.last_used = fmt_dt(g.last_used_time());
+            out.deployment_groups = g.deployment_groups().to_vec();
+        }
+        out
+    }
+}
+
+/// An application's registered revisions, most recently used first:
+/// `ListApplicationRevisions` (one page, sorted) → `BatchGetApplicationRevisions`.
+pub async fn fetch_application_revisions(
+    client: CdClient,
+    app_name: String,
+) -> std::result::Result<CodeDeployRevisions, String> {
+    use aws_sdk_codedeploy::types::{ApplicationRevisionSortBy, SortOrder};
+    let list = client
+        .list_application_revisions()
+        .application_name(&app_name)
+        .sort_by(ApplicationRevisionSortBy::LastUsedTime)
+        .sort_order(SortOrder::Descending)
+        .send()
+        .await
+        .map_err(|e| format!("Revisions unavailable: {}", crate::error::sdk_error_message(&e)))?;
+    let locs: Vec<_> = list.revisions().iter().take(MAX_APP_REVISIONS).cloned().collect();
+    let more = list.revisions().len() > MAX_APP_REVISIONS
+        || crate::aws::pagination::next_page_token(list.next_token(), &None).is_some();
+    if locs.is_empty() {
+        return Ok(CodeDeployRevisions::default());
+    }
+    let resp = client
+        .batch_get_application_revisions()
+        .application_name(&app_name)
+        .set_revisions(Some(locs))
+        .send()
+        .await
+        .map_err(|e| {
+            format!("Revision details unavailable: {}", crate::error::sdk_error_message(&e))
+        })?;
+    let mut revisions: Vec<CodeDeployRevision> =
+        resp.revisions().iter().map(CodeDeployRevision::from_sdk).collect();
+    // BatchGet doesn't promise the List order; newest-used first (ISO strings).
+    revisions.sort_by(|a, b| b.last_used.cmp(&a.last_used));
+    Ok(CodeDeployRevisions { revisions, more })
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
 // Lazy-loaded CodeArtifact packages (per repository)
 // ═══════════════════════════════════════════════════════════════════════════════
 
@@ -3846,6 +4222,107 @@ pub async fn fetch_repo_packages(
 
 // ── CodeBuild project CloudWatch metrics (`m`) — AWS/CodeBuild, dim ProjectName
 
+
+#[cfg(test)]
+mod code_deploy_target_tests {
+    use super::*;
+    use aws_sdk_codedeploy::types as t;
+
+    fn ev(name: &str, status: t::LifecycleEventStatus) -> t::LifecycleEvent {
+        t::LifecycleEvent::builder()
+            .lifecycle_event_name(name)
+            .status(status)
+            .diagnostics(
+                t::Diagnostics::builder()
+                    .error_code(t::LifecycleErrorCode::ScriptFailed)
+                    .script_name("x.sh")
+                    .log_tail("tail")
+                    .build(),
+            )
+            .build()
+    }
+
+    #[test]
+    fn an_instance_target_keeps_events_and_diagnostics() {
+        let it = t::InstanceTarget::builder()
+            .target_id("i-1")
+            .status(t::TargetStatus::Failed)
+            .instance_label(t::TargetLabel::Green)
+            .lifecycle_events(ev("BeforeInstall", t::LifecycleEventStatus::Failed))
+            .build();
+        let dt = t::DeploymentTarget::builder().instance_target(it).build();
+        let out = CodeDeployTarget::from_sdk(&dt);
+        assert_eq!((out.kind.as_str(), out.id.as_str(), out.status.as_str()), ("Instance", "i-1", "Failed"));
+        assert_eq!(out.events[0].script_name, "x.sh");
+        assert_eq!(out.events[0].error_code, "ScriptFailed");
+        assert_eq!(out.facts, vec![("Fleet".to_string(), "Green".to_string())]);
+    }
+
+    #[test]
+    fn a_lambda_target_shows_the_version_shift() {
+        let lt = t::LambdaTarget::builder()
+            .target_id("fn:live")
+            .status(t::TargetStatus::InProgress)
+            .lambda_function_info(
+                t::LambdaFunctionInfo::builder()
+                    .function_name("fn")
+                    .current_version("1")
+                    .target_version("2")
+                    .target_version_weight(10.0)
+                    .build(),
+            )
+            .build();
+        let out = CodeDeployTarget::from_sdk(&t::DeploymentTarget::builder().lambda_target(lt).build());
+        assert_eq!(out.kind, "Lambda");
+        assert!(out.facts.iter().any(|(k, v)| k == "Version" && v.starts_with("1 → 2")), "{:?}", out.facts);
+    }
+
+    #[test]
+    fn an_ecs_target_lists_each_task_set() {
+        let et = t::EcsTarget::builder()
+            .target_id("svc")
+            .status(t::TargetStatus::Succeeded)
+            .task_sets_info(
+                t::EcsTaskSet::builder()
+                    .status("PRIMARY")
+                    .running_count(2)
+                    .desired_count(2)
+                    .traffic_weight(100.0)
+                    .task_set_label(t::TargetLabel::Green)
+                    .build(),
+            )
+            .build();
+        let out = CodeDeployTarget::from_sdk(&t::DeploymentTarget::builder().ecs_target(et).build());
+        assert_eq!(out.kind, "ECS");
+        assert!(out.facts[0].0.contains("Green"), "{:?}", out.facts);
+    }
+
+    #[test]
+    fn a_cloudformation_target_keeps_its_resource_type() {
+        let ct = t::CloudFormationTarget::builder()
+            .target_id("res")
+            .resource_type("AWS::Lambda::Function")
+            .status(t::TargetStatus::Ready)
+            .build();
+        let out = CodeDeployTarget::from_sdk(
+            &t::DeploymentTarget::builder().cloud_formation_target(ct).build(),
+        );
+        assert_eq!(out.kind, "CloudFormation");
+        assert_eq!(out.facts[0].1, "AWS::Lambda::Function");
+    }
+
+    #[test]
+    fn s3_and_source_control_revisions_get_a_readable_location() {
+        let s3 = t::RevisionInfo::builder()
+            .revision_location(
+                t::RevisionLocation::builder()
+                    .s3_location(t::S3Location::builder().bucket("b").key("k.zip").build())
+                    .build(),
+            )
+            .build();
+        assert_eq!(CodeDeployRevision::from_sdk(&s3).location, "s3://b/k.zip");
+    }
+}
 
 #[cfg(test)]
 mod tests {

@@ -635,7 +635,9 @@
     "CodeDeploy Group": [
       "Overview",
       "Targets",
-      "Deployments"
+      "Deployments",
+      "Lifecycle",
+      "Revisions"
     ],
     "CodePipeline": [
       "Stages",

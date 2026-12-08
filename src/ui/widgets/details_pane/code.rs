@@ -1661,12 +1661,166 @@ pub(super) fn deployment_ref_rows(
     }
 }
 
+/// Glyph a lifecycle-event status (`Succeeded` / `Failed` / …) for colouring.
+fn codedeploy_event_status_value(status: &str) -> String {
+    match status {
+        "Succeeded" => format!("✓ {}", status),
+        "Failed" => format!("✗ {}", status),
+        "InProgress" => format!("⚠ {}", status),
+        "" => "—".to_string(),
+        other => other.to_string(),
+    }
+}
+
+/// The Lifecycle section: the newest deployment's targets, failures first,
+/// each with its lifecycle events and (for a problem event) diagnostics.
+pub(super) fn code_deploy_targets_rows(
+    state: Option<&Lazy<crate::aws::services::code::CodeDeployTargets>>,
+) -> Vec<(String, String)> {
+    const LOG_LINES: usize = 10;
+    match state {
+        None | Some(Lazy::Loading) => vec![("".to_string(), "Loading…".to_string())],
+        Some(Lazy::Error(e)) => error_rows(e),
+        Some(Lazy::Loaded(t)) => {
+            if t.deployment_id.is_empty() {
+                return vec![("".to_string(), "No deployments for this group".to_string())];
+            }
+            let mut rows = vec![
+                ("Deployment".to_string(), t.deployment_id.clone()),
+                ("Status".to_string(), codedeploy_status_value(&t.deployment_status)),
+                ("Targets".to_string(), t.targets.len().to_string()),
+            ];
+            if t.targets.is_empty() {
+                rows.push((
+                    "".to_string(),
+                    "No targets recorded (deployment not started, or already cleaned up)".to_string(),
+                ));
+            }
+            for target in &t.targets {
+                rows.push((String::new(), String::new()));
+                rows.push((format!("{} {}", target.kind, target.id), String::new()));
+                rows.push(("  Status".to_string(), codedeploy_status_value(&target.status)));
+                if !target.last_updated.is_empty() {
+                    rows.push(("  Updated".to_string(), target.last_updated.clone()));
+                }
+                for (k, v) in &target.facts {
+                    rows.push((format!("  {}", k), v.clone()));
+                }
+                for ev in &target.events {
+                    let mut val = codedeploy_event_status_value(&ev.status);
+                    if !ev.end_time.is_empty() {
+                        val = format!("{} · {}", val, ev.end_time);
+                    }
+                    rows.push((format!("  ▸ {}", ev.name), val));
+                    let bad_code = !ev.error_code.is_empty() && ev.error_code != "Success";
+                    if ev.status == "Failed" || bad_code {
+                        if bad_code {
+                            rows.push(("      Error".to_string(), format!("✗ {}", ev.error_code)));
+                        }
+                        if !ev.script_name.is_empty() {
+                            rows.push(("      Script".to_string(), ev.script_name.clone()));
+                        }
+                        if !ev.message.is_empty() {
+                            rows.push(("      Message".to_string(), ev.message.clone()));
+                        }
+                        let lines: Vec<&str> = ev
+                            .log_tail
+                            .lines()
+                            .map(|l| l.trim_end())
+                            .filter(|l| !l.is_empty())
+                            .collect();
+                        if !lines.is_empty() {
+                            rows.push(("      Log tail".to_string(), String::new()));
+                            let skip = lines.len().saturating_sub(LOG_LINES);
+                            for l in &lines[skip..] {
+                                rows.push((format!("        {}", l), String::new()));
+                            }
+                        }
+                    }
+                }
+            }
+            if t.truncated {
+                rows.push((String::new(), String::new()));
+                rows.push((
+                    "".to_string(),
+                    "· more targets exist — only the first 100 are shown".to_string(),
+                ));
+            }
+            rows
+        }
+    }
+}
+
+/// The Revisions section: the application's registered bundles, most recently
+/// used first, with where they live and which groups deployed them.
+pub(super) fn code_deploy_revisions_rows(
+    state: Option<&Lazy<crate::aws::services::code::CodeDeployRevisions>>,
+) -> Vec<(String, String)> {
+    match state {
+        None | Some(Lazy::Loading) => vec![("".to_string(), "Loading…".to_string())],
+        Some(Lazy::Error(e)) => error_rows(e),
+        Some(Lazy::Loaded(r)) => {
+            if r.revisions.is_empty() {
+                return vec![(
+                    "".to_string(),
+                    "No revisions registered for this application".to_string(),
+                )];
+            }
+            let mut rows: Vec<(String, String)> = Vec::new();
+            for (i, rev) in r.revisions.iter().enumerate() {
+                if i > 0 {
+                    rows.push((String::new(), String::new()));
+                }
+                rows.push((format!("{} {}", rev.kind, rev.location), String::new()));
+                if !rev.bundle_type.is_empty() {
+                    rows.push(("  Bundle Type".to_string(), rev.bundle_type.clone()));
+                }
+                if !rev.version.is_empty() {
+                    rows.push(("  S3 Version".to_string(), rev.version.clone()));
+                }
+                if !rev.register_time.is_empty() {
+                    rows.push(("  Registered".to_string(), rev.register_time.clone()));
+                }
+                if !rev.first_used.is_empty() {
+                    rows.push(("  First Used".to_string(), rev.first_used.clone()));
+                }
+                rows.push((
+                    "  Last Used".to_string(),
+                    if rev.last_used.is_empty() {
+                        "never deployed".to_string()
+                    } else {
+                        rev.last_used.clone()
+                    },
+                ));
+                if !rev.deployment_groups.is_empty() {
+                    rows.push(("  Groups".to_string(), rev.deployment_groups.join(", ")));
+                }
+                if !rev.description.is_empty() {
+                    rows.push(("  Description".to_string(), rev.description.clone()));
+                }
+            }
+            if r.more {
+                rows.push((String::new(), String::new()));
+                rows.push((
+                    "".to_string(),
+                    "· more revisions exist — only the most recent 25 are shown".to_string(),
+                ));
+            }
+            rows
+        }
+    }
+}
+
 pub fn code_deploy_group_section_lines(
     g: &crate::aws::services::code::CodeDeployGroup,
     section: CodeDeployGroupDetailSection,
     deployments_state: Option<&Lazy<Vec<crate::aws::services::code::CodeDeployDeployment>>>,
+    targets_state: Option<&Lazy<crate::aws::services::code::CodeDeployTargets>>,
+    revisions_state: Option<&Lazy<crate::aws::services::code::CodeDeployRevisions>>,
 ) -> Vec<(String, String)> {
     match section {
+        CodeDeployGroupDetailSection::Lifecycle => code_deploy_targets_rows(targets_state),
+        CodeDeployGroupDetailSection::Revisions => code_deploy_revisions_rows(revisions_state),
         CodeDeployGroupDetailSection::Overview => {
             let mut rows = vec![
                 ("Application".to_string(), g.app_name.clone()),
@@ -2057,5 +2211,86 @@ mod code_artifact_upstream_tests {
         let second = rows.iter().position(|r| r == &("  2".to_string(), "shared".to_string()));
         assert!(first.is_some() && first < second, "{rows:?}");
         assert!(rows.contains(&("  public:npmjs".into(), "✓ Available · npm".into())), "{rows:?}");
+    }
+}
+
+#[cfg(test)]
+mod code_deploy_lifecycle_tests {
+    use super::*;
+    use crate::aws::services::code::{
+        CodeDeployLifecycleEvent, CodeDeployRevision, CodeDeployRevisions, CodeDeployTarget,
+        CodeDeployTargets,
+    };
+
+    fn failed_target() -> CodeDeployTarget {
+        CodeDeployTarget {
+            kind: "Instance".into(),
+            id: "i-0abc".into(),
+            status: "Failed".into(),
+            events: vec![
+                CodeDeployLifecycleEvent {
+                    name: "ApplicationStop".into(),
+                    status: "Succeeded".into(),
+                    error_code: "Success".into(),
+                    log_tail: "noise that must stay hidden".into(),
+                    ..Default::default()
+                },
+                CodeDeployLifecycleEvent {
+                    name: "AfterInstall".into(),
+                    status: "Failed".into(),
+                    error_code: "ScriptFailed".into(),
+                    script_name: "scripts/migrate.sh".into(),
+                    message: "Script at specified location failed".into(),
+                    log_tail: "line one\n\nboom: exit 1\n".into(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn lifecycle_rows_cover_all_three_lazy_arms() {
+        let loading = code_deploy_targets_rows(Some(&Lazy::Loading));
+        assert_eq!(loading, vec![("".to_string(), "Loading…".to_string())]);
+        let err = code_deploy_targets_rows(Some(&Lazy::Error("Targets unavailable: x".into())));
+        assert!(err.iter().any(|r| r.0.contains("⚠ Targets unavailable")), "{err:?}");
+        let empty = code_deploy_targets_rows(Some(&Lazy::Loaded(CodeDeployTargets::default())));
+        assert!(empty[0].1.contains("No deployments"), "{empty:?}");
+    }
+
+    #[test]
+    fn a_failed_event_shows_its_script_message_and_log_tail() {
+        let t = CodeDeployTargets {
+            deployment_id: "d-1".into(),
+            deployment_status: "Failed".into(),
+            targets: vec![failed_target()],
+            truncated: false,
+        };
+        let rows = code_deploy_targets_rows(Some(&Lazy::Loaded(t)));
+        assert!(rows.contains(&("      Error".into(), "✗ ScriptFailed".into())), "{rows:?}");
+        assert!(rows.contains(&("      Script".into(), "scripts/migrate.sh".into())), "{rows:?}");
+        assert!(rows.iter().any(|r| r.0 == "        boom: exit 1"), "{rows:?}");
+        assert!(!rows.iter().any(|r| r.0.contains("noise that must stay hidden")), "{rows:?}");
+    }
+
+    #[test]
+    fn revisions_rows_cover_all_three_lazy_arms() {
+        assert_eq!(code_deploy_revisions_rows(None)[0].1, "Loading…");
+        assert!(code_deploy_revisions_rows(Some(&Lazy::Error("e".into())))[1].0.contains("⚠ e"));
+        let r = CodeDeployRevisions {
+            revisions: vec![CodeDeployRevision {
+                kind: "S3".into(),
+                location: "s3://b/app.zip".into(),
+                bundle_type: "zip".into(),
+                deployment_groups: vec!["prod".into()],
+                ..Default::default()
+            }],
+            more: false,
+        };
+        let rows = code_deploy_revisions_rows(Some(&Lazy::Loaded(r)));
+        assert_eq!(rows[0].0, "S3 s3://b/app.zip");
+        assert!(rows.contains(&("  Last Used".into(), "never deployed".into())), "{rows:?}");
+        assert!(rows.contains(&("  Groups".into(), "prod".into())), "{rows:?}");
     }
 }

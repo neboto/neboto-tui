@@ -613,6 +613,10 @@ pub struct LazyStore {
     /// A deployment group's recent deployments, keyed by group id.
     pub code_deploy_deployments:
         LazyMap<Vec<crate::aws::services::code::CodeDeployDeployment>>,
+    /// The newest deployment's targets + lifecycle events, keyed by group id.
+    pub code_deploy_targets: LazyMap<crate::aws::services::code::CodeDeployTargets>,
+    /// An application's registered revisions, keyed by application name.
+    pub code_deploy_revisions: LazyMap<crate::aws::services::code::CodeDeployRevisions>,
     /// A CodeArtifact repo's packages, keyed by repo ARN.
     /// A repository's upstreams + external connections, keyed by repo ARN.
     pub code_artifact_upstreams: LazyMap<crate::aws::services::code::CodeArtifactUpstreams>,

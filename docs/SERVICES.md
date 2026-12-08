@@ -2095,6 +2095,15 @@ the service you're touching.
     summary counts, error, rollback). An app with **zero** groups is one flat
     `CodeDeploy Application` row (state `no deployment groups`, the tab's
     filter is `CodeDeploy Group|CodeDeploy Application`) — it used to vanish.
+    Two more lazy sections: **Lifecycle** (newest deployment only, via
+    `ListDeployments`→`ListDeploymentTargets` capped at 100→`BatchGetDeploymentTargets`
+    in 25s; instance / Lambda / ECS / CloudFormation shapes flattened; failed
+    targets sorted first; diagnostics + log tail shown only for a Failed event
+    or non-`Success` error code, since `Success` events carry noise;
+    `DeploymentNotStartedException` = no targets, not an error) and **Revisions**
+    (keyed by application, `ListApplicationRevisions` sorted by last-used, one
+    page, newest 25, then `BatchGetApplicationRevisions`). Custom deployment
+    configs were not built (a separate list; not worth a tab yet).
   - **Artifacts** (CodeArtifact) — one row per repo (`ListRepositories`, all
     domains). 2-section split pane Overview / **Packages** (lazy `ListPackages`,
     each enriched with its default display version via `ListPackageVersions`,
