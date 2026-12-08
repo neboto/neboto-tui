@@ -4076,3 +4076,11 @@ Tasks sub-tab has an `f` status filter (All/Running/Stopped).
 `EcsServiceInfo::state()` reflects rollout health (FAILED→red, IN_PROGRESS→yellow);
 past that, an ACTIVE service at 0/0 is `ResourceState::Idle` (muted `◌`,
 label `scaled to 0`, sorted next to stopped) — not a healthy green row.
+
+## AWS Backup
+
+- **Restore/Copy tab (key 5)** is one grouped tab (`Restore Job|Copy Job`), windowed to the same 7 days and 200-job cap as Backup Jobs (`by_created_after`). Both are later list phases that warn on failure. `Tab`/`Shift-Tab` cycle includes it; keys 1-4 did not move.
+- **Selections** now call `GetBackupSelection` per selection (concurrent, first 25; the rest keep their name with a "not fetched" row). A failed per-selection call shows a `⚠` row under that selection, a failed `ListBackupSelections` shows an error instead of "No resource selections" (it used to read as none).
+- **Vault Access section**: `GetBackupVaultAccessPolicy` and `GetBackupVaultNotifications`, each half independent. `ResourceNotFoundException` (matched by wire code) is the answer "none attached/configured"; any other failure renders "unknown — see ⚠ below", never "none".
+- **Protected resources are a split pane** (Overview / Recovery Points): `ListRecoveryPointsByResource`, capped at 300, showing the holding vault.
+- Not built yet: Backup Audit Manager frameworks (`ListFrameworks`), report plans, restore testing plans, legal holds. Each is a separate list that errors in accounts that never used it, so each needs a silent phase plus an empty-state explanation.

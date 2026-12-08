@@ -370,7 +370,7 @@ macro_rules! sub_tab_table {
             S3Tables => s3tables_view: S3TablesView [Buckets, Tables],
             Bedrock => bedrock_view: BedrockView [FoundationModels, InferenceProfiles, Guardrails, KnowledgeBases, Agents, Prompts, Flows, CustomModels, ImportedModels],
             AgentCore => agentcore_view: AgentCoreView [Runtimes, Gateways, Memory, Identity, Tools, Policy, Evaluation, Registry, Harness, Payments],
-            Backup => backup_view: BackupView [Vaults, Plans, ProtectedResources, Jobs],
+            Backup => backup_view: BackupView [Vaults, Plans, ProtectedResources, Jobs, RestoresCopies],
             ServiceCatalog => sc_view: ScView [Portfolios, Products, ProvisionedProducts, TagOptions],
             NetworkFirewall => nfw_view: NfwView [Firewalls, Policies, RuleGroups],
             Code => code_view: CodeView [Repositories, BuildProjects, Pipelines, Deployments, Artifacts, Executions, PullRequests],
@@ -2147,7 +2147,9 @@ pub enum BackupView {
     Vaults,
     Plans,
     ProtectedResources,
-    Jobs}
+    Jobs,
+    /// Restore jobs + copy jobs, one grouped tab.
+    RestoresCopies}
 
 impl BackupView {
     pub fn resource_type_filter(&self) -> &'static str {
@@ -2155,7 +2157,8 @@ impl BackupView {
             BackupView::Vaults => "Backup Vault",
             BackupView::Plans => "Backup Plan",
             BackupView::ProtectedResources => "Protected Resource",
-            BackupView::Jobs => "Backup Job"}
+            BackupView::Jobs => "Backup Job",
+            BackupView::RestoresCopies => "Restore Job|Copy Job"}
     }
 }
 
@@ -7739,12 +7742,18 @@ impl App {
                     self.update_search();
                     return Ok(());
                 }
+                KeyCode::Char('5') => {
+                    self.backup_view = BackupView::RestoresCopies;
+                    self.update_search();
+                    return Ok(());
+                }
                 KeyCode::BackTab => {
                     self.backup_view = match self.backup_view {
-                        BackupView::Vaults => BackupView::Jobs,
+                        BackupView::Vaults => BackupView::RestoresCopies,
                         BackupView::Plans => BackupView::Vaults,
                         BackupView::ProtectedResources => BackupView::Plans,
-                        BackupView::Jobs => BackupView::ProtectedResources};
+                        BackupView::Jobs => BackupView::ProtectedResources,
+                        BackupView::RestoresCopies => BackupView::Jobs};
                     self.update_search();
                     return Ok(());
                 }
@@ -7753,7 +7762,8 @@ impl App {
                         BackupView::Vaults => BackupView::Plans,
                         BackupView::Plans => BackupView::ProtectedResources,
                         BackupView::ProtectedResources => BackupView::Jobs,
-                        BackupView::Jobs => BackupView::Vaults};
+                        BackupView::Jobs => BackupView::RestoresCopies,
+                        BackupView::RestoresCopies => BackupView::Vaults};
                     self.update_search();
                     return Ok(());
                 }
@@ -15509,6 +15519,40 @@ impl App {
                         .await
                         .map_err(|e| format!("Recovery points unavailable: {}", e))
                 },
+            );
+        }
+    }
+
+    /// Fetch the selected vault's access policy + notifications on first view.
+    pub(crate) fn trigger_backup_vault_access_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        if let Some(vault) = self.get_selected_resource().and_then(|r| {
+            r.as_any()
+                .downcast_ref::<crate::aws::services::backup::BackupVault>()
+        }) {
+            let name = vault.name.clone();
+            let client = self.aws_clients.backup_client();
+            self.trigger_lazy(
+                |app| &mut app.lazy.backup_vault_access,
+                name.clone(),
+                event_tx,
+                crate::aws::services::backup::fetch_vault_access(client, name),
+            );
+        }
+    }
+
+    /// Fetch the selected protected resource's recovery points on first view.
+    pub(crate) fn trigger_backup_resource_points_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        if let Some(res) = self.get_selected_resource().and_then(|r| {
+            r.as_any()
+                .downcast_ref::<crate::aws::services::backup::ProtectedResource>()
+        }) {
+            let arn = res.arn.clone();
+            let client = self.aws_clients.backup_client();
+            self.trigger_lazy(
+                |app| &mut app.lazy.backup_resource_points,
+                arn.clone(),
+                event_tx,
+                crate::aws::services::backup::fetch_recovery_points_by_resource(client, arn),
             );
         }
     }
@@ -29688,6 +29732,17 @@ impl App {
                     vault,
                     crate::aws::services::backup::BackupVaultDetailSection::from_index(self.detail_section_idx),
                     self.lazy.backup_recovery_points.get(&vault.name),
+                    self.lazy.backup_vault_access.get(&vault.name),
+                );
+            }
+            if let Some(res) = resource
+                .as_any()
+                .downcast_ref::<crate::aws::services::backup::ProtectedResource>()
+            {
+                return crate::ui::widgets::details_pane::backup_protected_section_lines(
+                    res,
+                    crate::aws::services::backup::ProtectedResourceDetailSection::from_index(self.detail_section_idx),
+                    self.lazy.backup_resource_points.get(&res.arn),
                 );
             }
             if let Some(plan) = resource

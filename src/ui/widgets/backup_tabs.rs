@@ -16,13 +16,14 @@ pub fn render_backup_tabs(app: &App, area: Rect, frame: &mut Frame) {
         ('2', "Plans", v == BackupView::Plans),
         ('3', "Protected", v == BackupView::ProtectedResources),
         ('4', "Jobs", v == BackupView::Jobs),
+        ('5', "Restore/Copy", v == BackupView::RestoresCopies),
     ];
     let mut spans = subtab_bar_spans(app, area, &tabs);
 
     // Jobs window hint at the right.
     spans.push(Span::styled("     ", Style::default()));
     spans.push(Span::styled(
-        "jobs: last 7d",
+        "jobs, restores, copies: last 7d",
         Style::default().fg(theme::text_dim()),
     ));
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
