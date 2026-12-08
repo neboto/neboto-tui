@@ -658,6 +658,7 @@ crate::sections! {
         Overview "Overview",
         Content "Content" => crate::app::App::trigger_ssm_document_content_load,
         Tags "Tags",
+        Versions "Versions" => crate::app::App::trigger_ssm_document_status_load,
     ]
 }
 
@@ -810,6 +811,7 @@ crate::sections! {
         Associations "Associations" => crate::app::App::trigger_ssm_fleet_section_load,
         Inventory "Inventory" => crate::app::App::trigger_ssm_fleet_section_load,
         Patches "Patches" => crate::app::App::trigger_ssm_fleet_section_load,
+        Compliance "Compliance" => crate::app::App::trigger_ssm_fleet_section_load,
     ]
 }
 
@@ -1117,6 +1119,7 @@ crate::sections! {
         Targets "Targets",
         Executions "Executions" => crate::app::App::trigger_ssm_assoc_detail_load,
         Tags "Tags" => crate::app::App::trigger_ssm_assoc_detail_load,
+        Config "Config" => crate::app::App::trigger_ssm_assoc_config_load,
     ]
 }
 
@@ -1622,6 +1625,7 @@ crate::sections! {
         Targets "Targets" => crate::app::App::trigger_ssm_mw_detail_load,
         Tasks "Tasks" => crate::app::App::trigger_ssm_mw_detail_load,
         History "History" => crate::app::App::trigger_ssm_mw_detail_load,
+        Upcoming "Upcoming" => crate::app::App::trigger_ssm_mw_schedule_load,
     ]
 }
 
@@ -3108,6 +3112,452 @@ pub async fn fetch_ops_item_detail(
     Ok(detail)
 }
 
+// ── Depth sections (#415): compliance items, association config, document
+//    versions/sharing, maintenance-window schedule ───────────────────────────
+
+/// Cap on the non-compliant compliance items listed per instance.
+pub const MAX_COMPLIANCE_ITEMS: usize = 100;
+/// Cap on `ListComplianceItems` pages read per instance (50 items a page by
+/// default), so a node with thousands of patch items can't stall the section.
+const MAX_COMPLIANCE_PAGES: usize = 20;
+
+/// One non-compliant item of a managed instance (`ListComplianceItems`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SsmComplianceItem {
+    pub compliance_type: String,
+    pub id: String,
+    pub title: String,
+    pub status: String,
+    pub severity: String,
+    pub executed: String,
+    /// The item's free-form `Details` map, sorted by key.
+    pub details: Vec<(String, String)>,
+}
+
+/// One compliance type's per-instance rollup (`ListResourceComplianceSummaries`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SsmComplianceRollup {
+    pub compliance_type: String,
+    pub status: String,
+    pub severity: String,
+    pub compliant: i32,
+    pub non_compliant: i32,
+    pub last_run: String,
+}
+
+/// Payload of `LazyStore::ssm_instance_compliance`.
+#[derive(Debug, Clone, Default)]
+pub struct SsmInstanceCompliance {
+    pub rollups: Vec<SsmComplianceRollup>,
+    /// The rollup call failed (denied, throttled): the per-type counts are
+    /// unknown, which is not the same as "nothing recorded".
+    pub rollups_error: Option<String>,
+    /// Non-compliant items, worst severity first (capped).
+    pub items: Vec<SsmComplianceItem>,
+    /// Total items seen per status (all pages read), sorted by status.
+    pub status_counts: Vec<(String, usize)>,
+    /// More items exist than were read or listed.
+    pub truncated: bool,
+}
+
+fn severity_rank(s: &str) -> u8 {
+    match s.to_ascii_uppercase().as_str() {
+        "CRITICAL" => 0,
+        "HIGH" => 1,
+        "MEDIUM" => 2,
+        "LOW" => 3,
+        "INFORMATIONAL" => 4,
+        _ => 5,
+    }
+}
+
+impl SsmComplianceItem {
+    pub fn from_sdk(c: &aws_sdk_ssm::types::ComplianceItem) -> Self {
+        let mut details: Vec<(String, String)> = c
+            .details()
+            .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+            .unwrap_or_default();
+        details.sort();
+        Self {
+            compliance_type: c.compliance_type().unwrap_or("").to_string(),
+            id: c.id().unwrap_or("").to_string(),
+            title: c.title().unwrap_or("").to_string(),
+            status: c.status().map(|s| s.as_str().to_string()).unwrap_or_default(),
+            severity: c.severity().map(|s| s.as_str().to_string()).unwrap_or_default(),
+            executed: fmt_dt(c.execution_summary().map(|e| e.execution_time())),
+            details,
+        }
+    }
+}
+
+impl SsmComplianceRollup {
+    pub fn from_sdk(c: &aws_sdk_ssm::types::ResourceComplianceSummaryItem) -> Self {
+        Self {
+            compliance_type: c.compliance_type().unwrap_or("").to_string(),
+            status: c.status().map(|s| s.as_str().to_string()).unwrap_or_default(),
+            severity: c
+                .overall_severity()
+                .map(|s| s.as_str().to_string())
+                .unwrap_or_default(),
+            compliant: c.compliant_summary().map(|s| s.compliant_count()).unwrap_or(0),
+            non_compliant: c
+                .non_compliant_summary()
+                .map(|s| s.non_compliant_count())
+                .unwrap_or(0),
+            last_run: fmt_dt(c.execution_summary().map(|e| e.execution_time())),
+        }
+    }
+}
+
+/// Fold one `ListComplianceItems` page into the running payload: every item
+/// is counted by status, only non-compliant ones are kept (worst first at the
+/// end), so "why is this node red" reads without the compliant noise.
+fn absorb_compliance_items(
+    out: &mut SsmInstanceCompliance,
+    counts: &mut std::collections::BTreeMap<String, usize>,
+    items: &[aws_sdk_ssm::types::ComplianceItem],
+) {
+    for c in items {
+        let item = SsmComplianceItem::from_sdk(c);
+        *counts.entry(item.status.clone()).or_insert(0) += 1;
+        if item.status.eq_ignore_ascii_case("NON_COMPLIANT") {
+            if out.items.len() < MAX_COMPLIANCE_ITEMS {
+                out.items.push(item);
+            } else {
+                out.truncated = true;
+            }
+        }
+    }
+}
+
+/// Fetch why a managed instance is (non-)compliant: the per-type rollups
+/// (`ListResourceComplianceSummaries`, filtered to the instance) and the
+/// non-compliant items behind them (`ListComplianceItems`). A failed rollup
+/// call is recorded, not fatal; a failed item call is the section's error.
+pub async fn fetch_instance_compliance(
+    ssm: SsmClient,
+    instance_id: String,
+) -> Result<SsmInstanceCompliance> {
+    use aws_sdk_ssm::types::{ComplianceQueryOperatorType, ComplianceStringFilter};
+    let mut out = SsmInstanceCompliance::default();
+
+    // ── rollups ──
+    let filter = ComplianceStringFilter::builder()
+        .key("ResourceId")
+        .values(&instance_id)
+        .r#type(ComplianceQueryOperatorType::Equal)
+        .build();
+    let mut pag = ssm
+        .list_resource_compliance_summaries()
+        .filters(filter)
+        .into_paginator()
+        .send();
+    loop {
+        match pag.next().await {
+            Some(Ok(page)) => out.rollups.extend(
+                page.resource_compliance_summary_items()
+                    .iter()
+                    .map(SsmComplianceRollup::from_sdk),
+            ),
+            Some(Err(e)) => {
+                out.rollups_error = Some(crate::error::sdk_error_message(&e));
+                break;
+            }
+            None => break,
+        }
+    }
+    out.rollups.sort_by(|a, b| a.compliance_type.cmp(&b.compliance_type));
+
+    // ── items ──
+    let mut counts = std::collections::BTreeMap::new();
+    let mut pag = ssm
+        .list_compliance_items()
+        .resource_ids(&instance_id)
+        .resource_types("ManagedInstance")
+        .into_paginator()
+        .send();
+    let mut pages = 0usize;
+    while let Some(page) = pag.next().await {
+        let page =
+            page.map_err(|e| crate::error::Error::AwsSdk(crate::error::sdk_error_message(&e)))?;
+        absorb_compliance_items(&mut out, &mut counts, page.compliance_items());
+        pages += 1;
+        if pages >= MAX_COMPLIANCE_PAGES {
+            if page.next_token().is_some() {
+                out.truncated = true;
+            }
+            break;
+        }
+    }
+    out.items.sort_by(|a, b| {
+        severity_rank(&a.severity)
+            .cmp(&severity_rank(&b.severity))
+            .then_with(|| a.compliance_type.cmp(&b.compliance_type))
+            .then_with(|| a.title.cmp(&b.title))
+    });
+    out.status_counts = counts.into_iter().collect();
+    Ok(out)
+}
+
+// ── Association configuration (DescribeAssociation) ──────────────────────────
+
+/// What `ListAssociations` leaves out: parameters, output location,
+/// compliance severity and the run-control knobs. Lazy, keyed by association id.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SsmAssocConfig {
+    /// `(name, comma-joined values)`, sorted. Values are shown verbatim: an
+    /// `{{ssm:…}}` / `{{resolve:…}}` reference is text here and never resolved.
+    pub parameters: Vec<(String, String)>,
+    /// `s3://bucket/prefix` of the run output, when set.
+    pub output_location: Option<String>,
+    pub compliance_severity: Option<String>,
+    pub sync_compliance: Option<String>,
+    pub apply_only_at_cron_interval: bool,
+    pub max_concurrency: Option<String>,
+    pub max_errors: Option<String>,
+    pub calendar_names: Vec<String>,
+    pub duration_hours: Option<i32>,
+    pub last_updated: String,
+    pub last_success: String,
+    pub target_locations: usize,
+    pub triggered_alarms: Vec<String>,
+}
+
+impl SsmAssocConfig {
+    pub fn from_sdk(d: &aws_sdk_ssm::types::AssociationDescription) -> Self {
+        let mut parameters: Vec<(String, String)> = d
+            .parameters()
+            .map(|m| m.iter().map(|(k, v)| (k.clone(), v.join(", "))).collect())
+            .unwrap_or_default();
+        parameters.sort();
+        let output_location = d.output_location().and_then(|o| o.s3_location()).and_then(|s| {
+            let bucket = s.output_s3_bucket_name()?;
+            let prefix = s.output_s3_key_prefix().unwrap_or("");
+            Some(format!("s3://{}/{}", bucket, prefix.trim_start_matches('/')))
+        });
+        Self {
+            parameters,
+            output_location,
+            compliance_severity: d.compliance_severity().map(|s| s.as_str().to_string()),
+            sync_compliance: d.sync_compliance().map(|s| s.as_str().to_string()),
+            apply_only_at_cron_interval: d.apply_only_at_cron_interval(),
+            max_concurrency: d.max_concurrency().map(|s| s.to_string()),
+            max_errors: d.max_errors().map(|s| s.to_string()),
+            calendar_names: d.calendar_names().to_vec(),
+            duration_hours: d.duration(),
+            last_updated: fmt_dt(d.last_update_association_date()),
+            last_success: fmt_dt(d.last_successful_execution_date()),
+            target_locations: d.target_locations().len(),
+            triggered_alarms: d
+                .triggered_alarms()
+                .iter()
+                .map(|a| a.name().to_string())
+                .collect(),
+        }
+    }
+}
+
+pub async fn fetch_association_config(
+    ssm: SsmClient,
+    association_id: String,
+) -> Result<SsmAssocConfig> {
+    let resp = ssm
+        .describe_association()
+        .association_id(&association_id)
+        .send()
+        .await
+        .map_err(|e| crate::error::Error::AwsSdk(crate::error::sdk_error_message(&e)))?;
+    Ok(resp
+        .association_description()
+        .map(SsmAssocConfig::from_sdk)
+        .unwrap_or_default())
+}
+
+// ── Document status, versions and sharing ────────────────────────────────────
+
+/// Cap on the version history listed per document.
+pub const MAX_DOC_VERSIONS: usize = 25;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SsmDocVersion {
+    pub version: String,
+    pub version_name: Option<String>,
+    pub created: String,
+    pub is_default: bool,
+    pub status: String,
+    pub review_status: Option<String>,
+}
+
+/// `DescribeDocument` + `ListDocumentVersions` + `DescribeDocumentPermission`
+/// for one document, lazy and keyed by document name.
+#[derive(Debug, Clone, Default)]
+pub struct SsmDocStatus {
+    pub status: String,
+    pub status_information: Option<String>,
+    pub description: Option<String>,
+    pub author: Option<String>,
+    pub created: String,
+    pub latest_version: Option<String>,
+    pub default_version: Option<String>,
+    pub review_status: Option<String>,
+    pub approved_version: Option<String>,
+    pub pending_review_version: Option<String>,
+    /// `(name, type, default)` of the document's declared parameters.
+    pub parameters: Vec<(String, String, Option<String>)>,
+    pub versions: Vec<SsmDocVersion>,
+    pub versions_truncated: bool,
+    /// Accounts the document is shared with, with the version shared (`None`
+    /// = every version). `all` means shared publicly.
+    pub shared_with: Vec<(String, Option<String>)>,
+    /// Sharing could not be read for a reason other than "not your document".
+    pub shared_error: Option<String>,
+}
+
+impl SsmDocStatus {
+    pub fn from_sdk(d: &aws_sdk_ssm::types::DocumentDescription) -> Self {
+        Self {
+            status: d.status().map(|s| s.as_str().to_string()).unwrap_or_default(),
+            status_information: d
+                .status_information()
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string()),
+            description: d.description().filter(|s| !s.is_empty()).map(|s| s.to_string()),
+            author: d.author().filter(|s| !s.is_empty()).map(|s| s.to_string()),
+            created: fmt_dt(d.created_date()),
+            latest_version: d.latest_version().map(|s| s.to_string()),
+            default_version: d.default_version().map(|s| s.to_string()),
+            review_status: d.review_status().map(|s| s.as_str().to_string()),
+            approved_version: d.approved_version().map(|s| s.to_string()),
+            pending_review_version: d.pending_review_version().map(|s| s.to_string()),
+            parameters: d
+                .parameters()
+                .iter()
+                .map(|p| {
+                    (
+                        p.name().unwrap_or("").to_string(),
+                        p.r#type().map(|t| t.as_str().to_string()).unwrap_or_default(),
+                        p.default_value().filter(|v| !v.is_empty()).map(|v| v.to_string()),
+                    )
+                })
+                .collect(),
+            ..Default::default()
+        }
+    }
+}
+
+/// `DescribeDocumentPermission` only answers for documents you own; for an
+/// AWS-owned / shared-in one it raises `InvalidDocument` (or a sibling
+/// invalid-operation code). Those mean "no sharing info", not a failure.
+fn is_doc_permission_not_applicable(code: Option<&str>) -> bool {
+    matches!(
+        code,
+        Some("InvalidDocument") | Some("InvalidPermissionType") | Some("InvalidDocumentOperation")
+    )
+}
+
+pub async fn fetch_document_status(ssm: SsmClient, name: String) -> Result<SsmDocStatus> {
+    use aws_sdk_ssm::error::ProvideErrorMetadata;
+    let desc = ssm
+        .describe_document()
+        .name(&name)
+        .send()
+        .await
+        .map_err(|e| crate::error::Error::AwsSdk(crate::error::sdk_error_message(&e)))?;
+    let mut out = desc
+        .document()
+        .map(SsmDocStatus::from_sdk)
+        .unwrap_or_default();
+
+    // ── versions (newest first by number) ──
+    let mut pag = ssm.list_document_versions().name(&name).into_paginator().send();
+    while let Some(page) = pag.next().await {
+        let page =
+            page.map_err(|e| crate::error::Error::AwsSdk(crate::error::sdk_error_message(&e)))?;
+        for v in page.document_versions() {
+            out.versions.push(SsmDocVersion {
+                version: v.document_version().unwrap_or("").to_string(),
+                version_name: v.version_name().filter(|s| !s.is_empty()).map(|s| s.to_string()),
+                created: fmt_dt(v.created_date()),
+                is_default: v.is_default_version(),
+                status: v.status().map(|s| s.as_str().to_string()).unwrap_or_default(),
+                review_status: v.review_status().map(|s| s.as_str().to_string()),
+            });
+        }
+        if out.versions.len() > MAX_DOC_VERSIONS {
+            break;
+        }
+    }
+    out.versions.sort_by(|a, b| {
+        let n = |s: &str| s.parse::<u64>().unwrap_or(0);
+        n(&b.version).cmp(&n(&a.version))
+    });
+    if out.versions.len() > MAX_DOC_VERSIONS {
+        out.versions.truncate(MAX_DOC_VERSIONS);
+        out.versions_truncated = true;
+    }
+
+    // ── sharing (own documents only) ──
+    match ssm
+        .describe_document_permission()
+        .name(&name)
+        .permission_type(aws_sdk_ssm::types::DocumentPermissionType::Share)
+        .send()
+        .await
+    {
+        Ok(p) => {
+            let versions: HashMap<&str, &str> = p
+                .account_sharing_info_list()
+                .iter()
+                .filter_map(|i| Some((i.account_id()?, i.shared_document_version()?)))
+                .collect();
+            out.shared_with = p
+                .account_ids()
+                .iter()
+                .map(|a| (a.clone(), versions.get(a.as_str()).map(|v| v.to_string())))
+                .collect();
+            out.shared_with.sort();
+        }
+        Err(e) if is_doc_permission_not_applicable(e.code()) => {}
+        Err(e) => out.shared_error = Some(crate::error::sdk_error_message(&e)),
+    }
+    Ok(out)
+}
+
+// ── Maintenance window schedule ──────────────────────────────────────────────
+
+/// Cap on the upcoming runs listed for a window.
+pub const MAX_MW_UPCOMING: usize = 10;
+
+/// The next runs of one maintenance window (`DescribeMaintenanceWindowSchedule`,
+/// soonest first). The API returns each run's time as an ISO string.
+pub async fn fetch_maint_window_schedule(
+    ssm: SsmClient,
+    window_id: String,
+) -> Result<Vec<String>> {
+    let mut times: Vec<String> = Vec::new();
+    let mut pag = ssm
+        .describe_maintenance_window_schedule()
+        .window_id(&window_id)
+        .into_paginator()
+        .send();
+    while let Some(page) = pag.next().await {
+        let page =
+            page.map_err(|e| crate::error::Error::AwsSdk(crate::error::sdk_error_message(&e)))?;
+        times.extend(
+            page.scheduled_window_executions()
+                .iter()
+                .filter_map(|x| x.execution_time())
+                .map(|t| t.replace('T', " ")),
+        );
+        if times.len() >= MAX_MW_UPCOMING {
+            break;
+        }
+    }
+    times.sort();
+    times.truncate(MAX_MW_UPCOMING);
+    Ok(times)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3443,5 +3893,195 @@ mod policy_tests {
         // Unknown shapes fall back to the raw text, never a guess.
         assert_eq!(ssm_policy_summary("Future", "{\"x\":1}", now), "{\"x\":1}");
         assert_eq!(ssm_policy_summary("Expiration", "not json", now), "not json");
+    }
+}
+
+#[cfg(test)]
+mod depth_tests {
+    use super::*;
+    use crate::lazy::Lazy;
+    use crate::ui::widgets::details_pane as dp;
+    use aws_sdk_ssm::types as t;
+
+    fn item(status: t::ComplianceStatus, sev: t::ComplianceSeverity, title: &str) -> t::ComplianceItem {
+        t::ComplianceItem::builder()
+            .compliance_type("Patch")
+            .id("KB5001234")
+            .title(title)
+            .status(status)
+            .severity(sev)
+            .details("Classification", "SecurityUpdates")
+            .details("PatchState", "Missing")
+            .build()
+    }
+
+    fn keys(rows: &[(String, String)]) -> Vec<String> {
+        rows.iter().map(|r| r.0.clone()).collect()
+    }
+
+    #[test]
+    fn compliance_keeps_only_non_compliant_items_but_counts_every_status() {
+        let mut out = SsmInstanceCompliance::default();
+        let mut counts = std::collections::BTreeMap::new();
+        absorb_compliance_items(
+            &mut out,
+            &mut counts,
+            &[
+                item(t::ComplianceStatus::NonCompliant, t::ComplianceSeverity::High, "a"),
+                item(t::ComplianceStatus::Compliant, t::ComplianceSeverity::Low, "b"),
+                item(t::ComplianceStatus::Compliant, t::ComplianceSeverity::Low, "c"),
+            ],
+        );
+        assert_eq!(out.items.len(), 1);
+        assert_eq!(out.items[0].title, "a");
+        assert_eq!(counts.get("COMPLIANT"), Some(&2));
+        assert_eq!(counts.get("NON_COMPLIANT"), Some(&1));
+    }
+
+    #[test]
+    fn compliance_items_cap_flags_truncation() {
+        let mut out = SsmInstanceCompliance::default();
+        let mut counts = std::collections::BTreeMap::new();
+        let many: Vec<_> = (0..MAX_COMPLIANCE_ITEMS + 3)
+            .map(|i| item(t::ComplianceStatus::NonCompliant, t::ComplianceSeverity::Low, &format!("p{i}")))
+            .collect();
+        absorb_compliance_items(&mut out, &mut counts, &many);
+        assert_eq!(out.items.len(), MAX_COMPLIANCE_ITEMS);
+        assert!(out.truncated);
+    }
+
+    #[test]
+    fn severity_ranks_critical_first_and_unknown_last() {
+        assert!(severity_rank("CRITICAL") < severity_rank("HIGH"));
+        assert!(severity_rank("LOW") < severity_rank("UNSPECIFIED"));
+    }
+
+    #[test]
+    fn compliance_section_names_the_item_behind_a_red_node() {
+        let mut c = SsmInstanceCompliance::default();
+        c.rollups.push(SsmComplianceRollup {
+            compliance_type: "Patch".into(),
+            status: "NON_COMPLIANT".into(),
+            severity: "CRITICAL".into(),
+            compliant: 40,
+            non_compliant: 1,
+            last_run: "2026-01-01 00:00:00".into(),
+        });
+        c.items.push(SsmComplianceItem::from_sdk(&item(
+            t::ComplianceStatus::NonCompliant,
+            t::ComplianceSeverity::Critical,
+            "KB5001234 security update",
+        )));
+        let rows = dp::ssm_fleet_compliance_lines(Some(&Lazy::Loaded(Box::new(c))));
+        let k = keys(&rows);
+        assert!(k.iter().any(|x| x.contains("KB5001234 security update")), "{k:?}");
+        assert!(rows.iter().any(|r| r.0 == "  Patch" && r.1.contains("1 non-compliant")));
+        assert!(rows.iter().any(|r| r.0 == "  PatchState" && r.1 == "Missing"));
+    }
+
+    #[test]
+    fn compliance_section_covers_loading_error_and_failed_rollup() {
+        assert!(keys(&dp::ssm_fleet_compliance_lines(None)).iter().any(|k| k.contains("Loading")));
+        let err = dp::ssm_fleet_compliance_lines(Some(&Lazy::Error("denied".into())));
+        assert!(err.iter().any(|r| r.0.contains("⚠ denied")));
+        let c = SsmInstanceCompliance {
+            rollups_error: Some("throttled".into()),
+            ..Default::default()
+        };
+        let rows = dp::ssm_fleet_compliance_lines(Some(&Lazy::Loaded(Box::new(c))));
+        assert!(rows.iter().any(|r| r.0.contains("rollup unavailable: throttled")));
+        assert!(!rows.iter().any(|r| r.0.contains("No compliance data reported")));
+    }
+
+    #[test]
+    fn association_compliance_item_keeps_the_jumpable_association_id_row() {
+        let mut c = SsmInstanceCompliance::default();
+        let mut it = SsmComplianceItem::from_sdk(&item(
+            t::ComplianceStatus::NonCompliant,
+            t::ComplianceSeverity::Medium,
+            "nightly",
+        ));
+        it.compliance_type = "Association".into();
+        it.id = "11111111-2222-3333-4444-555555555555".into();
+        c.items.push(it);
+        let rows = dp::ssm_fleet_compliance_lines(Some(&Lazy::Loaded(Box::new(c))));
+        assert!(rows.iter().any(|r| r.0 == "  Association ID" && r.1.starts_with("1111")));
+    }
+
+    #[test]
+    fn association_config_shows_parameter_references_verbatim() {
+        let d = t::AssociationDescription::builder()
+            .parameters("Token", vec!["{{ssm:/prod/token}}".to_string()])
+            .parameters("Pw", vec!["{{resolve:secretsmanager:db/pw}}".to_string()])
+            .compliance_severity(t::AssociationComplianceSeverity::Critical)
+            .output_location(
+                t::InstanceAssociationOutputLocation::builder()
+                    .s3_location(
+                        t::S3OutputLocation::builder()
+                            .output_s3_bucket_name("logs")
+                            .output_s3_key_prefix("/ssm/")
+                            .build(),
+                    )
+                    .build(),
+            )
+            .build();
+        let cfg = SsmAssocConfig::from_sdk(&d);
+        assert_eq!(cfg.output_location.as_deref(), Some("s3://logs/ssm/"));
+        let rows = dp::ssm_assoc_config_lines(Some(&Lazy::Loaded(Box::new(cfg))));
+        assert!(rows.iter().any(|r| r.0 == "  Token" && r.1 == "{{ssm:/prod/token}}"));
+        assert!(rows.iter().any(|r| r.0 == "  Pw" && r.1 == "{{resolve:secretsmanager:db/pw}}"));
+        assert!(rows.iter().any(|r| r.0 == "  Compliance Severity" && r.1 == "CRITICAL"));
+    }
+
+    #[test]
+    fn association_config_covers_loading_and_error() {
+        assert!(keys(&dp::ssm_assoc_config_lines(None)).iter().any(|k| k.contains("Loading")));
+        let err = dp::ssm_assoc_config_lines(Some(&Lazy::Error("nope".into())));
+        assert!(err.iter().any(|r| r.0.contains("⚠ nope")));
+    }
+
+    #[test]
+    fn document_versions_flag_public_sharing_and_a_failed_sharing_read() {
+        let d = SsmDocStatus {
+            status: "Active".into(),
+            shared_with: vec![("all".into(), None), ("123456789012".into(), Some("2".into()))],
+            versions: vec![SsmDocVersion {
+                version: "2".into(),
+                version_name: None,
+                created: "2026-01-01 00:00:00".into(),
+                is_default: true,
+                status: "Active".into(),
+                review_status: Some("NOT_REVIEWED".into()),
+            }],
+            ..Default::default()
+        };
+        let rows = dp::ssm_doc_versions_lines(Some(&Lazy::Loaded(Box::new(d.clone()))));
+        assert!(rows.iter().any(|r| r.0 == "  ⚠ public" && r.1 == "all versions"));
+        assert!(rows.iter().any(|r| r.0 == "  123456789012" && r.1 == "version 2"));
+        assert!(rows.iter().any(|r| r.0 == "  v2 (default)"));
+        let mut failed = d;
+        failed.shared_with.clear();
+        failed.shared_error = Some("denied".into());
+        let rows = dp::ssm_doc_versions_lines(Some(&Lazy::Loaded(Box::new(failed))));
+        assert!(rows.iter().any(|r| r.0.contains("Sharing unknown: denied")));
+        assert!(!rows.iter().any(|r| r.0.contains("Not shared")));
+    }
+
+    #[test]
+    fn document_permission_not_owned_codes_read_as_empty() {
+        assert!(is_doc_permission_not_applicable(Some("InvalidDocument")));
+        assert!(!is_doc_permission_not_applicable(Some("AccessDeniedException")));
+        assert!(!is_doc_permission_not_applicable(None));
+    }
+
+    #[test]
+    fn maintenance_window_upcoming_covers_all_three_arms() {
+        assert!(keys(&dp::ssm_mw_upcoming_lines(None)).iter().any(|k| k.contains("Loading")));
+        let err = dp::ssm_mw_upcoming_lines(Some(&Lazy::Error("x".into())));
+        assert!(err.iter().any(|r| r.0.contains("⚠ x")));
+        let ok = dp::ssm_mw_upcoming_lines(Some(&Lazy::Loaded(vec!["2026-02-01 02:00:00".into()])));
+        assert!(ok.iter().any(|r| r.0 == "  #1" && r.1.starts_with("2026-02-01")));
+        let empty = dp::ssm_mw_upcoming_lines(Some(&Lazy::Loaded(vec![])));
+        assert!(empty.iter().any(|r| r.0.contains("No upcoming runs")));
     }
 }

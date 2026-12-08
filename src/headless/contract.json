@@ -1524,7 +1524,8 @@
       "Overview",
       "Targets",
       "Executions",
-      "Tags"
+      "Tags",
+      "Config"
     ],
     "SSM Automation": [
       "Overview",
@@ -1537,19 +1538,22 @@
     "SSM Document": [
       "Overview",
       "Content",
-      "Tags"
+      "Tags",
+      "Versions"
     ],
     "SSM Maintenance Window": [
       "Overview",
       "Targets",
       "Tasks",
-      "History"
+      "History",
+      "Upcoming"
     ],
     "SSM Managed Instance": [
       "Overview",
       "Associations",
       "Inventory",
-      "Patches"
+      "Patches",
+      "Compliance"
     ],
     "SSM OpsItem": [
       "Overview",

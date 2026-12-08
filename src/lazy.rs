@@ -12,7 +12,7 @@
 
 use crate::aws::services::ssm::{
     SsmAssocDetail, SsmAutomationStep, SsmBaselineDetail, SsmCmdInvocation, SsmDocContent,
-    SsmInstanceAssoc, SsmInstancePatches, SsmInventoryData, SsmMaintWindowDetail,
+    SsmAssocConfig, SsmDocStatus, SsmInstanceAssoc, SsmInstanceCompliance, SsmInstancePatches, SsmInventoryData, SsmMaintWindowDetail,
     SsmOpsItemDetail, SsmParamDetail,
 };
 use std::collections::HashMap;
@@ -141,6 +141,14 @@ pub struct LazyStore {
     pub ssm_baseline_details: LazyMap<Box<SsmBaselineDetail>>,
     /// An OpsItem's description + operational data, keyed by OpsItem id.
     pub ssm_ops_item_details: LazyMap<Box<SsmOpsItemDetail>>,
+    /// Non-compliant items + per-type rollups of a managed instance, keyed by instance id.
+    pub ssm_instance_compliance: LazyMap<Box<SsmInstanceCompliance>>,
+    /// An association's parameters / output location / severity, keyed by association id.
+    pub ssm_assoc_configs: LazyMap<Box<SsmAssocConfig>>,
+    /// A document's status, versions and sharing, keyed by document name.
+    pub ssm_doc_statuses: LazyMap<Box<SsmDocStatus>>,
+    /// A maintenance window's upcoming run times, keyed by window id.
+    pub ssm_mw_schedules: LazyMap<Vec<String>>,
 
     // ── CloudFront ───────────────────────────────────────────────────────
     /// A CloudFront function's source code, keyed by function name.

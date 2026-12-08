@@ -310,11 +310,13 @@ pub fn ssm_document_section_lines(
     doc: &SsmDocument,
     section: SsmDocumentDetailSection,
     content: Option<&Lazy<SsmDocContent>>,
+    status: Option<&Lazy<Box<crate::aws::services::ssm::SsmDocStatus>>>,
 ) -> Vec<(String, String)> {
     match section {
         SsmDocumentDetailSection::Overview => ssm_doc_details_lines(doc),
         SsmDocumentDetailSection::Content => ssm_doc_content_lines(content),
         SsmDocumentDetailSection::Tags => ssm_doc_tags_lines(doc),
+        SsmDocumentDetailSection::Versions => ssm_doc_versions_lines(status),
     }
 }
 
@@ -460,12 +462,14 @@ pub fn ssm_association_section_lines(
     assoc: &SsmAssociation,
     section: SsmAssociationDetailSection,
     detail: Option<&Lazy<SsmAssocDetail>>,
+    config: Option<&Lazy<Box<crate::aws::services::ssm::SsmAssocConfig>>>,
 ) -> Vec<(String, String)> {
     match section {
         SsmAssociationDetailSection::Overview => ssm_assoc_overview_lines(assoc),
         SsmAssociationDetailSection::Targets => ssm_assoc_targets_lines(assoc),
         SsmAssociationDetailSection::Executions => ssm_assoc_executions_lines(detail),
         SsmAssociationDetailSection::Tags => ssm_assoc_tags_lines(detail),
+        SsmAssociationDetailSection::Config => ssm_assoc_config_lines(config),
     }
 }
 
@@ -688,12 +692,14 @@ pub fn ssm_fleet_section_lines(
     assocs: Option<&Lazy<Vec<SsmInstanceAssoc>>>,
     inventory: Option<&Lazy<Box<SsmInventoryData>>>,
     patches: Option<&Lazy<SsmInstancePatches>>,
+    compliance: Option<&Lazy<Box<crate::aws::services::ssm::SsmInstanceCompliance>>>,
 ) -> Vec<(String, String)> {
     match section {
         SsmFleetDetailSection::Overview => ssm_fleet_overview_lines(inst),
         SsmFleetDetailSection::Associations => ssm_fleet_assocs_lines(assocs),
         SsmFleetDetailSection::Inventory => ssm_fleet_inventory_lines(inventory),
         SsmFleetDetailSection::Patches => ssm_fleet_patches_lines(patches),
+        SsmFleetDetailSection::Compliance => ssm_fleet_compliance_lines(compliance),
     }
 }
 
@@ -1394,12 +1400,14 @@ pub fn ssm_maint_window_section_lines(
     mw: &SsmMaintWindow,
     section: SsmMaintWindowDetailSection,
     detail: Option<&Lazy<SsmMaintWindowDetail>>,
+    upcoming: Option<&Lazy<Vec<String>>>,
 ) -> Vec<(String, String)> {
     match section {
         SsmMaintWindowDetailSection::Overview => ssm_mw_overview_lines(mw),
         SsmMaintWindowDetailSection::Targets => ssm_mw_targets_lines(detail),
         SsmMaintWindowDetailSection::Tasks => ssm_mw_tasks_lines(detail),
         SsmMaintWindowDetailSection::History => ssm_mw_history_lines(detail),
+        SsmMaintWindowDetailSection::Upcoming => ssm_mw_upcoming_lines(upcoming),
     }
 }
 
@@ -1924,5 +1932,284 @@ pub(super) fn ssm_ops_item_detail_lines(detail: Option<&Lazy<Box<SsmOpsItemDetai
             }
         }
     }
+    rows
+}
+
+// ── #415 depth sections ──────────────────────────────────────────────────────
+
+fn blank_row() -> (String, String) {
+    (String::new(), String::new())
+}
+
+/// The fleet pane's Compliance section: which items make the node non-compliant.
+pub fn ssm_fleet_compliance_lines(
+    compliance: Option<&Lazy<Box<crate::aws::services::ssm::SsmInstanceCompliance>>>,
+) -> Vec<(String, String)> {
+    let mut rows = vec![blank_row()];
+    match compliance {
+        None | Some(Lazy::Loading) => rows.push(("  Loading compliance…".to_string(), String::new())),
+        Some(Lazy::Error(e)) => rows.extend(error_rows(e)),
+        Some(Lazy::Loaded(c)) => {
+            rows.push(("By Type".to_string(), String::new()));
+            if let Some(e) = &c.rollups_error {
+                rows.push((format!("  ⚠ Per-type rollup unavailable: {}", e), String::new()));
+            } else if c.rollups.is_empty() {
+                rows.push((
+                    "  No compliance data reported for this instance".to_string(),
+                    String::new(),
+                ));
+            }
+            for r in &c.rollups {
+                let mark = if r.non_compliant > 0 { "✗" } else { "✓" };
+                let sev = if r.severity.is_empty() || r.severity == "UNSPECIFIED" {
+                    String::new()
+                } else {
+                    format!(" · {}", r.severity.to_lowercase())
+                };
+                rows.push((
+                    format!("  {}", r.compliance_type),
+                    format!(
+                        "{} {} compliant, {} non-compliant{}",
+                        mark, r.compliant, r.non_compliant, sev
+                    ),
+                ));
+                if !r.last_run.is_empty() {
+                    rows.push((format!("  {} Last Run", r.compliance_type), r.last_run.clone()));
+                }
+            }
+            rows.push(blank_row());
+            let counts = c
+                .status_counts
+                .iter()
+                .map(|(s, n)| format!("{} {}", n, s.to_lowercase().replace('_', " ")))
+                .collect::<Vec<_>>()
+                .join(", ");
+            if !counts.is_empty() {
+                rows.push(("Items Seen".to_string(), counts));
+                rows.push(blank_row());
+            }
+            if c.items.is_empty() {
+                rows.push(("  No non-compliant items".to_string(), String::new()));
+            } else {
+                rows.push((
+                    format!("Non-compliant Items ({})", c.items.len()),
+                    String::new(),
+                ));
+                for it in &c.items {
+                    let title = if it.title.is_empty() { &it.id } else { &it.title };
+                    rows.push((format!("✗ {} · {}", it.compliance_type, title), String::new()));
+                    if it.compliance_type == "Association" && !it.id.is_empty() {
+                        rows.push(("  Association ID".to_string(), it.id.clone()));
+                    } else if !it.id.is_empty() && it.id != it.title {
+                        rows.push(("  Item ID".to_string(), it.id.clone()));
+                    }
+                    if !it.severity.is_empty() && it.severity != "UNSPECIFIED" {
+                        rows.push(("  Severity".to_string(), it.severity.to_lowercase()));
+                    }
+                    for (k, v) in &it.details {
+                        rows.push((format!("  {}", k), v.clone()));
+                    }
+                    if !it.executed.is_empty() {
+                        rows.push(("  Evaluated".to_string(), it.executed.clone()));
+                    }
+                    rows.push(blank_row());
+                }
+                if c.truncated {
+                    rows.push(("  · more items exist than are listed".to_string(), String::new()));
+                }
+            }
+        }
+    }
+    rows.push(blank_row());
+    rows
+}
+
+/// The association pane's Config section (`DescribeAssociation`).
+pub fn ssm_assoc_config_lines(
+    config: Option<&Lazy<Box<crate::aws::services::ssm::SsmAssocConfig>>>,
+) -> Vec<(String, String)> {
+    let mut rows = vec![blank_row()];
+    match config {
+        None | Some(Lazy::Loading) => rows.push(("  Loading configuration…".to_string(), String::new())),
+        Some(Lazy::Error(e)) => rows.extend(error_rows(e)),
+        Some(Lazy::Loaded(c)) => {
+            rows.push(("Parameters".to_string(), String::new()));
+            if c.parameters.is_empty() {
+                rows.push(("  No parameters".to_string(), String::new()));
+            }
+            for (k, v) in &c.parameters {
+                // Verbatim: `{{ssm:…}}` / `{{resolve:…}}` references stay text.
+                rows.push((format!("  {}", k), if v.is_empty() { "—".to_string() } else { v.clone() }));
+            }
+            rows.push(blank_row());
+            rows.push(("Run Control".to_string(), String::new()));
+            rows.push((
+                "  Compliance Severity".to_string(),
+                c.compliance_severity.clone().unwrap_or_else(|| "—".to_string()),
+            ));
+            if let Some(s) = &c.sync_compliance {
+                rows.push(("  Sync Compliance".to_string(), s.clone()));
+            }
+            rows.push((
+                "  Output Location".to_string(),
+                c.output_location.clone().unwrap_or_else(|| "none".to_string()),
+            ));
+            if let Some(m) = &c.max_concurrency {
+                rows.push(("  Max Concurrency".to_string(), m.clone()));
+            }
+            if let Some(m) = &c.max_errors {
+                rows.push(("  Max Errors".to_string(), m.clone()));
+            }
+            if c.apply_only_at_cron_interval {
+                rows.push((
+                    "  Cron Only".to_string(),
+                    "applies only at the schedule, not on creation".to_string(),
+                ));
+            }
+            if let Some(d) = c.duration_hours {
+                rows.push(("  Duration".to_string(), format!("{}h", d)));
+            }
+            if !c.calendar_names.is_empty() {
+                rows.push(("  Change Calendars".to_string(), c.calendar_names.join(", ")));
+            }
+            if c.target_locations > 0 {
+                rows.push(("  Target Locations".to_string(), c.target_locations.to_string()));
+            }
+            for a in &c.triggered_alarms {
+                rows.push(("  ⚠ Triggered Alarm".to_string(), a.clone()));
+            }
+            rows.push(blank_row());
+            if !c.last_updated.is_empty() {
+                rows.push(("Last Updated".to_string(), c.last_updated.clone()));
+            }
+            if !c.last_success.is_empty() {
+                rows.push(("Last Success".to_string(), c.last_success.clone()));
+            }
+        }
+    }
+    rows.push(blank_row());
+    rows
+}
+
+/// The document pane's Versions section: status, review state, sharing, versions.
+pub fn ssm_doc_versions_lines(
+    status: Option<&Lazy<Box<crate::aws::services::ssm::SsmDocStatus>>>,
+) -> Vec<(String, String)> {
+    let mut rows = vec![blank_row()];
+    match status {
+        None | Some(Lazy::Loading) => rows.push(("  Loading versions…".to_string(), String::new())),
+        Some(Lazy::Error(e)) => rows.extend(error_rows(e)),
+        Some(Lazy::Loaded(d)) => {
+            rows.push(("Status".to_string(), String::new()));
+            rows.push(("  State".to_string(), d.status.clone()));
+            if let Some(i) = &d.status_information {
+                rows.push(("  ⚠ Status Info".to_string(), i.clone()));
+            }
+            if let Some(r) = &d.review_status {
+                rows.push(("  Review".to_string(), r.clone()));
+            }
+            if let Some(v) = &d.approved_version {
+                rows.push(("  Approved Version".to_string(), v.clone()));
+            }
+            if let Some(v) = &d.pending_review_version {
+                rows.push(("  Pending Review".to_string(), v.clone()));
+            }
+            if let Some(v) = &d.latest_version {
+                rows.push(("  Latest Version".to_string(), v.clone()));
+            }
+            if let Some(v) = &d.default_version {
+                rows.push(("  Default Version".to_string(), v.clone()));
+            }
+            if let Some(a) = &d.author {
+                rows.push(("  Author".to_string(), a.clone()));
+            }
+            if !d.created.is_empty() {
+                rows.push(("  Created".to_string(), d.created.clone()));
+            }
+            if let Some(t) = &d.description {
+                rows.push(("  Description".to_string(), t.clone()));
+            }
+            rows.push(blank_row());
+            rows.push(("Shared With".to_string(), String::new()));
+            if let Some(e) = &d.shared_error {
+                rows.push((format!("  ⚠ Sharing unknown: {}", e), String::new()));
+            } else if d.shared_with.is_empty() {
+                rows.push(("  Not shared (or not your document)".to_string(), String::new()));
+            }
+            for (acct, ver) in &d.shared_with {
+                let label = if acct.eq_ignore_ascii_case("all") {
+                    "⚠ public".to_string()
+                } else {
+                    acct.clone()
+                };
+                rows.push((
+                    format!("  {}", label),
+                    ver.as_ref()
+                        .map(|v| format!("version {}", v))
+                        .unwrap_or_else(|| "all versions".to_string()),
+                ));
+            }
+            rows.push(blank_row());
+            if !d.parameters.is_empty() {
+                rows.push(("Declared Parameters".to_string(), String::new()));
+                for (n, t, def) in &d.parameters {
+                    let val = match def {
+                        Some(v) => format!("{} (default {})", t, v),
+                        None => t.clone(),
+                    };
+                    rows.push((format!("  {}", n), val));
+                }
+                rows.push(blank_row());
+            }
+            rows.push((format!("Version History ({})", d.versions.len()), String::new()));
+            for v in &d.versions {
+                let mut head = format!("v{}", v.version);
+                if v.is_default {
+                    head.push_str(" (default)");
+                }
+                if let Some(n) = &v.version_name {
+                    head.push_str(&format!(" · {}", n));
+                }
+                let mut tail = v.created.clone();
+                if !v.status.is_empty() && v.status != "Active" {
+                    tail.push_str(&format!(" · {}", v.status));
+                }
+                if let Some(r) = &v.review_status {
+                    if r != "NOT_REVIEWED" {
+                        tail.push_str(&format!(" · review {}", r));
+                    }
+                }
+                rows.push((format!("  {}", head), tail));
+            }
+            if d.versions_truncated {
+                rows.push(("  · older versions not listed".to_string(), String::new()));
+            }
+        }
+    }
+    rows.push(blank_row());
+    rows
+}
+
+/// The maintenance-window pane's Upcoming section.
+pub fn ssm_mw_upcoming_lines(upcoming: Option<&Lazy<Vec<String>>>) -> Vec<(String, String)> {
+    let mut rows = vec![blank_row()];
+    match upcoming {
+        None | Some(Lazy::Loading) => rows.push(("  Loading schedule…".to_string(), String::new())),
+        Some(Lazy::Error(e)) => rows.extend(error_rows(e)),
+        Some(Lazy::Loaded(times)) => {
+            if times.is_empty() {
+                rows.push((
+                    "  No upcoming runs (window disabled, expired or schedule exhausted)".to_string(),
+                    String::new(),
+                ));
+            } else {
+                rows.push((format!("Next {} Runs", times.len()), String::new()));
+                for (i, t) in times.iter().enumerate() {
+                    rows.push((format!("  #{}", i + 1), t.clone()));
+                }
+            }
+        }
+    }
+    rows.push(blank_row());
     rows
 }

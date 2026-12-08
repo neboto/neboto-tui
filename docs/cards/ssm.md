@@ -14,8 +14,8 @@ Systems Manager is a set of tools for operating your instances and applications:
 ## In neboto
 
 - **Parameters**: values are hidden. **x** reveals one and **Y** copies it. They are never cached, and a parameter's history leaves out SecureString values.
-- **Fleet**: managed nodes. The pane has Overview, Associations, Inventory (applications, capped at 100) and Patches (missing, failed or pending reboot first). Empty inventory means it is not being gathered.
-- **Patch**: compliance rollups and patch baselines. **Associations**: state, targets and recent runs.
+- **Fleet**: managed nodes. The pane has Overview, Associations, Inventory (applications, capped at 100), Patches (missing, failed or pending reboot first) and Compliance, which names the patch or association items that make a node non-compliant. Empty inventory means it is not being gathered.
+- **Patch**: compliance rollups and patch baselines. **Associations**: state, targets, recent runs and a Config section with parameters, output location and compliance severity. Documents add a Versions section (status, review, sharing, history) and maintenance windows an Upcoming one.
 - **Run Command**, **Automation**, **Maint Windows**: history and definitions. Instance IDs are searchable, and every target is its own row you can jump from.
 - **OpsItems**: the newest 200, with resolved and closed ones hidden by **a**. **Sessions**: Session Manager sessions, active and the latest 100 past ones.
 - neboto never runs a command or an automation. **s** on an instance opens a Session Manager session to connect. **C** only copies the CLI command.
