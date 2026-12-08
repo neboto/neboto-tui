@@ -123,7 +123,23 @@ the service you're touching.
   `DescribeInstancePatches` filtered **client-side** to actionable states
   (missing/failed/pending-reboot — the server-side State filter's value
   format is unreliable), failed-first, capped `MAX_INSTANCE_PATCH_ROWS=100`;
-  no patch state ⇒ "never patched" hint). Association
+  no patch state ⇒ "never patched" hint). **Compliance** (5th Fleet section, lazy `fetch_instance_compliance`):
+  `ListResourceComplianceSummaries` filtered by `ResourceId` (per-type rollup;
+  a failure there is recorded as "unavailable", never as "no data") +
+  `ListComplianceItems` (`ResourceTypes=ManagedInstance`, **no server-side
+  status filter** — its key set is undocumented, so items are filtered to
+  `NON_COMPLIANT` client-side, up to 20 pages read, listed capped at
+  `MAX_COMPLIANCE_ITEMS=100`, worst severity first). An `Association`-type
+  item renders an `  Association ID` row so the existing jump works.
+  New sections are appended so earlier digit keys stay put: association
+  **Config** (5th; lazy `DescribeAssociation` — parameters verbatim, a
+  `{{ssm:…}}` / `{{resolve:…}}` reference stays text and is never resolved),
+  document **Versions** (4th; `DescribeDocument` + `ListDocumentVersions` +
+  `DescribeDocumentPermission` with `Share`, which only answers for documents
+  you own — `InvalidDocument` and siblings mean "no sharing info", any other
+  failure renders "Sharing unknown"), maintenance window **Upcoming** (5th;
+  `DescribeMaintenanceWindowSchedule`, ISO-string times, capped 10).
+  Association
   **Run Command** (`ListCommands`, newest first, capped `MAX_COMMANDS=100`):
   Overview (targets, progress counts, output S3 (jumpable) + CW log group,
   parameters) / **Invocations** (lazy `ListCommandInvocations` with

@@ -30555,10 +30555,12 @@ impl App {
                 .downcast_ref::<crate::aws::services::ssm::SsmDocument>()
             {
                 let content = self.lazy.ssm_doc_contents.get(&doc.name);
+                let status = self.lazy.ssm_doc_statuses.get(&doc.name);
                 return crate::ui::widgets::details_pane::ssm_document_section_lines(
                     doc,
                     crate::aws::services::ssm::SsmDocumentDetailSection::from_index(self.detail_section_idx),
                     content,
+                    status,
                 );
             }
             if let Some(assoc) = resource
@@ -30566,10 +30568,12 @@ impl App {
                 .downcast_ref::<crate::aws::services::ssm::SsmAssociation>()
             {
                 let detail = self.lazy.ssm_assoc_details.get(&assoc.association_id);
+                let config = self.lazy.ssm_assoc_configs.get(&assoc.association_id);
                 return crate::ui::widgets::details_pane::ssm_association_section_lines(
                     assoc,
                     crate::aws::services::ssm::SsmAssociationDetailSection::from_index(self.detail_section_idx),
                     detail,
+                    config,
                 );
             }
             if let Some(inst) = resource
@@ -30579,12 +30583,14 @@ impl App {
                 let assocs = self.lazy.ssm_instance_assocs.get(&inst.instance_id);
                 let inventory = self.lazy.ssm_instance_inventory.get(&inst.instance_id);
                 let patches = self.lazy.ssm_instance_patches.get(&inst.instance_id);
+                let compliance = self.lazy.ssm_instance_compliance.get(&inst.instance_id);
                 return crate::ui::widgets::details_pane::ssm_fleet_section_lines(
                     inst,
                     crate::aws::services::ssm::SsmFleetDetailSection::from_index(self.detail_section_idx),
                     assocs,
                     inventory,
                     patches,
+                    compliance,
                 );
             }
             if let Some(cmd) = resource
@@ -30614,10 +30620,12 @@ impl App {
                 .downcast_ref::<crate::aws::services::ssm::SsmMaintWindow>()
             {
                 let detail = self.lazy.ssm_mw_details.get(&mw.window_id);
+                let upcoming = self.lazy.ssm_mw_schedules.get(&mw.window_id);
                 return crate::ui::widgets::details_pane::ssm_maint_window_section_lines(
                     mw,
                     crate::aws::services::ssm::SsmMaintWindowDetailSection::from_index(self.detail_section_idx),
                     detail,
+                    upcoming,
                 );
             }
             if let Some(b) = resource
@@ -34456,7 +34464,100 @@ impl App {
             SsmFleetDetailSection::Overview => {}
             SsmFleetDetailSection::Associations => self.trigger_ssm_instance_assocs_load(event_tx),
             SsmFleetDetailSection::Inventory => self.trigger_ssm_inventory_load(event_tx),
-            SsmFleetDetailSection::Patches => self.trigger_ssm_instance_patches_load(event_tx)}
+            SsmFleetDetailSection::Patches => self.trigger_ssm_instance_patches_load(event_tx),
+            SsmFleetDetailSection::Compliance => self.trigger_ssm_instance_compliance_load(event_tx),
+        }
+    }
+
+    /// Lazily fetch the selected managed instance's non-compliant items and
+    /// per-type rollups (Compliance section). Keyed by instance id.
+    fn trigger_ssm_instance_compliance_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        if let Some(inst) = self.get_selected_resource().and_then(|r| {
+            r.as_any()
+                .downcast_ref::<crate::aws::services::ssm::SsmManagedInstance>()
+        }) {
+            let id = inst.instance_id.clone();
+            let ssm = self.aws_clients.ssm_client();
+            self.trigger_lazy(
+                |app| &mut app.lazy.ssm_instance_compliance,
+                id.clone(),
+                event_tx,
+                async move {
+                    crate::aws::services::ssm::fetch_instance_compliance(ssm, id)
+                        .await
+                        .map(Box::new)
+                        .map_err(crate::error::Error::message)
+                },
+            );
+        }
+    }
+
+    /// Lazily fetch the selected association's `DescribeAssociation` config
+    /// (Config section). Keyed by association id.
+    pub(crate) fn trigger_ssm_assoc_config_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        if let Some(assoc) = self.get_selected_resource().and_then(|r| {
+            r.as_any()
+                .downcast_ref::<crate::aws::services::ssm::SsmAssociation>()
+        }) {
+            let id = assoc.association_id.clone();
+            let ssm = self.aws_clients.ssm_client();
+            self.trigger_lazy(
+                |app| &mut app.lazy.ssm_assoc_configs,
+                id.clone(),
+                event_tx,
+                async move {
+                    crate::aws::services::ssm::fetch_association_config(ssm, id)
+                        .await
+                        .map(Box::new)
+                        .map_err(crate::error::Error::message)
+                },
+            );
+        }
+    }
+
+    /// Lazily fetch the selected document's status, versions and sharing
+    /// (Versions section). Keyed by document name.
+    pub(crate) fn trigger_ssm_document_status_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        if let Some(doc) = self.get_selected_resource().and_then(|r| {
+            r.as_any()
+                .downcast_ref::<crate::aws::services::ssm::SsmDocument>()
+        }) {
+            let name = doc.name.clone();
+            let ssm = self.aws_clients.ssm_client();
+            self.trigger_lazy(
+                |app| &mut app.lazy.ssm_doc_statuses,
+                name.clone(),
+                event_tx,
+                async move {
+                    crate::aws::services::ssm::fetch_document_status(ssm, name)
+                        .await
+                        .map(Box::new)
+                        .map_err(crate::error::Error::message)
+                },
+            );
+        }
+    }
+
+    /// Lazily fetch the selected maintenance window's upcoming run times
+    /// (Upcoming section). Keyed by window id.
+    pub(crate) fn trigger_ssm_mw_schedule_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        if let Some(mw) = self.get_selected_resource().and_then(|r| {
+            r.as_any()
+                .downcast_ref::<crate::aws::services::ssm::SsmMaintWindow>()
+        }) {
+            let id = mw.window_id.clone();
+            let ssm = self.aws_clients.ssm_client();
+            self.trigger_lazy(
+                |app| &mut app.lazy.ssm_mw_schedules,
+                id.clone(),
+                event_tx,
+                async move {
+                    crate::aws::services::ssm::fetch_maint_window_schedule(ssm, id)
+                        .await
+                        .map_err(crate::error::Error::message)
+                },
+            );
+        }
     }
 
     /// Lazily fetch the selected managed instance's per-association status
