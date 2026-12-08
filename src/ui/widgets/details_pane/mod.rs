@@ -42,7 +42,7 @@ use crate::aws::services::redshift::{
 use crate::aws::services::athena::{
     fmt_millis, AthenaDatabase, AthenaNamedQuery, AthenaQueryExecution, AthenaWorkgroup,
 };
-use crate::aws::services::glue::{GlueCrawler, GlueJob, GlueJobRun, GlueTable};
+use crate::aws::services::glue::{GlueCrawler, GlueDqRuleset, GlueJob, GlueJobRun, GlueTable};
 use crate::aws::services::fms::{
     FmsAdminInfo, FmsComplianceDetail, FmsPolicy, FmsResourceSet, FmsResourceSetDetail,
 };
@@ -129,7 +129,7 @@ use crate::aws::services::eventbridge::{EbEventBusDetailSection, EbPipeDetailSec
 use crate::aws::services::fms::{FmsPolicyDetailSection, FmsResourceSetDetailSection};
 use crate::aws::services::fsx::FsxDetailSection;
 use crate::aws::services::global_accelerator::GaAcceleratorDetailSection;
-use crate::aws::services::glue::{GlueCrawlerDetailSection, GlueJobDetailSection, GlueJobRunDetailSection, GlueTableDetailSection};
+use crate::aws::services::glue::{GlueCrawlerDetailSection, GlueDqRulesetDetailSection, GlueJobDetailSection, GlueJobRunDetailSection, GlueTableDetailSection};
 use crate::aws::services::kinesis::{FirehoseDetailSection, KinesisDetailSection};
 use crate::aws::services::msk::MskDetailSection;
 use crate::aws::services::budgets::BudgetDetailSection;
@@ -1074,6 +1074,10 @@ fn render_details_pane_inner(app: &App, area: Rect, frame: &mut Frame) {
     }
     if let Some(r2) = resource.and_then(|r| r.as_any().downcast_ref::<GlueJobRun>()) {
         render_glue_job_run_split(app, r2, area, frame);
+        return;
+    }
+    if let Some(r2) = resource.and_then(|r| r.as_any().downcast_ref::<GlueDqRuleset>()) {
+        render_glue_dq_ruleset_split(app, r2, area, frame);
         return;
     }
     if let Some(cs) = resource.and_then(|r| r.as_any().downcast_ref::<SesConfigSet>()) {

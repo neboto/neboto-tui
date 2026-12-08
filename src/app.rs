@@ -14326,6 +14326,25 @@ impl App {
             .is_some()
     }
 
+    /// Lazy-load the selected Data Quality ruleset's DQDL (`GetDataQualityRuleset`),
+    /// keyed by ruleset name.
+    pub(crate) fn trigger_glue_dq_rules_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        let Some(name) = self.get_selected_resource().and_then(|r| {
+            r.as_any()
+                .downcast_ref::<crate::aws::services::glue::GlueDqRuleset>()
+                .map(|x| x.name.clone())
+        }) else {
+            return;
+        };
+        let client = self.aws_clients.glue_client();
+        self.trigger_lazy(
+            |app| &mut app.lazy.glue_dq_rules,
+            name.clone(),
+            event_tx,
+            crate::aws::services::glue::fetch_dq_rules(client, name),
+        );
+    }
+
     // ── SES selection helpers ─────────────────────────────────────────────────
 
     /// Lazy-load the selected configuration set's event destinations on first
@@ -29274,6 +29293,16 @@ impl App {
                 return crate::ui::widgets::details_pane::glue_job_run_section_lines(
                     r,
                     crate::aws::services::glue::GlueJobRunDetailSection::from_index(self.detail_section_idx),
+                );
+            }
+            if let Some(r) = resource
+                .as_any()
+                .downcast_ref::<crate::aws::services::glue::GlueDqRuleset>()
+            {
+                return crate::ui::widgets::details_pane::glue_dq_ruleset_section_lines(
+                    r,
+                    crate::aws::services::glue::GlueDqRulesetDetailSection::from_index(self.detail_section_idx),
+                    self.lazy.glue_dq_rules.get(&r.name),
                 );
             }
             if let Some(i) = resource

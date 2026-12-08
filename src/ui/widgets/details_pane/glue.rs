@@ -426,3 +426,76 @@ pub fn glue_job_run_section_lines(
         }
     }
 }
+
+// ── Data Quality ruleset split pane ──────────────────────────────────────────
+
+pub(super) fn render_glue_dq_ruleset_split(
+    app: &App,
+    r: &GlueDqRuleset,
+    area: Rect,
+    frame: &mut Frame,
+) {
+    render_simple_split(
+        app,
+        area,
+        frame,
+        "Glue Data Quality Ruleset",
+        &r.name,
+        &r.list_summary().unwrap_or_default(),
+        &descriptor_tabs(app, &crate::aws::services::glue::GLUE_DQ_RULESET_SECTIONS),
+    );
+}
+
+pub fn glue_dq_ruleset_section_lines(
+    r: &GlueDqRuleset,
+    section: GlueDqRulesetDetailSection,
+    rules: Option<&Lazy<Vec<String>>>,
+) -> Vec<(String, String)> {
+    match section {
+        GlueDqRulesetDetailSection::Overview => r.details(),
+        GlueDqRulesetDetailSection::Rules => match rules {
+            None | Some(Lazy::Loading) => vec![("".to_string(), "Loading…".to_string())],
+            Some(Lazy::Error(e)) => error_rows(e),
+            Some(Lazy::Loaded(list)) if list.is_empty() => {
+                vec![("".to_string(), "No rules".to_string())]
+            }
+            Some(Lazy::Loaded(list)) => list
+                .iter()
+                .enumerate()
+                .map(|(i, l)| (format!("Line {}", i + 1), l.clone()))
+                .collect(),
+        },
+        GlueDqRulesetDetailSection::Tags => tag_rows(&r.tags),
+    }
+}
+
+#[cfg(test)]
+mod glue_dq_tests {
+    use super::*;
+
+    fn ruleset() -> GlueDqRuleset {
+        GlueDqRuleset::from_summary(
+            &aws_sdk_glue::types::DataQualityRulesetListDetails::builder()
+                .name("rs")
+                .build(),
+        )
+    }
+
+    #[test]
+    fn rules_render_all_three_lazy_arms() {
+        let r = ruleset();
+        let s = GlueDqRulesetDetailSection::Rules;
+        let loading = glue_dq_ruleset_section_lines(&r, s, None);
+        assert!(loading.iter().any(|(_, v)| v == "Loading…"));
+        let err = glue_dq_ruleset_section_lines(&r, s, Some(&Lazy::Error("denied".into())));
+        assert!(err.iter().any(|(k, _)| k.contains("denied")));
+        let empty = glue_dq_ruleset_section_lines(&r, s, Some(&Lazy::Loaded(vec![])));
+        assert!(empty.iter().any(|(_, v)| v == "No rules"));
+        let rows = glue_dq_ruleset_section_lines(
+            &r,
+            s,
+            Some(&Lazy::Loaded(vec!["Rules = [".into(), "RowCount > 0".into()])),
+        );
+        assert_eq!(rows[1], ("Line 2".to_string(), "RowCount > 0".to_string()));
+    }
+}

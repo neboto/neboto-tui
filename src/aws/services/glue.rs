@@ -38,9 +38,6 @@ const MAX_JOB_RUNS_PER_JOB: i32 = 20;
 /// tables doesn't turn the initial load into a marathon. When hit, the load
 /// stops adding tables and records how many databases went unscanned.
 const MAX_TABLES: usize = 2000;
-/// Data Quality rulesets whose DQDL body is fetched (one call each); past this
-/// the row still lists with its target table and rule count.
-const MAX_DQ_RULESET_BODIES: usize = 100;
 
 impl GlueService {
     pub fn new(aws_clients: &AwsClients) -> Self {
@@ -351,24 +348,9 @@ impl AwsService for GlueService {
                 }
             }
         }
-        let mut rulesets: Vec<GlueDqRuleset> = Vec::new();
-        for (i, summary) in dq_summaries.iter().enumerate() {
-            let mut r = GlueDqRuleset::from_summary(summary);
-            // The DQDL body needs one GetDataQualityRuleset per set; cap the
-            // N+1 and keep the summary row (name, target, rule count) beyond it.
-            if i < MAX_DQ_RULESET_BODIES {
-                if let Ok(resp) = self
-                    .client
-                    .get_data_quality_ruleset()
-                    .name(&r.name)
-                    .send()
-                    .await
-                {
-                    r.ruleset = resp.ruleset().map(|s| s.to_string());
-                }
-            }
-            rulesets.push(r);
-        }
+        // List only: the DQDL body is a lazy section on the ruleset pane.
+        let rulesets: Vec<GlueDqRuleset> =
+            dq_summaries.iter().map(GlueDqRuleset::from_summary).collect();
         if !rulesets.is_empty() {
             total += rulesets.len();
             let batch: Vec<Box<dyn Resource>> = rulesets
@@ -1766,8 +1748,6 @@ pub struct GlueDqRuleset {
     pub rule_count: Option<i32>,
     pub created: Option<String>,
     pub last_modified: Option<String>,
-    /// The DQDL text; `None` when the per-ruleset fetch was capped or denied.
-    pub ruleset: Option<String>,
     pub tags: HashMap<String, String>,
 }
 
@@ -1781,13 +1761,50 @@ impl GlueDqRuleset {
             rule_count: s.rule_count(),
             created: fmt_epoch(s.created_on()),
             last_modified: fmt_epoch(s.last_modified_on()),
-            ruleset: None,
             tags: HashMap::new(),
         }
     }
 }
 
+crate::sections! {
+    pub enum GlueDqRulesetDetailSection,
+    pub static GLUE_DQ_RULESET_SECTIONS = [
+        Overview "Overview",
+        Rules "Rules" => crate::app::App::trigger_glue_dq_rules_load,
+        // Filled at list time by `ListTimeTags` — no fetch here.
+        Tags "Tags",
+    ]
+}
+
+/// The DQDL of one ruleset, one entry per non-empty line (`GetDataQualityRuleset`).
+pub async fn fetch_dq_rules(
+    client: GlueClient,
+    name: String,
+) -> std::result::Result<Vec<String>, String> {
+    let resp = client
+        .get_data_quality_ruleset()
+        .name(&name)
+        .send()
+        .await
+        .map_err(|e| {
+            format!(
+                "Rules unavailable: {}",
+                crate::error::sdk_error_message(&e)
+            )
+        })?;
+    Ok(resp
+        .ruleset()
+        .unwrap_or_default()
+        .lines()
+        .map(|l| l.trim().to_string())
+        .filter(|l| !l.is_empty())
+        .collect())
+}
+
 impl Resource for GlueDqRuleset {
+    fn detail_sections(&self) -> Option<&'static crate::sections::SectionDescriptor> {
+        Some(&GLUE_DQ_RULESET_SECTIONS)
+    }
     fn id(&self) -> &str {
         &self.name
     }
@@ -1840,21 +1857,6 @@ impl Resource for GlueDqRuleset {
         }
         if let Some(t) = &self.last_modified {
             rows.push(("Last Modified".to_string(), t.clone()));
-        }
-        match &self.ruleset {
-            Some(dqdl) => {
-                rows.push((String::new(), String::new()));
-                rows.push(("DQDL".to_string(), String::new()));
-                for line in dqdl.lines().filter(|l| !l.trim().is_empty()) {
-                    rows.push(("  Rule".to_string(), line.trim().to_string()));
-                }
-            }
-            None => {
-                rows.push((
-                    "DQDL".to_string(),
-                    "not loaded (over the cap, or denied)".to_string(),
-                ));
-            }
         }
         rows
     }
@@ -2022,7 +2024,7 @@ mod trigger_workflow_connection_tests {
     }
 
     #[test]
-    fn a_ruleset_renders_one_row_per_dqdl_line_or_says_it_is_not_loaded() {
+    fn a_ruleset_summary_carries_its_target_table_and_rule_count() {
         let s = t::DataQualityRulesetListDetails::builder()
             .name("rs")
             .target_table(
@@ -2034,14 +2036,8 @@ mod trigger_workflow_connection_tests {
             )
             .rule_count(2)
             .build();
-        let mut r = GlueDqRuleset::from_summary(&s);
+        let r = GlueDqRuleset::from_summary(&s);
         assert_eq!(r.list_summary().as_deref(), Some("sales.orders"));
-        assert!(r
-            .details()
-            .iter()
-            .any(|(k, v)| k == "DQDL" && v.contains("not loaded")));
-        r.ruleset = Some("Rules = [\nIsComplete \"id\",\nRowCount > 0\n]".to_string());
-        let n = r.details().iter().filter(|(k, _)| k == "  Rule").count();
-        assert_eq!(n, 4);
+        assert_eq!(r.rule_count, Some(2));
     }
 }

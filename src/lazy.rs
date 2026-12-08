@@ -457,6 +457,8 @@ pub struct LazyStore {
     // ── ElastiCache / OpenSearch ─────────────────────────────────────────
     /// A cache's tags (node-based or serverless), keyed by ARN.
     pub elasticache_tags: LazyMap<Vec<(String, String)>>,
+    /// A Glue Data Quality ruleset's DQDL, one entry per line, keyed by ruleset name.
+    pub glue_dq_rules: LazyMap<Vec<String>>,
     /// A serverless cache's snapshots, newest first, keyed by cache name.
     pub elasticache_serverless_snapshots:
         LazyMap<Vec<crate::aws::services::elasticache::ServerlessSnapshot>>,
