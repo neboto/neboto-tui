@@ -468,6 +468,7 @@
     "Backup Vault": [
       "Overview",
       "Recovery Points",
+      "Access",
       "Tags"
     ],
     "Batch Compute Environment": [
@@ -1326,6 +1327,10 @@
       "Overview",
       "Entries",
       "Tags"
+    ],
+    "Protected Resource": [
+      "Overview",
+      "Recovery Points"
     ],
     "Pull Request": [
       "Overview",

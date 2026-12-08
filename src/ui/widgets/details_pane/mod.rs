@@ -56,7 +56,7 @@ use crate::aws::services::security_hub::{ShControl, ShFinding, ShOverview};
 use crate::aws::services::ecr::EcrRepository;
 use crate::aws::services::cognito::CognitoUserPool;
 use crate::aws::services::inspector::InspFinding;
-use crate::aws::services::backup::{BackupPlan, BackupVault};
+use crate::aws::services::backup::{BackupPlan, BackupVault, ProtectedResource};
 use crate::aws::services::servicecatalog::{ScPortfolio, ScProduct, ScProvisionedProduct};
 use crate::aws::services::api_gateway::{
     ApiCustomDomain, ApiUsagePlan, HttpApi, RestApi, UsagePlanKeyInfo,
@@ -103,7 +103,7 @@ use crate::aws::services::organizations::{
 use crate::aws::services::ssm::{SsmAssociationDetailSection, SsmAutomationDetailSection, SsmBaselineDetailSection, SsmCommandDetailSection, SsmDocumentDetailSection, SsmFleetDetailSection, SsmMaintWindowDetailSection, SsmOpsItemDetailSection, SsmParameterDetailSection};
 use crate::aws::services::api_gateway::{ApiDomainDetailSection, ApiUsagePlanDetailSection, HttpApiDetailSection, RestApiDetailSection};
 use crate::aws::services::awsconfig::ConfigRuleDetailSection;
-use crate::aws::services::backup::{BackupPlanDetailSection, BackupVaultDetailSection};
+use crate::aws::services::backup::{BackupPlanDetailSection, BackupVaultDetailSection, ProtectedResourceDetailSection};
 use crate::aws::services::servicecatalog::{
     ScPortfolioDetailSection, ScProductDetailSection, ScProvisionedProductDetailSection,
 };
@@ -1436,6 +1436,10 @@ fn render_details_pane_inner(app: &App, area: Rect, frame: &mut Frame) {
     }
     if let Some(vault) = resource.and_then(|r| r.as_any().downcast_ref::<BackupVault>()) {
         render_backup_vault_split(app, vault, area, frame);
+        return;
+    }
+    if let Some(res) = resource.and_then(|r| r.as_any().downcast_ref::<ProtectedResource>()) {
+        render_backup_protected_split(app, res, area, frame);
         return;
     }
     if let Some(plan) = resource.and_then(|r| r.as_any().downcast_ref::<BackupPlan>()) {

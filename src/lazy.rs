@@ -873,6 +873,10 @@ pub struct LazyStore {
     pub backup_plan_details: LazyMap<crate::aws::services::backup::BackupPlanDetails>,
     /// A vault's recovery points, keyed by vault name.
     pub backup_recovery_points: LazyMap<Vec<crate::aws::services::backup::RecoveryPoint>>,
+    /// A vault's access policy + SNS notifications, keyed by vault name.
+    pub backup_vault_access: LazyMap<crate::aws::services::backup::VaultAccess>,
+    /// A protected resource's recovery points, keyed by resource ARN.
+    pub backup_resource_points: LazyMap<Vec<crate::aws::services::backup::RecoveryPoint>>,
 
     // ── Service Catalog ──────────────────────────────────────────────────
     /// A portfolio's products (`SearchProductsAsAdmin(portfolio_id)`), keyed

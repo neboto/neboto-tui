@@ -417,6 +417,16 @@ pub(super) fn mocks() -> Vec<Mock> {
                 tags: HashMap::new(),
             }),
         ),
+        (
+            ServiceType::Backup,
+            "ProtectedResource",
+            Box::new(svc::backup::ProtectedResource {
+                arn: "arn:aws:ec2:us-east-1:123456789012:volume/vol-0mock".to_string(),
+                resource_type: "EBS".to_string(),
+                last_backup: None,
+                tags: HashMap::new(),
+            }),
+        ),
         // ── Control Tower ───────────────────────────────────────────────────
         (
             ServiceType::ControlTower,
