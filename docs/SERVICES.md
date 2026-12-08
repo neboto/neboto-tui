@@ -1420,7 +1420,7 @@ the service you're touching.
   `CapacityReservation`, never `WorkGroup`, so per workgroup it was always
   empty (#341). `fmt_bytes`/`fmt_millis` helpers
   live in `athena.rs` (details_pane has its own `fmt_bytes`).
-- **Glue** (`@glue`, `glue.rs`) — browse-only, one `ServiceType`, five sub-tabs
+- **Glue** (`@glue`, `glue.rs`) — browse-only, one `ServiceType`, nine sub-tabs (keys 1-9; the first five are Databases/Tables/Crawlers/Jobs/Job Runs, then **Triggers**, **Workflows**, **Connections**, **Data Quality**, all flat `details()` lists, no lazy sections). Triggers: `GetTriggers`; the schedule/conditional predicate/actions live there, not on the job (a job pane doesn't link to its triggers yet). Workflows: `ListWorkflows` then `BatchGetWorkflows` (25 names max, `IncludeGraph`) — the last run, its action counts and the graph come in the one call, so no `GetWorkflowRuns`; state is the last run's status. **Connections: `GetConnections` is always called with `HidePassword(true)`, and `is_credential_property` additionally drops any property whose key looks like a credential (PASSWORD, SECRET, TOKEN, ENCRYPTED_*, KEYTAB, CERT_STRING…) — the pane says how many were hidden. `SECRET_ID` and `*_ARN` keys and the auth config's secret ARN are references and are shown, never resolved.** Data Quality: `ListDataQualityRulesets` + one `GetDataQualityRuleset` each for the DQDL body, capped at `MAX_DQ_RULESET_BODIES=100`; latest results (`ListDataQualityResults`) not built. The original five sub-tabs are
   streamed as sequential error-tolerant batches (a permission gap on any one API
   records a status and moves on). **All sub-tabs load eagerly — no lazy sections,
   so no `*State` HashMaps or `*Loaded` events.** Tags arrive at list time

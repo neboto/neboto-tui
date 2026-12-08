@@ -392,7 +392,7 @@ macro_rules! sub_tab_table {
             Beanstalk => beanstalk_view: BeanstalkView [Environments, Applications, Versions],
             ControlTower => controltower_view: ControlTowerView [LandingZone, Controls, Baselines, Operations, Catalog, Compliance, Accounts],
             Athena => athena_view: AthenaView [Workgroups, DataCatalogs, Databases, Queries, SavedQueries],
-            Glue => glue_view: GlueView [Databases, Tables, Crawlers, Jobs, JobRuns],
+            Glue => glue_view: GlueView [Databases, Tables, Crawlers, Jobs, JobRuns, Triggers, Workflows, Connections, DataQuality],
             Ses => ses_view: SesView [Identities, ConfigurationSets, Suppression],
             CloudTrail => cloudtrail_view: CloudTrailView [Events, Trails, Insights],
             Fms => fms_view: FmsView [Policies, AppsLists, ProtocolsLists, ResourceSets],
@@ -1201,7 +1201,11 @@ pub enum GlueView {
     Tables,
     Crawlers,
     Jobs,
-    JobRuns}
+    JobRuns,
+    Triggers,
+    Workflows,
+    Connections,
+    DataQuality}
 
 impl GlueView {
     pub fn resource_type_filter(&self) -> &'static str {
@@ -1210,7 +1214,11 @@ impl GlueView {
             GlueView::Tables => "Glue Table",
             GlueView::Crawlers => "Glue Crawler",
             GlueView::Jobs => "Glue Job",
-            GlueView::JobRuns => "Glue Job Run"}
+            GlueView::JobRuns => "Glue Job Run",
+            GlueView::Triggers => "Glue Trigger",
+            GlueView::Workflows => "Glue Workflow",
+            GlueView::Connections => "Glue Connection",
+            GlueView::DataQuality => "Glue Data Quality Ruleset"}
     }
 }
 
@@ -7042,9 +7050,13 @@ impl App {
                 GlueView::Crawlers,
                 GlueView::Jobs,
                 GlueView::JobRuns,
+                GlueView::Triggers,
+                GlueView::Workflows,
+                GlueView::Connections,
+                GlueView::DataQuality,
             ];
             match key.code {
-                KeyCode::Char(c @ '1'..='5') => {
+                KeyCode::Char(c @ '1'..='9') => {
                     let idx = c as usize - '1' as usize;
                     self.glue_view = views[idx];
                     self.update_search();

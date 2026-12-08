@@ -38,6 +38,9 @@ const MAX_JOB_RUNS_PER_JOB: i32 = 20;
 /// tables doesn't turn the initial load into a marathon. When hit, the load
 /// stops adding tables and records how many databases went unscanned.
 const MAX_TABLES: usize = 2000;
+/// Data Quality rulesets whose DQDL body is fetched (one call each); past this
+/// the row still lists with its target table and rule count.
+const MAX_DQ_RULESET_BODIES: usize = 100;
 
 impl GlueService {
     pub fn new(aws_clients: &AwsClients) -> Self {
@@ -221,6 +224,156 @@ impl AwsService for GlueService {
             let batch: Vec<Box<dyn Resource>> = jobs
                 .into_iter()
                 .map(|j| Box::new(j) as Box<dyn Resource>)
+                .collect();
+            emit(batch, total, Some("Loading job runs…"), false);
+        }
+
+        // ── Phase 4b: Triggers (a job's schedule usually lives here) ──────────
+        let mut triggers: Vec<GlueTrigger> = Vec::new();
+        let mut tr_paginator = self.client.get_triggers().into_paginator().send();
+        loop {
+            match tr_paginator.next().await {
+                Some(Ok(p)) => {
+                    for t in p.triggers() {
+                        triggers.push(GlueTrigger::from_sdk(t));
+                    }
+                }
+                Some(Err(e)) => {
+                    let _ = event_tx.send(err("triggers", &crate::error::sdk_error_message(&e)));
+                    break;
+                }
+                None => break,
+            }
+        }
+        if !triggers.is_empty() {
+            total += triggers.len();
+            let batch: Vec<Box<dyn Resource>> = triggers
+                .into_iter()
+                .map(|t| Box::new(t) as Box<dyn Resource>)
+                .collect();
+            emit(batch, total, Some("Loading workflows…"), false);
+        }
+
+        // ── Phase 4c: Workflows (names, then BatchGetWorkflows in chunks) ─────
+        let mut wf_names: Vec<String> = Vec::new();
+        let mut wl_paginator = self.client.list_workflows().into_paginator().send();
+        loop {
+            match wl_paginator.next().await {
+                Some(Ok(p)) => wf_names.extend(p.workflows().iter().cloned()),
+                Some(Err(e)) => {
+                    let _ = event_tx.send(err("workflows", &crate::error::sdk_error_message(&e)));
+                    break;
+                }
+                None => break,
+            }
+        }
+        let mut workflows: Vec<GlueWorkflow> = Vec::new();
+        // BatchGetWorkflows takes at most 25 names per call.
+        for chunk in wf_names.chunks(25) {
+            let mut req = self.client.batch_get_workflows().include_graph(true);
+            for n in chunk {
+                req = req.names(n);
+            }
+            match req.send().await {
+                Ok(resp) => {
+                    for w in resp.workflows() {
+                        workflows.push(GlueWorkflow::from_sdk(w));
+                    }
+                }
+                Err(e) => {
+                    let _ = event_tx.send(err("workflows", &crate::error::sdk_error_message(&e)));
+                    break;
+                }
+            }
+        }
+        if !workflows.is_empty() {
+            total += workflows.len();
+            let batch: Vec<Box<dyn Resource>> = workflows
+                .into_iter()
+                .map(|w| Box::new(w) as Box<dyn Resource>)
+                .collect();
+            emit(batch, total, Some("Loading connections…"), false);
+        }
+
+        // ── Phase 4d: Connections (passwords hidden by the API *and* by us) ───
+        let mut connections: Vec<GlueConnection> = Vec::new();
+        let mut cn_paginator = self
+            .client
+            .get_connections()
+            .hide_password(true)
+            .into_paginator()
+            .send();
+        loop {
+            match cn_paginator.next().await {
+                Some(Ok(p)) => {
+                    for c in p.connection_list() {
+                        connections.push(GlueConnection::from_sdk(c));
+                    }
+                }
+                Some(Err(e)) => {
+                    let _ = event_tx.send(err("connections", &crate::error::sdk_error_message(&e)));
+                    break;
+                }
+                None => break,
+            }
+        }
+        if !connections.is_empty() {
+            total += connections.len();
+            let batch: Vec<Box<dyn Resource>> = connections
+                .into_iter()
+                .map(|c| Box::new(c) as Box<dyn Resource>)
+                .collect();
+            emit(batch, total, Some("Loading data quality rulesets…"), false);
+        }
+
+        // ── Phase 4e: Data Quality rulesets (list, then GetDataQualityRuleset) ─
+        let mut dq_summaries: Vec<aws_sdk_glue::types::DataQualityRulesetListDetails> = Vec::new();
+        let mut dq_token: Option<String> = None;
+        loop {
+            let mut req = self.client.list_data_quality_rulesets();
+            if let Some(t) = &dq_token {
+                req = req.next_token(t);
+            }
+            match req.send().await {
+                Ok(resp) => {
+                    dq_summaries.extend(resp.rulesets().iter().cloned());
+                    match crate::aws::pagination::next_page_token(resp.next_token(), &dq_token) {
+                        Some(t) => dq_token = Some(t),
+                        None => break,
+                    }
+                }
+                Err(e) => {
+                    let _ = event_tx.send(err(
+                        "data quality rulesets",
+                        &crate::error::sdk_error_message(&e),
+                    ));
+                    break;
+                }
+            }
+        }
+        let mut rulesets: Vec<GlueDqRuleset> = Vec::new();
+        for (i, summary) in dq_summaries.iter().enumerate() {
+            let mut r = GlueDqRuleset::from_summary(summary);
+            // The DQDL body needs one GetDataQualityRuleset per set; cap the
+            // N+1 and keep the summary row (name, target, rule count) beyond it.
+            if i < MAX_DQ_RULESET_BODIES {
+                if let Ok(resp) = self
+                    .client
+                    .get_data_quality_ruleset()
+                    .name(&r.name)
+                    .send()
+                    .await
+                {
+                    r.ruleset = resp.ruleset().map(|s| s.to_string());
+                }
+            }
+            rulesets.push(r);
+        }
+        if !rulesets.is_empty() {
+            total += rulesets.len();
+            let batch: Vec<Box<dyn Resource>> = rulesets
+                .into_iter()
+                .map(|r| Box::new(r) as Box<dyn Resource>)
                 .collect();
             emit(batch, total, Some("Loading job runs…"), false);
         }
@@ -1020,3 +1173,875 @@ mod tests {
 // ── Job metrics (`m`) ─────────────────────────────────────────────────────────
 
 
+
+// ── Triggers, Workflows, Connections, Data Quality rulesets ──────────────────
+// Four flat lists (no split pane, no lazy sections): everything comes back from
+// the list call, so `details()` is the whole story.
+
+/// A blank spacer, the group header, then its `("  <label>", value)` rows.
+/// Nothing at all when the group is empty.
+fn push_group(rows: &mut Vec<(String, String)>, header: &str, items: Vec<(String, String)>) {
+    if items.is_empty() {
+        return;
+    }
+    rows.push((String::new(), String::new()));
+    rows.push((header.to_string(), String::new()));
+    rows.extend(items);
+}
+
+#[derive(Debug, Clone)]
+pub struct GlueTrigger {
+    pub name: String,
+    pub trigger_type: String, // SCHEDULED / CONDITIONAL / ON_DEMAND / EVENT
+    pub state: String,
+    pub workflow_name: Option<String>,
+    pub description: Option<String>,
+    pub schedule: Option<String>,
+    /// `Job name` / `Crawler name` entries the trigger starts.
+    pub actions: Vec<(String, String)>,
+    pub predicate_logical: Option<String>,
+    /// What a conditional trigger waits for, e.g. `etl is SUCCEEDED`.
+    pub conditions: Vec<(String, String)>,
+    pub batch_size: Option<i32>,
+    pub batch_window: Option<i32>,
+    pub tags: HashMap<String, String>,
+}
+
+impl GlueTrigger {
+    pub fn from_sdk(t: &aws_sdk_glue::types::Trigger) -> Self {
+        let actions = t
+            .actions()
+            .iter()
+            .map(|a| match (a.job_name(), a.crawler_name()) {
+                (Some(j), _) => ("  Job".to_string(), j.to_string()),
+                (None, Some(c)) => ("  Crawler".to_string(), c.to_string()),
+                (None, None) => ("  Action".to_string(), "—".to_string()),
+            })
+            .collect();
+        let conditions = t
+            .predicate()
+            .map(|p| {
+                p.conditions()
+                    .iter()
+                    .map(|c| match (c.job_name(), c.crawler_name()) {
+                        (Some(j), _) => (
+                            "  Job".to_string(),
+                            format!("{} is {}", j, c.state().map(|s| s.as_str()).unwrap_or("—")),
+                        ),
+                        (None, Some(cr)) => (
+                            "  Crawler".to_string(),
+                            format!(
+                                "{} is {}",
+                                cr,
+                                c.crawl_state().map(|s| s.as_str()).unwrap_or("—")
+                            ),
+                        ),
+                        (None, None) => ("  Condition".to_string(), "—".to_string()),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Self {
+            name: t.name().unwrap_or_default().to_string(),
+            trigger_type: t
+                .r#type()
+                .map(|s| s.as_str().to_string())
+                .unwrap_or_else(|| "UNKNOWN".to_string()),
+            state: t
+                .state()
+                .map(|s| s.as_str().to_string())
+                .unwrap_or_else(|| "UNKNOWN".to_string()),
+            workflow_name: t.workflow_name().map(|s| s.to_string()),
+            description: t.description().filter(|s| !s.is_empty()).map(|s| s.to_string()),
+            schedule: t.schedule().map(|s| s.to_string()),
+            actions,
+            predicate_logical: t
+                .predicate()
+                .and_then(|p| p.logical())
+                .map(|l| l.as_str().to_string()),
+            conditions,
+            batch_size: t.event_batching_condition().map(|b| b.batch_size()),
+            batch_window: t.event_batching_condition().and_then(|b| b.batch_window()),
+            tags: HashMap::new(),
+        }
+    }
+}
+
+impl Resource for GlueTrigger {
+    fn id(&self) -> &str {
+        &self.name
+    }
+    fn name(&self) -> &str {
+        &self.name
+    }
+    fn resource_type(&self) -> &str {
+        "Glue Trigger"
+    }
+    fn state(&self) -> ResourceState {
+        match self.state.as_str() {
+            "ACTIVATED" => ResourceState::Available,
+            // An on-demand trigger is only ever CREATED — that is its normal state.
+            "CREATED" => ResourceState::Idle,
+            "DEACTIVATED" => ResourceState::Stopped,
+            "ACTIVATING" | "UPDATING" | "CREATING" => ResourceState::Pending,
+            "DEACTIVATING" | "DELETING" => ResourceState::Deleting,
+            other => ResourceState::Unknown(other.to_string()),
+        }
+    }
+    fn state_label(&self) -> String {
+        native_state_label(&self.state, || self.state())
+    }
+    fn tags(&self) -> &HashMap<String, String> {
+        &self.tags
+    }
+    fn list_tags_slot(&mut self) -> Option<(String, &mut HashMap<String, String>)> {
+        Some((format!("trigger/{}", self.name), &mut self.tags))
+    }
+    fn list_summary(&self) -> Option<String> {
+        Some(match &self.schedule {
+            Some(s) => format!("{} {}", self.trigger_type, s),
+            None => self.trigger_type.clone(),
+        })
+    }
+    fn search_text(&self) -> String {
+        let targets: Vec<&str> = self.actions.iter().map(|(_, v)| v.as_str()).collect();
+        format!(
+            "{} {} {} {} {} trigger glue",
+            self.name,
+            self.trigger_type,
+            self.schedule.as_deref().unwrap_or(""),
+            self.workflow_name.as_deref().unwrap_or(""),
+            targets.join(" ")
+        )
+    }
+    fn details(&self) -> Vec<(String, String)> {
+        let mut rows = vec![
+            ("Name".to_string(), self.name.clone()),
+            ("Type".to_string(), self.trigger_type.clone()),
+            ("State".to_string(), self.state.clone()),
+        ];
+        if let Some(d) = &self.description {
+            rows.push(("Description".to_string(), d.clone()));
+        }
+        if let Some(s) = &self.schedule {
+            rows.push(("Schedule".to_string(), s.clone()));
+        }
+        if let Some(w) = &self.workflow_name {
+            rows.push(("Workflow".to_string(), w.clone()));
+        }
+        push_group(&mut rows, "Starts", self.actions.clone());
+        let mut cond_rows = self.conditions.clone();
+        if cond_rows.len() > 1 {
+            if let Some(l) = &self.predicate_logical {
+                cond_rows.insert(0, ("  Logical".to_string(), l.clone()));
+            }
+        }
+        push_group(&mut rows, "When", cond_rows);
+        if let Some(n) = self.batch_size {
+            let mut b = vec![("  Batch Size".to_string(), n.to_string())];
+            if let Some(w) = self.batch_window {
+                b.push(("  Batch Window".to_string(), format!("{} s", w)));
+            }
+            push_group(&mut rows, "Event Batching", b);
+        }
+        rows
+    }
+    fn console_url(&self, region: &str) -> Option<String> {
+        Some(format!(
+            "https://{}.console.aws.amazon.com/gluestudio/home?region={}#/triggers",
+            region, region
+        ))
+    }
+    fn clone_box(&self) -> Box<dyn Resource> {
+        Box::new(self.clone())
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct GlueWorkflow {
+    pub name: String,
+    pub description: Option<String>,
+    pub max_concurrent_runs: Option<i32>,
+    pub created: Option<String>,
+    pub last_modified: Option<String>,
+    pub last_run_status: Option<String>, // RUNNING / COMPLETED / STOPPING / STOPPED / ERROR
+    pub last_run_started: Option<String>,
+    pub last_run_completed: Option<String>,
+    pub last_run_error: Option<String>,
+    /// The last run's action counts, non-zero only.
+    pub last_run_stats: Vec<(String, String)>,
+    /// `  Trigger|Job|Crawler` rows, one per graph node.
+    pub nodes: Vec<(String, String)>,
+    /// `source → destination` per graph edge, by node name.
+    pub edges: Vec<String>,
+    pub tags: HashMap<String, String>,
+}
+
+impl GlueWorkflow {
+    pub fn from_sdk(w: &aws_sdk_glue::types::Workflow) -> Self {
+        let mut nodes = Vec::new();
+        let mut edges = Vec::new();
+        if let Some(g) = w.graph() {
+            let mut by_id: HashMap<&str, &str> = HashMap::new();
+            for n in g.nodes() {
+                let label = match n.r#type().map(|t| t.as_str()).unwrap_or("") {
+                    "TRIGGER" => "  Trigger",
+                    "JOB" => "  Job",
+                    "CRAWLER" => "  Crawler",
+                    _ => "  Node",
+                };
+                let name = n.name().unwrap_or("—");
+                if let Some(id) = n.unique_id() {
+                    by_id.insert(id, name);
+                }
+                nodes.push((label.to_string(), name.to_string()));
+            }
+            for e in g.edges() {
+                let src = e.source_id().unwrap_or("");
+                let dst = e.destination_id().unwrap_or("");
+                edges.push(format!(
+                    "{} → {}",
+                    by_id.get(src).copied().unwrap_or(src),
+                    by_id.get(dst).copied().unwrap_or(dst)
+                ));
+            }
+        }
+        let run = w.last_run();
+        let mut last_run_stats = Vec::new();
+        if let Some(s) = run.and_then(|r| r.statistics()) {
+            for (label, n) in [
+                ("  Succeeded", s.succeeded_actions()),
+                ("  Failed", s.failed_actions()),
+                ("  Errored", s.errored_actions()),
+                ("  Timed out", s.timeout_actions()),
+                ("  Stopped", s.stopped_actions()),
+                ("  Running", s.running_actions()),
+                ("  Waiting", s.waiting_actions()),
+            ] {
+                if n > 0 {
+                    last_run_stats
+                        .push((label.to_string(), format!("{} of {}", n, s.total_actions())));
+                }
+            }
+        }
+        Self {
+            name: w.name().unwrap_or_default().to_string(),
+            description: w.description().filter(|s| !s.is_empty()).map(|s| s.to_string()),
+            max_concurrent_runs: w.max_concurrent_runs(),
+            created: fmt_epoch(w.created_on()),
+            last_modified: fmt_epoch(w.last_modified_on()),
+            last_run_status: run.and_then(|r| r.status()).map(|s| s.as_str().to_string()),
+            last_run_started: run.and_then(|r| fmt_epoch(r.started_on())),
+            last_run_completed: run.and_then(|r| fmt_epoch(r.completed_on())),
+            last_run_error: run
+                .and_then(|r| r.error_message())
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string()),
+            last_run_stats,
+            nodes,
+            edges,
+            tags: HashMap::new(),
+        }
+    }
+}
+
+impl Resource for GlueWorkflow {
+    fn id(&self) -> &str {
+        &self.name
+    }
+    fn name(&self) -> &str {
+        &self.name
+    }
+    fn resource_type(&self) -> &str {
+        "Glue Workflow"
+    }
+    fn state(&self) -> ResourceState {
+        match self.last_run_status.as_deref() {
+            None => ResourceState::stateless(),
+            Some("COMPLETED") => ResourceState::Available,
+            Some("RUNNING") => ResourceState::Running,
+            Some("STOPPING") => ResourceState::Pending,
+            Some("STOPPED") => ResourceState::Stopped,
+            Some("ERROR") => ResourceState::Unavailable,
+            Some(other) => ResourceState::Unknown(other.to_string()),
+        }
+    }
+    fn state_label(&self) -> String {
+        match &self.last_run_status {
+            Some(s) => native_state_label(s, || self.state()),
+            None => String::new(),
+        }
+    }
+    fn tags(&self) -> &HashMap<String, String> {
+        &self.tags
+    }
+    fn list_tags_slot(&mut self) -> Option<(String, &mut HashMap<String, String>)> {
+        Some((format!("workflow/{}", self.name), &mut self.tags))
+    }
+    fn list_summary(&self) -> Option<String> {
+        Some(format!("{} nodes", self.nodes.len()))
+    }
+    fn search_text(&self) -> String {
+        let members: Vec<&str> = self.nodes.iter().map(|(_, v)| v.as_str()).collect();
+        format!(
+            "{} {} {} workflow glue",
+            self.name,
+            self.description.as_deref().unwrap_or(""),
+            members.join(" ")
+        )
+    }
+    fn details(&self) -> Vec<(String, String)> {
+        let mut rows = vec![("Name".to_string(), self.name.clone())];
+        if let Some(d) = &self.description {
+            rows.push(("Description".to_string(), d.clone()));
+        }
+        if let Some(m) = self.max_concurrent_runs {
+            rows.push(("Max Concurrent Runs".to_string(), m.to_string()));
+        }
+        if let Some(t) = &self.created {
+            rows.push(("Created".to_string(), t.clone()));
+        }
+        if let Some(t) = &self.last_modified {
+            rows.push(("Last Modified".to_string(), t.clone()));
+        }
+        let mut last = Vec::new();
+        if let Some(s) = &self.last_run_status {
+            last.push(("  Status".to_string(), s.clone()));
+        }
+        if let Some(t) = &self.last_run_started {
+            last.push(("  Started".to_string(), t.clone()));
+        }
+        if let Some(t) = &self.last_run_completed {
+            last.push(("  Completed".to_string(), t.clone()));
+        }
+        if let Some(e) = &self.last_run_error {
+            last.push(("  Error".to_string(), e.clone()));
+        }
+        last.extend(self.last_run_stats.clone());
+        push_group(&mut rows, "Last Run", last);
+        push_group(&mut rows, "Graph Nodes", self.nodes.clone());
+        push_group(
+            &mut rows,
+            "Graph Edges",
+            self.edges
+                .iter()
+                .map(|e| ("  Edge".to_string(), e.clone()))
+                .collect(),
+        );
+        rows
+    }
+    fn console_url(&self, region: &str) -> Option<String> {
+        Some(format!(
+            "https://{}.console.aws.amazon.com/glue/home?region={}#/v2/etl-configuration/workflows/view/{}",
+            region, region, self.name
+        ))
+    }
+    fn clone_box(&self) -> Box<dyn Resource> {
+        Box::new(self.clone())
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+/// True when a `ConnectionProperties` key carries credential material and must
+/// never be rendered, whatever the API handed back. `SECRET_ID` and `*_ARN`
+/// keys are **references** (a Secrets Manager id/ARN) and stay visible.
+pub fn is_credential_property(key: &str) -> bool {
+    let k = key.to_ascii_uppercase();
+    if k == "SECRET_ID" || k.ends_with("_ARN") {
+        return false;
+    }
+    k.starts_with("ENCRYPTED_")
+        || [
+            "PASSWORD",
+            "SECRET",
+            "TOKEN",
+            "KEYTAB",
+            "CREDENTIAL",
+            "PRIVATE",
+            "CERT_STRING",
+            "PASSPHRASE",
+        ]
+        .iter()
+        .any(|w| k.contains(w))
+}
+
+#[derive(Debug, Clone)]
+pub struct GlueConnection {
+    pub name: String,
+    pub connection_type: String,
+    pub description: Option<String>,
+    pub status: Option<String>,
+    pub status_reason: Option<String>,
+    pub match_criteria: Vec<String>,
+    /// Credential-looking keys already removed (see [`is_credential_property`]).
+    pub properties: Vec<(String, String)>,
+    /// How many properties were withheld, so the pane can say so.
+    pub hidden_properties: usize,
+    pub subnet_id: Option<String>,
+    pub availability_zone: Option<String>,
+    pub security_groups: Vec<String>,
+    /// Secrets Manager id/ARN reference — shown, never resolved.
+    pub secret_arn: Option<String>,
+    pub auth_type: Option<String>,
+    pub created: Option<String>,
+    pub last_updated: Option<String>,
+    pub tags: HashMap<String, String>,
+}
+
+impl GlueConnection {
+    pub fn from_sdk(c: &aws_sdk_glue::types::Connection) -> Self {
+        let mut properties = Vec::new();
+        let mut hidden = 0usize;
+        if let Some(m) = c.connection_properties() {
+            for (k, v) in m {
+                if is_credential_property(k.as_str()) {
+                    hidden += 1;
+                } else {
+                    properties.push((k.as_str().to_string(), v.clone()));
+                }
+            }
+        }
+        properties.sort_by(|a, b| a.0.cmp(&b.0));
+        let phys = c.physical_connection_requirements();
+        let auth = c.authentication_configuration();
+        Self {
+            name: c.name().unwrap_or_default().to_string(),
+            connection_type: c
+                .connection_type()
+                .map(|t| t.as_str().to_string())
+                .unwrap_or_else(|| "UNKNOWN".to_string()),
+            description: c.description().filter(|s| !s.is_empty()).map(|s| s.to_string()),
+            status: c.status().map(|s| s.as_str().to_string()),
+            status_reason: c
+                .status_reason()
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string()),
+            match_criteria: c.match_criteria().to_vec(),
+            properties,
+            hidden_properties: hidden,
+            subnet_id: phys.and_then(|p| p.subnet_id()).map(|s| s.to_string()),
+            availability_zone: phys
+                .and_then(|p| p.availability_zone())
+                .map(|s| s.to_string()),
+            security_groups: phys
+                .map(|p| p.security_group_id_list().to_vec())
+                .unwrap_or_default(),
+            secret_arn: auth.and_then(|a| a.secret_arn()).map(|s| s.to_string()),
+            auth_type: auth
+                .and_then(|a| a.authentication_type())
+                .map(|t| t.as_str().to_string()),
+            created: fmt_epoch(c.creation_time()),
+            last_updated: fmt_epoch(c.last_updated_time()),
+            tags: HashMap::new(),
+        }
+    }
+}
+
+impl Resource for GlueConnection {
+    fn id(&self) -> &str {
+        &self.name
+    }
+    fn name(&self) -> &str {
+        &self.name
+    }
+    fn resource_type(&self) -> &str {
+        "Glue Connection"
+    }
+    fn state(&self) -> ResourceState {
+        match self.status.as_deref() {
+            Some("READY") => ResourceState::Available,
+            Some("IN_PROGRESS") => ResourceState::Pending,
+            Some("FAILED") => ResourceState::Unavailable,
+            Some(other) => ResourceState::Unknown(other.to_string()),
+            None => ResourceState::stateless(),
+        }
+    }
+    fn state_label(&self) -> String {
+        match &self.status {
+            Some(s) => native_state_label(s, || self.state()),
+            None => String::new(),
+        }
+    }
+    fn tags(&self) -> &HashMap<String, String> {
+        &self.tags
+    }
+    fn list_tags_slot(&mut self) -> Option<(String, &mut HashMap<String, String>)> {
+        Some((format!("connection/{}", self.name), &mut self.tags))
+    }
+    fn list_summary(&self) -> Option<String> {
+        Some(self.connection_type.clone())
+    }
+    fn search_text(&self) -> String {
+        format!(
+            "{} {} {} connection glue jdbc",
+            self.name,
+            self.connection_type,
+            self.description.as_deref().unwrap_or("")
+        )
+    }
+    fn details(&self) -> Vec<(String, String)> {
+        let mut rows = vec![
+            ("Name".to_string(), self.name.clone()),
+            ("Type".to_string(), self.connection_type.clone()),
+        ];
+        if let Some(s) = &self.status {
+            rows.push(("Status".to_string(), s.clone()));
+        }
+        if let Some(s) = &self.status_reason {
+            rows.push(("Status Reason".to_string(), s.clone()));
+        }
+        if let Some(d) = &self.description {
+            rows.push(("Description".to_string(), d.clone()));
+        }
+        if !self.match_criteria.is_empty() {
+            rows.push(("Match Criteria".to_string(), self.match_criteria.join(", ")));
+        }
+        let mut net = Vec::new();
+        if let Some(s) = &self.subnet_id {
+            net.push(("  Subnet".to_string(), s.clone()));
+        }
+        for sg in &self.security_groups {
+            net.push(("  Security Group".to_string(), sg.clone()));
+        }
+        if let Some(z) = &self.availability_zone {
+            net.push(("  Availability Zone".to_string(), z.clone()));
+        }
+        push_group(&mut rows, "Network", net);
+        let mut auth = Vec::new();
+        if let Some(t) = &self.auth_type {
+            auth.push(("  Type".to_string(), t.clone()));
+        }
+        if let Some(a) = &self.secret_arn {
+            auth.push(("  Secret".to_string(), a.clone())); // reference only
+        }
+        push_group(&mut rows, "Authentication", auth);
+        let mut props: Vec<(String, String)> = self
+            .properties
+            .iter()
+            .map(|(k, v)| (format!("  {}", k), v.clone()))
+            .collect();
+        if self.hidden_properties > 0 {
+            props.push((
+                "  (credentials)".to_string(),
+                format!("{} hidden", self.hidden_properties),
+            ));
+        }
+        push_group(&mut rows, "Properties", props);
+        if self.created.is_some() || self.last_updated.is_some() {
+            rows.push((String::new(), String::new()));
+            if let Some(t) = &self.created {
+                rows.push(("Created".to_string(), t.clone()));
+            }
+            if let Some(t) = &self.last_updated {
+                rows.push(("Last Updated".to_string(), t.clone()));
+            }
+        }
+        rows
+    }
+    fn console_url(&self, region: &str) -> Option<String> {
+        Some(format!(
+            "https://{}.console.aws.amazon.com/glue/home?region={}#/v2/connections",
+            region, region
+        ))
+    }
+    fn clone_box(&self) -> Box<dyn Resource> {
+        Box::new(self.clone())
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct GlueDqRuleset {
+    pub name: String,
+    pub description: Option<String>,
+    pub database: Option<String>,
+    pub table: Option<String>,
+    pub rule_count: Option<i32>,
+    pub created: Option<String>,
+    pub last_modified: Option<String>,
+    /// The DQDL text; `None` when the per-ruleset fetch was capped or denied.
+    pub ruleset: Option<String>,
+    pub tags: HashMap<String, String>,
+}
+
+impl GlueDqRuleset {
+    pub fn from_summary(s: &aws_sdk_glue::types::DataQualityRulesetListDetails) -> Self {
+        Self {
+            name: s.name().unwrap_or_default().to_string(),
+            description: s.description().filter(|d| !d.is_empty()).map(|d| d.to_string()),
+            database: s.target_table().map(|t| t.database_name().to_string()),
+            table: s.target_table().map(|t| t.table_name().to_string()),
+            rule_count: s.rule_count(),
+            created: fmt_epoch(s.created_on()),
+            last_modified: fmt_epoch(s.last_modified_on()),
+            ruleset: None,
+            tags: HashMap::new(),
+        }
+    }
+}
+
+impl Resource for GlueDqRuleset {
+    fn id(&self) -> &str {
+        &self.name
+    }
+    fn name(&self) -> &str {
+        &self.name
+    }
+    fn resource_type(&self) -> &str {
+        "Glue Data Quality Ruleset"
+    }
+    fn state(&self) -> ResourceState {
+        ResourceState::stateless()
+    }
+    fn tags(&self) -> &HashMap<String, String> {
+        &self.tags
+    }
+    fn list_tags_slot(&mut self) -> Option<(String, &mut HashMap<String, String>)> {
+        Some((format!("dataQualityRuleset/{}", self.name), &mut self.tags))
+    }
+    fn list_summary(&self) -> Option<String> {
+        match (&self.database, &self.table) {
+            (Some(d), Some(t)) => Some(format!("{}.{}", d, t)),
+            _ => None,
+        }
+    }
+    fn search_text(&self) -> String {
+        format!(
+            "{} {} {} {} data quality ruleset dqdl glue",
+            self.name,
+            self.description.as_deref().unwrap_or(""),
+            self.database.as_deref().unwrap_or(""),
+            self.table.as_deref().unwrap_or("")
+        )
+    }
+    fn details(&self) -> Vec<(String, String)> {
+        let mut rows = vec![("Name".to_string(), self.name.clone())];
+        if let Some(d) = &self.description {
+            rows.push(("Description".to_string(), d.clone()));
+        }
+        if let Some(d) = &self.database {
+            rows.push(("Target Database".to_string(), d.clone()));
+        }
+        if let Some(t) = &self.table {
+            rows.push(("Target Table".to_string(), t.clone()));
+        }
+        if let Some(n) = self.rule_count {
+            rows.push(("Rule Count".to_string(), n.to_string()));
+        }
+        if let Some(t) = &self.created {
+            rows.push(("Created".to_string(), t.clone()));
+        }
+        if let Some(t) = &self.last_modified {
+            rows.push(("Last Modified".to_string(), t.clone()));
+        }
+        match &self.ruleset {
+            Some(dqdl) => {
+                rows.push((String::new(), String::new()));
+                rows.push(("DQDL".to_string(), String::new()));
+                for line in dqdl.lines().filter(|l| !l.trim().is_empty()) {
+                    rows.push(("  Rule".to_string(), line.trim().to_string()));
+                }
+            }
+            None => {
+                rows.push((
+                    "DQDL".to_string(),
+                    "not loaded (over the cap, or denied)".to_string(),
+                ));
+            }
+        }
+        rows
+    }
+    fn console_url(&self, region: &str) -> Option<String> {
+        Some(format!(
+            "https://{}.console.aws.amazon.com/gluestudio/home?region={}#/data-quality",
+            region, region
+        ))
+    }
+    fn clone_box(&self) -> Box<dyn Resource> {
+        Box::new(self.clone())
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+#[cfg(test)]
+mod trigger_workflow_connection_tests {
+    use super::*;
+    use aws_sdk_glue::types as t;
+
+    #[test]
+    fn a_password_property_is_never_rendered() {
+        let conn = t::Connection::builder()
+            .name("db")
+            .connection_type(t::ConnectionType::Jdbc)
+            .connection_properties(t::ConnectionPropertyKey::Password, "hunter2")
+            .connection_properties(t::ConnectionPropertyKey::EncryptedPassword, "enc-blob")
+            .connection_properties(t::ConnectionPropertyKey::KafkaSaslScramPassword, "scram-pw")
+            .connection_properties(t::ConnectionPropertyKey::UserName, "admin")
+            .connection_properties(t::ConnectionPropertyKey::SecretId, "my/secret")
+            .connection_properties(
+                t::ConnectionPropertyKey::JdbcConnectionUrl,
+                "jdbc:postgresql://h:5432/d",
+            )
+            .build();
+        let c = GlueConnection::from_sdk(&conn);
+        let rendered = format!("{:?} {:?}", c.details(), c.search_text());
+        for secret in ["hunter2", "enc-blob", "scram-pw"] {
+            assert!(!rendered.contains(secret), "leaked {secret}: {rendered}");
+        }
+        assert_eq!(c.hidden_properties, 3);
+        // References and non-secret properties stay.
+        assert!(rendered.contains("my/secret"));
+        assert!(rendered.contains("admin"));
+        assert!(rendered.contains("3 hidden"));
+    }
+
+    #[test]
+    fn credential_keys_are_told_from_secret_references() {
+        for k in [
+            "PASSWORD",
+            "ENCRYPTED_PASSWORD",
+            "KAFKA_CLIENT_KEY_PASSWORD",
+            "AUTH_TOKEN",
+            "CUSTOM_JDBC_CERT_STRING",
+        ] {
+            assert!(is_credential_property(k), "{k}");
+        }
+        for k in [
+            "SECRET_ID",
+            "KAFKA_SASL_SCRAM_SECRETS_ARN",
+            "USERNAME",
+            "JDBC_CONNECTION_URL",
+            "KAFKA_CLIENT_KEYSTORE",
+        ] {
+            assert!(!is_credential_property(k), "{k}");
+        }
+    }
+
+    #[test]
+    fn a_scheduled_trigger_shows_its_schedule_and_the_job_it_starts() {
+        let trig = t::Trigger::builder()
+            .name("nightly")
+            .r#type(t::TriggerType::Scheduled)
+            .state(t::TriggerState::Activated)
+            .schedule("cron(0 2 * * ? *)")
+            .actions(t::Action::builder().job_name("etl").build())
+            .build();
+        let g = GlueTrigger::from_sdk(&trig);
+        assert_eq!(g.state(), ResourceState::Available);
+        assert_eq!(g.list_summary().as_deref(), Some("SCHEDULED cron(0 2 * * ? *)"));
+        let rows = g.details();
+        assert!(rows.contains(&("Schedule".to_string(), "cron(0 2 * * ? *)".to_string())));
+        assert!(rows.contains(&("  Job".to_string(), "etl".to_string())));
+    }
+
+    #[test]
+    fn a_conditional_trigger_lists_what_it_waits_for() {
+        let trig = t::Trigger::builder()
+            .name("after")
+            .r#type(t::TriggerType::Conditional)
+            .state(t::TriggerState::Deactivated)
+            .predicate(
+                t::Predicate::builder()
+                    .logical(t::Logical::And)
+                    .conditions(
+                        t::Condition::builder()
+                            .job_name("a")
+                            .state(t::JobRunState::Succeeded)
+                            .build(),
+                    )
+                    .conditions(
+                        t::Condition::builder()
+                            .crawler_name("c")
+                            .crawl_state(t::CrawlState::Succeeded)
+                            .build(),
+                    )
+                    .build(),
+            )
+            .build();
+        let g = GlueTrigger::from_sdk(&trig);
+        assert_eq!(g.state(), ResourceState::Stopped);
+        let rows = g.details();
+        assert!(rows.contains(&("  Job".to_string(), "a is SUCCEEDED".to_string())));
+        assert!(rows.contains(&("  Crawler".to_string(), "c is SUCCEEDED".to_string())));
+        assert!(rows.contains(&("  Logical".to_string(), "AND".to_string())));
+    }
+
+    #[test]
+    fn a_workflow_shows_its_graph_by_name_and_its_last_run() {
+        let wf = t::Workflow::builder()
+            .name("pipeline")
+            .graph(
+                t::WorkflowGraph::builder()
+                    .nodes(
+                        t::Node::builder()
+                            .r#type(t::NodeType::Trigger)
+                            .name("start")
+                            .unique_id("n1")
+                            .build(),
+                    )
+                    .nodes(
+                        t::Node::builder()
+                            .r#type(t::NodeType::Job)
+                            .name("etl")
+                            .unique_id("n2")
+                            .build(),
+                    )
+                    .edges(t::Edge::builder().source_id("n1").destination_id("n2").build())
+                    .build(),
+            )
+            .last_run(
+                t::WorkflowRun::builder()
+                    .status(t::WorkflowRunStatus::Error)
+                    .error_message("boom")
+                    .statistics(
+                        t::WorkflowRunStatistics::builder()
+                            .total_actions(3)
+                            .failed_actions(1)
+                            .succeeded_actions(2)
+                            .build(),
+                    )
+                    .build(),
+            )
+            .build();
+        let w = GlueWorkflow::from_sdk(&wf);
+        assert_eq!(w.state(), ResourceState::Unavailable);
+        let rows = w.details();
+        assert!(rows.contains(&("  Edge".to_string(), "start → etl".to_string())));
+        assert!(rows.contains(&("  Job".to_string(), "etl".to_string())));
+        assert!(rows.contains(&("  Error".to_string(), "boom".to_string())));
+        assert!(rows.contains(&("  Failed".to_string(), "1 of 3".to_string())));
+    }
+
+    #[test]
+    fn a_ruleset_renders_one_row_per_dqdl_line_or_says_it_is_not_loaded() {
+        let s = t::DataQualityRulesetListDetails::builder()
+            .name("rs")
+            .target_table(
+                t::DataQualityTargetTable::builder()
+                    .table_name("orders")
+                    .database_name("sales")
+                    .build()
+                    .unwrap(),
+            )
+            .rule_count(2)
+            .build();
+        let mut r = GlueDqRuleset::from_summary(&s);
+        assert_eq!(r.list_summary().as_deref(), Some("sales.orders"));
+        assert!(r
+            .details()
+            .iter()
+            .any(|(k, v)| k == "DQDL" && v.contains("not loaded")));
+        r.ruleset = Some("Rules = [\nIsComplete \"id\",\nRowCount > 0\n]".to_string());
+        let n = r.details().iter().filter(|(k, _)| k == "  Rule").count();
+        assert_eq!(n, 4);
+    }
+}
