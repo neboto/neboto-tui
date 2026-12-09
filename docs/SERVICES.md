@@ -1051,9 +1051,11 @@ the service you're touching.
   same-region jump would resolve the wrong row. A recorded `FailoverState` adds a
   ⚠ Failover block. **Custom cluster endpoints** are a lazy `DescribeDBClusterEndpoints`
   on the cluster Endpoints section (`lazy.rds_cluster_endpoints`, keyed by
-  cluster id), filtered server-side to `db-cluster-endpoint-type=custom` +
-  `db-cluster-id` so the built-in reader/writer don't repeat and "none" is an
-  empty list, not an error. RDS clusters only: DocumentDB rows skip the hook and the block.
+  cluster id), scoped by `DBClusterIdentifier` and filtered server-side to
+  `db-cluster-endpoint-type=custom` so the built-in reader/writer don't repeat
+  and "none" is an empty list, not an error. There is no `db-cluster-id` filter
+  for this operation: AWS answers `InvalidParameterValue` (the first version
+  used one; the emulator caught it). RDS clusters only: DocumentDB rows skip the hook and the block.
   An empty `static_members` means "every instance not excluded", rendered as
   `all instances`.
 - **RDS Proxy** (Proxies sub-tab, key 7, #106) — `DescribeDBProxies` is the

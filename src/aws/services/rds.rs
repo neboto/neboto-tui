@@ -3117,9 +3117,13 @@ impl RdsClusterEndpoint {
     }
 }
 
-/// The custom endpoints of one cluster. The `db-cluster-endpoint-type=custom`
-/// filter drops the built-in writer/reader, and a cluster with none answers an
-/// empty list (not a not-found error), so an empty result is a real "none".
+/// The custom endpoints of one cluster. The cluster goes in `DBClusterIdentifier`:
+/// there is no `db-cluster-id` filter for this operation (the valid names are
+/// `db-cluster-endpoint-type` / `-custom-type` / `-id` / `-status`), and AWS
+/// rejects an unknown one with `InvalidParameterValue`. The
+/// `db-cluster-endpoint-type=custom` filter drops the built-in writer/reader, and
+/// a cluster with none answers an empty list (not a not-found error), so an empty
+/// result is a real "none".
 pub async fn fetch_rds_cluster_endpoints(
     client: RdsClient,
     cluster_id: String,
@@ -3129,8 +3133,8 @@ pub async fn fetch_rds_cluster_endpoints(
     let mut out = Vec::new();
     let mut paginator = client
         .describe_db_cluster_endpoints()
+        .db_cluster_identifier(&cluster_id)
         .filters(filter("db-cluster-endpoint-type", "custom"))
-        .filters(filter("db-cluster-id", &cluster_id))
         .into_paginator()
         .send();
     while let Some(page) = paginator.next().await {
