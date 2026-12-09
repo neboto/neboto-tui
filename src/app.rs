@@ -370,7 +370,7 @@ macro_rules! sub_tab_table {
             S3Tables => s3tables_view: S3TablesView [Buckets, Tables],
             Bedrock => bedrock_view: BedrockView [FoundationModels, InferenceProfiles, Guardrails, KnowledgeBases, Agents, Prompts, Flows, CustomModels, ImportedModels],
             AgentCore => agentcore_view: AgentCoreView [Runtimes, Gateways, Memory, Identity, Tools, Policy, Evaluation, Registry, Harness, Payments],
-            Backup => backup_view: BackupView [Vaults, Plans, ProtectedResources, Jobs],
+            Backup => backup_view: BackupView [Vaults, Plans, ProtectedResources, Jobs, RestoresCopies],
             ServiceCatalog => sc_view: ScView [Portfolios, Products, ProvisionedProducts, TagOptions],
             NetworkFirewall => nfw_view: NfwView [Firewalls, Policies, RuleGroups],
             Code => code_view: CodeView [Repositories, BuildProjects, Pipelines, Deployments, Artifacts, Executions, PullRequests],
@@ -392,7 +392,7 @@ macro_rules! sub_tab_table {
             Beanstalk => beanstalk_view: BeanstalkView [Environments, Applications, Versions],
             ControlTower => controltower_view: ControlTowerView [LandingZone, Controls, Baselines, Operations, Catalog, Compliance, Accounts],
             Athena => athena_view: AthenaView [Workgroups, DataCatalogs, Databases, Queries, SavedQueries],
-            Glue => glue_view: GlueView [Databases, Tables, Crawlers, Jobs, JobRuns],
+            Glue => glue_view: GlueView [Databases, Tables, Crawlers, Jobs, JobRuns, Triggers, Workflows, Connections, DataQuality],
             Ses => ses_view: SesView [Identities, ConfigurationSets, Suppression],
             CloudTrail => cloudtrail_view: CloudTrailView [Events, Trails, Insights],
             Fms => fms_view: FmsView [Policies, AppsLists, ProtocolsLists, ResourceSets],
@@ -1201,7 +1201,11 @@ pub enum GlueView {
     Tables,
     Crawlers,
     Jobs,
-    JobRuns}
+    JobRuns,
+    Triggers,
+    Workflows,
+    Connections,
+    DataQuality}
 
 impl GlueView {
     pub fn resource_type_filter(&self) -> &'static str {
@@ -1210,7 +1214,11 @@ impl GlueView {
             GlueView::Tables => "Glue Table",
             GlueView::Crawlers => "Glue Crawler",
             GlueView::Jobs => "Glue Job",
-            GlueView::JobRuns => "Glue Job Run"}
+            GlueView::JobRuns => "Glue Job Run",
+            GlueView::Triggers => "Glue Trigger",
+            GlueView::Workflows => "Glue Workflow",
+            GlueView::Connections => "Glue Connection",
+            GlueView::DataQuality => "Glue Data Quality Ruleset"}
     }
 }
 
@@ -2147,7 +2155,9 @@ pub enum BackupView {
     Vaults,
     Plans,
     ProtectedResources,
-    Jobs}
+    Jobs,
+    /// Restore jobs + copy jobs, one grouped tab.
+    RestoresCopies}
 
 impl BackupView {
     pub fn resource_type_filter(&self) -> &'static str {
@@ -2155,7 +2165,8 @@ impl BackupView {
             BackupView::Vaults => "Backup Vault",
             BackupView::Plans => "Backup Plan",
             BackupView::ProtectedResources => "Protected Resource",
-            BackupView::Jobs => "Backup Job"}
+            BackupView::Jobs => "Backup Job",
+            BackupView::RestoresCopies => "Restore Job|Copy Job"}
     }
 }
 
@@ -7042,9 +7053,13 @@ impl App {
                 GlueView::Crawlers,
                 GlueView::Jobs,
                 GlueView::JobRuns,
+                GlueView::Triggers,
+                GlueView::Workflows,
+                GlueView::Connections,
+                GlueView::DataQuality,
             ];
             match key.code {
-                KeyCode::Char(c @ '1'..='5') => {
+                KeyCode::Char(c @ '1'..='9') => {
                     let idx = c as usize - '1' as usize;
                     self.glue_view = views[idx];
                     self.update_search();
@@ -7739,12 +7754,18 @@ impl App {
                     self.update_search();
                     return Ok(());
                 }
+                KeyCode::Char('5') => {
+                    self.backup_view = BackupView::RestoresCopies;
+                    self.update_search();
+                    return Ok(());
+                }
                 KeyCode::BackTab => {
                     self.backup_view = match self.backup_view {
-                        BackupView::Vaults => BackupView::Jobs,
+                        BackupView::Vaults => BackupView::RestoresCopies,
                         BackupView::Plans => BackupView::Vaults,
                         BackupView::ProtectedResources => BackupView::Plans,
-                        BackupView::Jobs => BackupView::ProtectedResources};
+                        BackupView::Jobs => BackupView::ProtectedResources,
+                        BackupView::RestoresCopies => BackupView::Jobs};
                     self.update_search();
                     return Ok(());
                 }
@@ -7753,7 +7774,8 @@ impl App {
                         BackupView::Vaults => BackupView::Plans,
                         BackupView::Plans => BackupView::ProtectedResources,
                         BackupView::ProtectedResources => BackupView::Jobs,
-                        BackupView::Jobs => BackupView::Vaults};
+                        BackupView::Jobs => BackupView::RestoresCopies,
+                        BackupView::RestoresCopies => BackupView::Vaults};
                     self.update_search();
                     return Ok(());
                 }
@@ -12391,6 +12413,40 @@ impl App {
         }
     }
 
+    pub(crate) fn trigger_code_deploy_targets_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        let info = self.get_selected_resource().and_then(|r| {
+            r.as_any()
+                .downcast_ref::<crate::aws::services::code::CodeDeployGroup>()
+                .map(|g| (g.group_id.clone(), g.app_name.clone(), g.group_name.clone()))
+        });
+        if let Some((group_id, app_name, group_name)) = info {
+            let client = self.aws_clients.codedeploy_client();
+            self.trigger_lazy(
+                |app| &mut app.lazy.code_deploy_targets,
+                group_id,
+                event_tx,
+                crate::aws::services::code::fetch_deployment_targets(client, app_name, group_name),
+            );
+        }
+    }
+
+    pub(crate) fn trigger_code_deploy_revisions_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        let app_name = self.get_selected_resource().and_then(|r| {
+            r.as_any()
+                .downcast_ref::<crate::aws::services::code::CodeDeployGroup>()
+                .map(|g| g.app_name.clone())
+        });
+        if let Some(app_name) = app_name {
+            let client = self.aws_clients.codedeploy_client();
+            self.trigger_lazy(
+                |app| &mut app.lazy.code_deploy_revisions,
+                app_name.clone(),
+                event_tx,
+                crate::aws::services::code::fetch_application_revisions(client, app_name),
+            );
+        }
+    }
+
     pub(crate) fn trigger_code_artifact_upstreams_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
         let info = self.get_selected_resource().and_then(|r| {
             r.as_any()
@@ -14314,6 +14370,25 @@ impl App {
             .is_some()
     }
 
+    /// Lazy-load the selected Data Quality ruleset's DQDL (`GetDataQualityRuleset`),
+    /// keyed by ruleset name.
+    pub(crate) fn trigger_glue_dq_rules_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        let Some(name) = self.get_selected_resource().and_then(|r| {
+            r.as_any()
+                .downcast_ref::<crate::aws::services::glue::GlueDqRuleset>()
+                .map(|x| x.name.clone())
+        }) else {
+            return;
+        };
+        let client = self.aws_clients.glue_client();
+        self.trigger_lazy(
+            |app| &mut app.lazy.glue_dq_rules,
+            name.clone(),
+            event_tx,
+            crate::aws::services::glue::fetch_dq_rules(client, name),
+        );
+    }
+
     // ── SES selection helpers ─────────────────────────────────────────────────
 
     /// Lazy-load the selected configuration set's event destinations on first
@@ -15509,6 +15584,40 @@ impl App {
                         .await
                         .map_err(|e| format!("Recovery points unavailable: {}", e))
                 },
+            );
+        }
+    }
+
+    /// Fetch the selected vault's access policy + notifications on first view.
+    pub(crate) fn trigger_backup_vault_access_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        if let Some(vault) = self.get_selected_resource().and_then(|r| {
+            r.as_any()
+                .downcast_ref::<crate::aws::services::backup::BackupVault>()
+        }) {
+            let name = vault.name.clone();
+            let client = self.aws_clients.backup_client();
+            self.trigger_lazy(
+                |app| &mut app.lazy.backup_vault_access,
+                name.clone(),
+                event_tx,
+                crate::aws::services::backup::fetch_vault_access(client, name),
+            );
+        }
+    }
+
+    /// Fetch the selected protected resource's recovery points on first view.
+    pub(crate) fn trigger_backup_resource_points_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        if let Some(res) = self.get_selected_resource().and_then(|r| {
+            r.as_any()
+                .downcast_ref::<crate::aws::services::backup::ProtectedResource>()
+        }) {
+            let arn = res.arn.clone();
+            let client = self.aws_clients.backup_client();
+            self.trigger_lazy(
+                |app| &mut app.lazy.backup_resource_points,
+                arn.clone(),
+                event_tx,
+                crate::aws::services::backup::fetch_recovery_points_by_resource(client, arn),
             );
         }
     }
@@ -28167,6 +28276,8 @@ impl App {
                     g,
                     crate::aws::services::code::CodeDeployGroupDetailSection::from_index(self.detail_section_idx),
                     deployments_state,
+                    self.lazy.code_deploy_targets.get(&g.group_id),
+                    self.lazy.code_deploy_revisions.get(&g.app_name),
                 );
             }
             if let Some(repo) = resource
@@ -29264,6 +29375,16 @@ impl App {
                     crate::aws::services::glue::GlueJobRunDetailSection::from_index(self.detail_section_idx),
                 );
             }
+            if let Some(r) = resource
+                .as_any()
+                .downcast_ref::<crate::aws::services::glue::GlueDqRuleset>()
+            {
+                return crate::ui::widgets::details_pane::glue_dq_ruleset_section_lines(
+                    r,
+                    crate::aws::services::glue::GlueDqRulesetDetailSection::from_index(self.detail_section_idx),
+                    self.lazy.glue_dq_rules.get(&r.name),
+                );
+            }
             if let Some(i) = resource
                 .as_any()
                 .downcast_ref::<crate::aws::services::ses::SesIdentity>()
@@ -29688,6 +29809,17 @@ impl App {
                     vault,
                     crate::aws::services::backup::BackupVaultDetailSection::from_index(self.detail_section_idx),
                     self.lazy.backup_recovery_points.get(&vault.name),
+                    self.lazy.backup_vault_access.get(&vault.name),
+                );
+            }
+            if let Some(res) = resource
+                .as_any()
+                .downcast_ref::<crate::aws::services::backup::ProtectedResource>()
+            {
+                return crate::ui::widgets::details_pane::backup_protected_section_lines(
+                    res,
+                    crate::aws::services::backup::ProtectedResourceDetailSection::from_index(self.detail_section_idx),
+                    self.lazy.backup_resource_points.get(&res.arn),
                 );
             }
             if let Some(plan) = resource
@@ -30555,10 +30687,12 @@ impl App {
                 .downcast_ref::<crate::aws::services::ssm::SsmDocument>()
             {
                 let content = self.lazy.ssm_doc_contents.get(&doc.name);
+                let status = self.lazy.ssm_doc_statuses.get(&doc.name);
                 return crate::ui::widgets::details_pane::ssm_document_section_lines(
                     doc,
                     crate::aws::services::ssm::SsmDocumentDetailSection::from_index(self.detail_section_idx),
                     content,
+                    status,
                 );
             }
             if let Some(assoc) = resource
@@ -30566,10 +30700,12 @@ impl App {
                 .downcast_ref::<crate::aws::services::ssm::SsmAssociation>()
             {
                 let detail = self.lazy.ssm_assoc_details.get(&assoc.association_id);
+                let config = self.lazy.ssm_assoc_configs.get(&assoc.association_id);
                 return crate::ui::widgets::details_pane::ssm_association_section_lines(
                     assoc,
                     crate::aws::services::ssm::SsmAssociationDetailSection::from_index(self.detail_section_idx),
                     detail,
+                    config,
                 );
             }
             if let Some(inst) = resource
@@ -30579,12 +30715,14 @@ impl App {
                 let assocs = self.lazy.ssm_instance_assocs.get(&inst.instance_id);
                 let inventory = self.lazy.ssm_instance_inventory.get(&inst.instance_id);
                 let patches = self.lazy.ssm_instance_patches.get(&inst.instance_id);
+                let compliance = self.lazy.ssm_instance_compliance.get(&inst.instance_id);
                 return crate::ui::widgets::details_pane::ssm_fleet_section_lines(
                     inst,
                     crate::aws::services::ssm::SsmFleetDetailSection::from_index(self.detail_section_idx),
                     assocs,
                     inventory,
                     patches,
+                    compliance,
                 );
             }
             if let Some(cmd) = resource
@@ -30614,10 +30752,12 @@ impl App {
                 .downcast_ref::<crate::aws::services::ssm::SsmMaintWindow>()
             {
                 let detail = self.lazy.ssm_mw_details.get(&mw.window_id);
+                let upcoming = self.lazy.ssm_mw_schedules.get(&mw.window_id);
                 return crate::ui::widgets::details_pane::ssm_maint_window_section_lines(
                     mw,
                     crate::aws::services::ssm::SsmMaintWindowDetailSection::from_index(self.detail_section_idx),
                     detail,
+                    upcoming,
                 );
             }
             if let Some(b) = resource
@@ -34456,7 +34596,100 @@ impl App {
             SsmFleetDetailSection::Overview => {}
             SsmFleetDetailSection::Associations => self.trigger_ssm_instance_assocs_load(event_tx),
             SsmFleetDetailSection::Inventory => self.trigger_ssm_inventory_load(event_tx),
-            SsmFleetDetailSection::Patches => self.trigger_ssm_instance_patches_load(event_tx)}
+            SsmFleetDetailSection::Patches => self.trigger_ssm_instance_patches_load(event_tx),
+            SsmFleetDetailSection::Compliance => self.trigger_ssm_instance_compliance_load(event_tx),
+        }
+    }
+
+    /// Lazily fetch the selected managed instance's non-compliant items and
+    /// per-type rollups (Compliance section). Keyed by instance id.
+    fn trigger_ssm_instance_compliance_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        if let Some(inst) = self.get_selected_resource().and_then(|r| {
+            r.as_any()
+                .downcast_ref::<crate::aws::services::ssm::SsmManagedInstance>()
+        }) {
+            let id = inst.instance_id.clone();
+            let ssm = self.aws_clients.ssm_client();
+            self.trigger_lazy(
+                |app| &mut app.lazy.ssm_instance_compliance,
+                id.clone(),
+                event_tx,
+                async move {
+                    crate::aws::services::ssm::fetch_instance_compliance(ssm, id)
+                        .await
+                        .map(Box::new)
+                        .map_err(crate::error::Error::message)
+                },
+            );
+        }
+    }
+
+    /// Lazily fetch the selected association's `DescribeAssociation` config
+    /// (Config section). Keyed by association id.
+    pub(crate) fn trigger_ssm_assoc_config_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        if let Some(assoc) = self.get_selected_resource().and_then(|r| {
+            r.as_any()
+                .downcast_ref::<crate::aws::services::ssm::SsmAssociation>()
+        }) {
+            let id = assoc.association_id.clone();
+            let ssm = self.aws_clients.ssm_client();
+            self.trigger_lazy(
+                |app| &mut app.lazy.ssm_assoc_configs,
+                id.clone(),
+                event_tx,
+                async move {
+                    crate::aws::services::ssm::fetch_association_config(ssm, id)
+                        .await
+                        .map(Box::new)
+                        .map_err(crate::error::Error::message)
+                },
+            );
+        }
+    }
+
+    /// Lazily fetch the selected document's status, versions and sharing
+    /// (Versions section). Keyed by document name.
+    pub(crate) fn trigger_ssm_document_status_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        if let Some(doc) = self.get_selected_resource().and_then(|r| {
+            r.as_any()
+                .downcast_ref::<crate::aws::services::ssm::SsmDocument>()
+        }) {
+            let name = doc.name.clone();
+            let ssm = self.aws_clients.ssm_client();
+            self.trigger_lazy(
+                |app| &mut app.lazy.ssm_doc_statuses,
+                name.clone(),
+                event_tx,
+                async move {
+                    crate::aws::services::ssm::fetch_document_status(ssm, name)
+                        .await
+                        .map(Box::new)
+                        .map_err(crate::error::Error::message)
+                },
+            );
+        }
+    }
+
+    /// Lazily fetch the selected maintenance window's upcoming run times
+    /// (Upcoming section). Keyed by window id.
+    pub(crate) fn trigger_ssm_mw_schedule_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        if let Some(mw) = self.get_selected_resource().and_then(|r| {
+            r.as_any()
+                .downcast_ref::<crate::aws::services::ssm::SsmMaintWindow>()
+        }) {
+            let id = mw.window_id.clone();
+            let ssm = self.aws_clients.ssm_client();
+            self.trigger_lazy(
+                |app| &mut app.lazy.ssm_mw_schedules,
+                id.clone(),
+                event_tx,
+                async move {
+                    crate::aws::services::ssm::fetch_maint_window_schedule(ssm, id)
+                        .await
+                        .map_err(crate::error::Error::message)
+                },
+            );
+        }
     }
 
     /// Lazily fetch the selected managed instance's per-association status

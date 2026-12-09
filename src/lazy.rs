@@ -12,7 +12,7 @@
 
 use crate::aws::services::ssm::{
     SsmAssocDetail, SsmAutomationStep, SsmBaselineDetail, SsmCmdInvocation, SsmDocContent,
-    SsmInstanceAssoc, SsmInstancePatches, SsmInventoryData, SsmMaintWindowDetail,
+    SsmAssocConfig, SsmDocStatus, SsmInstanceAssoc, SsmInstanceCompliance, SsmInstancePatches, SsmInventoryData, SsmMaintWindowDetail,
     SsmOpsItemDetail, SsmParamDetail,
 };
 use std::collections::HashMap;
@@ -141,6 +141,14 @@ pub struct LazyStore {
     pub ssm_baseline_details: LazyMap<Box<SsmBaselineDetail>>,
     /// An OpsItem's description + operational data, keyed by OpsItem id.
     pub ssm_ops_item_details: LazyMap<Box<SsmOpsItemDetail>>,
+    /// Non-compliant items + per-type rollups of a managed instance, keyed by instance id.
+    pub ssm_instance_compliance: LazyMap<Box<SsmInstanceCompliance>>,
+    /// An association's parameters / output location / severity, keyed by association id.
+    pub ssm_assoc_configs: LazyMap<Box<SsmAssocConfig>>,
+    /// A document's status, versions and sharing, keyed by document name.
+    pub ssm_doc_statuses: LazyMap<Box<SsmDocStatus>>,
+    /// A maintenance window's upcoming run times, keyed by window id.
+    pub ssm_mw_schedules: LazyMap<Vec<String>>,
 
     // ── CloudFront ───────────────────────────────────────────────────────
     /// A CloudFront function's source code, keyed by function name.
@@ -457,6 +465,8 @@ pub struct LazyStore {
     // ── ElastiCache / OpenSearch ─────────────────────────────────────────
     /// A cache's tags (node-based or serverless), keyed by ARN.
     pub elasticache_tags: LazyMap<Vec<(String, String)>>,
+    /// A Glue Data Quality ruleset's DQDL, one entry per line, keyed by ruleset name.
+    pub glue_dq_rules: LazyMap<Vec<String>>,
     /// A serverless cache's snapshots, newest first, keyed by cache name.
     pub elasticache_serverless_snapshots:
         LazyMap<Vec<crate::aws::services::elasticache::ServerlessSnapshot>>,
@@ -613,6 +623,10 @@ pub struct LazyStore {
     /// A deployment group's recent deployments, keyed by group id.
     pub code_deploy_deployments:
         LazyMap<Vec<crate::aws::services::code::CodeDeployDeployment>>,
+    /// The newest deployment's targets + lifecycle events, keyed by group id.
+    pub code_deploy_targets: LazyMap<crate::aws::services::code::CodeDeployTargets>,
+    /// An application's registered revisions, keyed by application name.
+    pub code_deploy_revisions: LazyMap<crate::aws::services::code::CodeDeployRevisions>,
     /// A CodeArtifact repo's packages, keyed by repo ARN.
     /// A repository's upstreams + external connections, keyed by repo ARN.
     pub code_artifact_upstreams: LazyMap<crate::aws::services::code::CodeArtifactUpstreams>,
@@ -869,6 +883,10 @@ pub struct LazyStore {
     pub backup_plan_details: LazyMap<crate::aws::services::backup::BackupPlanDetails>,
     /// A vault's recovery points, keyed by vault name.
     pub backup_recovery_points: LazyMap<Vec<crate::aws::services::backup::RecoveryPoint>>,
+    /// A vault's access policy + SNS notifications, keyed by vault name.
+    pub backup_vault_access: LazyMap<crate::aws::services::backup::VaultAccess>,
+    /// A protected resource's recovery points, keyed by resource ARN.
+    pub backup_resource_points: LazyMap<Vec<crate::aws::services::backup::RecoveryPoint>>,
 
     // ── Service Catalog ──────────────────────────────────────────────────
     /// A portfolio's products (`SearchProductsAsAdmin(portfolio_id)`), keyed

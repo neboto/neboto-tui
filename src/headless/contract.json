@@ -468,6 +468,7 @@
     "Backup Vault": [
       "Overview",
       "Recovery Points",
+      "Access",
       "Tags"
     ],
     "Batch Compute Environment": [
@@ -635,7 +636,9 @@
     "CodeDeploy Group": [
       "Overview",
       "Targets",
-      "Deployments"
+      "Deployments",
+      "Lifecycle",
+      "Revisions"
     ],
     "CodePipeline": [
       "Stages",
@@ -996,6 +999,11 @@
       "Configuration",
       "Tags"
     ],
+    "Glue Data Quality Ruleset": [
+      "Overview",
+      "Rules",
+      "Tags"
+    ],
     "Glue Job": [
       "Overview",
       "Command",
@@ -1325,6 +1333,10 @@
       "Entries",
       "Tags"
     ],
+    "Protected Resource": [
+      "Overview",
+      "Recovery Points"
+    ],
     "Pull Request": [
       "Overview",
       "Activity",
@@ -1517,7 +1529,8 @@
       "Overview",
       "Targets",
       "Executions",
-      "Tags"
+      "Tags",
+      "Config"
     ],
     "SSM Automation": [
       "Overview",
@@ -1530,19 +1543,22 @@
     "SSM Document": [
       "Overview",
       "Content",
-      "Tags"
+      "Tags",
+      "Versions"
     ],
     "SSM Maintenance Window": [
       "Overview",
       "Targets",
       "Tasks",
-      "History"
+      "History",
+      "Upcoming"
     ],
     "SSM Managed Instance": [
       "Overview",
       "Associations",
       "Inventory",
-      "Patches"
+      "Patches",
+      "Compliance"
     ],
     "SSM OpsItem": [
       "Overview",

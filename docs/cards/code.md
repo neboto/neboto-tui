@@ -16,6 +16,7 @@ These services cover a code-to-production path. CodeCommit hosts git repositorie
 - CodeCommit has no git log call. Commits are walked from a branch tip one at a time, so the list is capped and says when it is cut. Pressing Enter on a branch walks that branch.
 - Pull Requests lists open ones only, within caps that warn when they bite. Recently closed pull requests for a repo load when you open that repo's section. Its Changes section builds a diff on demand, and **e** opens it as a patch.
 - A build project's buildspec is read from its source repo when you open that section. **t** tails a build's logs.
+- A deployment group's **Lifecycle** section shows the newest deployment's targets, failed ones first, with each lifecycle event and the script output behind a failure. **Revisions** lists the application's registered bundles.
 - Each service loads on its own. If one fails, a warning is shown and the rest still load.
 - Nothing is started, retried, approved or merged.
 

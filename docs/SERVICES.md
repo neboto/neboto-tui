@@ -123,7 +123,23 @@ the service you're touching.
   `DescribeInstancePatches` filtered **client-side** to actionable states
   (missing/failed/pending-reboot — the server-side State filter's value
   format is unreliable), failed-first, capped `MAX_INSTANCE_PATCH_ROWS=100`;
-  no patch state ⇒ "never patched" hint). Association
+  no patch state ⇒ "never patched" hint). **Compliance** (5th Fleet section, lazy `fetch_instance_compliance`):
+  `ListResourceComplianceSummaries` filtered by `ResourceId` (per-type rollup;
+  a failure there is recorded as "unavailable", never as "no data") +
+  `ListComplianceItems` (`ResourceTypes=ManagedInstance`, **no server-side
+  status filter** — its key set is undocumented, so items are filtered to
+  `NON_COMPLIANT` client-side, up to 20 pages read, listed capped at
+  `MAX_COMPLIANCE_ITEMS=100`, worst severity first). An `Association`-type
+  item renders an `  Association ID` row so the existing jump works.
+  New sections are appended so earlier digit keys stay put: association
+  **Config** (5th; lazy `DescribeAssociation` — parameters verbatim, a
+  `{{ssm:…}}` / `{{resolve:…}}` reference stays text and is never resolved),
+  document **Versions** (4th; `DescribeDocument` + `ListDocumentVersions` +
+  `DescribeDocumentPermission` with `Share`, which only answers for documents
+  you own — `InvalidDocument` and siblings mean "no sharing info", any other
+  failure renders "Sharing unknown"), maintenance window **Upcoming** (5th;
+  `DescribeMaintenanceWindowSchedule`, ISO-string times, capped 10).
+  Association
   **Run Command** (`ListCommands`, newest first, capped `MAX_COMMANDS=100`):
   Overview (targets, progress counts, output S3 (jumpable) + CW log group,
   parameters) / **Invocations** (lazy `ListCommandInvocations` with
@@ -1420,7 +1436,7 @@ the service you're touching.
   `CapacityReservation`, never `WorkGroup`, so per workgroup it was always
   empty (#341). `fmt_bytes`/`fmt_millis` helpers
   live in `athena.rs` (details_pane has its own `fmt_bytes`).
-- **Glue** (`@glue`, `glue.rs`) — browse-only, one `ServiceType`, five sub-tabs
+- **Glue** (`@glue`, `glue.rs`) — browse-only, one `ServiceType`, nine sub-tabs (keys 1-9; the first five are Databases/Tables/Crawlers/Jobs/Job Runs, then **Triggers**, **Workflows**, **Connections**, **Data Quality**, flat `details()` lists, except Data Quality rulesets). Triggers: `GetTriggers`; the schedule/conditional predicate/actions live there, not on the job (a job pane doesn't link to its triggers yet). Workflows: `ListWorkflows` then `BatchGetWorkflows` (25 names max, `IncludeGraph`) — the last run, its action counts and the graph come in the one call, so no `GetWorkflowRuns`; state is the last run's status. **Connections: `GetConnections` is always called with `HidePassword(true)`, and `is_credential_property` additionally drops any property whose key looks like a credential (PASSWORD, SECRET, TOKEN, ENCRYPTED_*, KEYTAB, CERT_STRING…) — the pane says how many were hidden. `SECRET_ID` and `*_ARN` keys and the auth config's secret ARN are references and are shown, never resolved.** Data Quality: `ListDataQualityRulesets` + a split pane (Overview / Rules / Tags) whose Rules section is a lazy `GetDataQualityRuleset` (`lazy.glue_dq_rules`, keyed by name) — never fetched at list time. `ListDataQualityResults` deliberately not built: it filters by data source or job, not by ruleset, and returns only ids and start times (no score), so a per-ruleset Results view would be wrong or an N+1 `GetDataQualityResult`. The original five sub-tabs are
   streamed as sequential error-tolerant batches (a permission gap on any one API
   records a status and moves on). **All sub-tabs load eagerly — no lazy sections,
   so no `*State` HashMaps or `*Loaded` events.** Tags arrive at list time
@@ -2095,6 +2111,15 @@ the service you're touching.
     summary counts, error, rollback). An app with **zero** groups is one flat
     `CodeDeploy Application` row (state `no deployment groups`, the tab's
     filter is `CodeDeploy Group|CodeDeploy Application`) — it used to vanish.
+    Two more lazy sections: **Lifecycle** (newest deployment only, via
+    `ListDeployments`→`ListDeploymentTargets` capped at 100→`BatchGetDeploymentTargets`
+    in 25s; instance / Lambda / ECS / CloudFormation shapes flattened; failed
+    targets sorted first; diagnostics + log tail shown only for a Failed event
+    or non-`Success` error code, since `Success` events carry noise;
+    `DeploymentNotStartedException` = no targets, not an error) and **Revisions**
+    (keyed by application, `ListApplicationRevisions` sorted by last-used, one
+    page, newest 25, then `BatchGetApplicationRevisions`). Custom deployment
+    configs were not built (a separate list; not worth a tab yet).
   - **Artifacts** (CodeArtifact) — one row per repo (`ListRepositories`, all
     domains). 2-section split pane Overview / **Packages** (lazy `ListPackages`,
     each enriched with its default display version via `ListPackageVersions`,
@@ -4076,3 +4101,11 @@ Tasks sub-tab has an `f` status filter (All/Running/Stopped).
 `EcsServiceInfo::state()` reflects rollout health (FAILED→red, IN_PROGRESS→yellow);
 past that, an ACTIVE service at 0/0 is `ResourceState::Idle` (muted `◌`,
 label `scaled to 0`, sorted next to stopped) — not a healthy green row.
+
+## AWS Backup
+
+- **Restore/Copy tab (key 5)** is one grouped tab (`Restore Job|Copy Job`), windowed to the same 7 days and 200-job cap as Backup Jobs (`by_created_after`). Both are later list phases that warn on failure. `Tab`/`Shift-Tab` cycle includes it; keys 1-4 did not move.
+- **Selections** now call `GetBackupSelection` per selection (concurrent, first 25; the rest keep their name with a "not fetched" row). A failed per-selection call shows a `⚠` row under that selection, a failed `ListBackupSelections` shows an error instead of "No resource selections" (it used to read as none).
+- **Vault Access section**: `GetBackupVaultAccessPolicy` and `GetBackupVaultNotifications`, each half independent. `ResourceNotFoundException` (matched by wire code) is the answer "none attached/configured"; any other failure renders "unknown — see ⚠ below", never "none".
+- **Protected resources are a split pane** (Overview / Recovery Points): `ListRecoveryPointsByResource`, capped at 300, showing the holding vault.
+- Not built yet: Backup Audit Manager frameworks (`ListFrameworks`), report plans, restore testing plans, legal holds. Each is a separate list that errors in accounts that never used it, so each needs a silent phase plus an empty-state explanation.

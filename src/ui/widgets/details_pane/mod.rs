@@ -42,7 +42,7 @@ use crate::aws::services::redshift::{
 use crate::aws::services::athena::{
     fmt_millis, AthenaDatabase, AthenaNamedQuery, AthenaQueryExecution, AthenaWorkgroup,
 };
-use crate::aws::services::glue::{GlueCrawler, GlueJob, GlueJobRun, GlueTable};
+use crate::aws::services::glue::{GlueCrawler, GlueDqRuleset, GlueJob, GlueJobRun, GlueTable};
 use crate::aws::services::fms::{
     FmsAdminInfo, FmsComplianceDetail, FmsPolicy, FmsResourceSet, FmsResourceSetDetail,
 };
@@ -56,7 +56,7 @@ use crate::aws::services::security_hub::{ShControl, ShFinding, ShOverview};
 use crate::aws::services::ecr::EcrRepository;
 use crate::aws::services::cognito::CognitoUserPool;
 use crate::aws::services::inspector::InspFinding;
-use crate::aws::services::backup::{BackupPlan, BackupVault};
+use crate::aws::services::backup::{BackupPlan, BackupVault, ProtectedResource};
 use crate::aws::services::servicecatalog::{ScPortfolio, ScProduct, ScProvisionedProduct};
 use crate::aws::services::api_gateway::{
     ApiCustomDomain, ApiUsagePlan, HttpApi, RestApi, UsagePlanKeyInfo,
@@ -103,7 +103,7 @@ use crate::aws::services::organizations::{
 use crate::aws::services::ssm::{SsmAssociationDetailSection, SsmAutomationDetailSection, SsmBaselineDetailSection, SsmCommandDetailSection, SsmDocumentDetailSection, SsmFleetDetailSection, SsmMaintWindowDetailSection, SsmOpsItemDetailSection, SsmParameterDetailSection};
 use crate::aws::services::api_gateway::{ApiDomainDetailSection, ApiUsagePlanDetailSection, HttpApiDetailSection, RestApiDetailSection};
 use crate::aws::services::awsconfig::ConfigRuleDetailSection;
-use crate::aws::services::backup::{BackupPlanDetailSection, BackupVaultDetailSection};
+use crate::aws::services::backup::{BackupPlanDetailSection, BackupVaultDetailSection, ProtectedResourceDetailSection};
 use crate::aws::services::servicecatalog::{
     ScPortfolioDetailSection, ScProductDetailSection, ScProvisionedProductDetailSection,
 };
@@ -129,7 +129,7 @@ use crate::aws::services::eventbridge::{EbEventBusDetailSection, EbPipeDetailSec
 use crate::aws::services::fms::{FmsPolicyDetailSection, FmsResourceSetDetailSection};
 use crate::aws::services::fsx::FsxDetailSection;
 use crate::aws::services::global_accelerator::GaAcceleratorDetailSection;
-use crate::aws::services::glue::{GlueCrawlerDetailSection, GlueJobDetailSection, GlueJobRunDetailSection, GlueTableDetailSection};
+use crate::aws::services::glue::{GlueCrawlerDetailSection, GlueDqRulesetDetailSection, GlueJobDetailSection, GlueJobRunDetailSection, GlueTableDetailSection};
 use crate::aws::services::kinesis::{FirehoseDetailSection, KinesisDetailSection};
 use crate::aws::services::msk::MskDetailSection;
 use crate::aws::services::budgets::BudgetDetailSection;
@@ -1076,6 +1076,10 @@ fn render_details_pane_inner(app: &App, area: Rect, frame: &mut Frame) {
         render_glue_job_run_split(app, r2, area, frame);
         return;
     }
+    if let Some(r2) = resource.and_then(|r| r.as_any().downcast_ref::<GlueDqRuleset>()) {
+        render_glue_dq_ruleset_split(app, r2, area, frame);
+        return;
+    }
     if let Some(cs) = resource.and_then(|r| r.as_any().downcast_ref::<SesConfigSet>()) {
         render_ses_config_set_split(app, cs, area, frame);
         return;
@@ -1436,6 +1440,10 @@ fn render_details_pane_inner(app: &App, area: Rect, frame: &mut Frame) {
     }
     if let Some(vault) = resource.and_then(|r| r.as_any().downcast_ref::<BackupVault>()) {
         render_backup_vault_split(app, vault, area, frame);
+        return;
+    }
+    if let Some(res) = resource.and_then(|r| r.as_any().downcast_ref::<ProtectedResource>()) {
+        render_backup_protected_split(app, res, area, frame);
         return;
     }
     if let Some(plan) = resource.and_then(|r| r.as_any().downcast_ref::<BackupPlan>()) {

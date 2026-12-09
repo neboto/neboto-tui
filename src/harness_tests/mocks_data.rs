@@ -595,6 +595,15 @@ pub(super) fn mocks() -> Vec<Mock> {
             )),
         ),
         (
+            ServiceType::Glue,
+            "GlueDqRuleset",
+            Box::new(svc::glue::GlueDqRuleset::from_summary(
+                &aws_sdk_glue::types::DataQualityRulesetListDetails::builder()
+                    .name("mock-ruleset")
+                    .build(),
+            )),
+        ),
+        (
             ServiceType::Kinesis,
             "KinesisStream",
             Box::new(svc::kinesis::KinesisStream::from_sdk(

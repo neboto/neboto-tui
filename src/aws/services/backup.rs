@@ -223,6 +223,74 @@ impl AwsService for BackupService {
                 progress: LoadProgress {
                     loaded_count: total,
                     total_count: None,
+                    status_message: Some("Loading restore and copy jobs…".to_string()),
+                },
+            });
+        }
+
+        // ── Restore jobs and copy jobs (same 7-day window) ───────────────────
+        // A later phase: a failure warns and the earlier tabs stay.
+        let mut restores: Vec<Box<dyn Resource>> = Vec::new();
+        token = None;
+        loop {
+            let mut req = self.client.list_restore_jobs().by_created_after(since).max_results(100);
+            if let Some(t) = &token {
+                req = req.next_token(t);
+            }
+            match req.send().await {
+                Ok(page) => {
+                    for j in page.restore_jobs() {
+                        restores.push(Box::new(RestoreJob::from_sdk(j)) as Box<dyn Resource>);
+                    }
+                    token = next_page_token(page.next_token(), &token);
+                    if token.is_none() || restores.len() >= MAX_JOBS {
+                        break;
+                    }
+                }
+                Err(e) => {
+                    let _ = event_tx.send(Event::ResourceLoadWarning {
+                        service: service_type,
+                        warning: format!("restore jobs: {}", crate::error::sdk_error_message(&e)),
+                    });
+                    break;
+                }
+            }
+        }
+        let mut copies: Vec<Box<dyn Resource>> = Vec::new();
+        token = None;
+        loop {
+            let mut req = self.client.list_copy_jobs().by_created_after(since).max_results(100);
+            if let Some(t) = &token {
+                req = req.next_token(t);
+            }
+            match req.send().await {
+                Ok(page) => {
+                    for j in page.copy_jobs() {
+                        copies.push(Box::new(CopyJob::from_sdk(j)) as Box<dyn Resource>);
+                    }
+                    token = next_page_token(page.next_token(), &token);
+                    if token.is_none() || copies.len() >= MAX_JOBS {
+                        break;
+                    }
+                }
+                Err(e) => {
+                    let _ = event_tx.send(Event::ResourceLoadWarning {
+                        service: service_type,
+                        warning: format!("copy jobs: {}", crate::error::sdk_error_message(&e)),
+                    });
+                    break;
+                }
+            }
+        }
+        restores.extend(copies);
+        if !restores.is_empty() {
+            total += restores.len();
+            let _ = event_tx.send(Event::ResourcesPartiallyLoaded {
+                service: service_type,
+                resources: restores,
+                progress: LoadProgress {
+                    loaded_count: total,
+                    total_count: None,
                     status_message: None,
                 },
             });
@@ -271,11 +339,70 @@ pub struct BackupRule {
     pub start_window: String,
 }
 
+/// One backup selection (what a plan protects), from `GetBackupSelection`.
+#[derive(Debug, Clone, Default)]
+pub struct BackupSelectionInfo {
+    pub name: String,
+    pub id: String,
+    pub role_arn: String,
+    pub resources: Vec<String>,
+    pub not_resources: Vec<String>,
+    /// `ListOfTags`, rendered `Type key = value`.
+    pub tag_conditions: Vec<String>,
+    /// `Conditions`, rendered `Operator key = value`.
+    pub conditions: Vec<String>,
+    /// `GetBackupSelection` failed: only the name is known.
+    pub error: Option<String>,
+}
+
+impl BackupSelectionInfo {
+    pub fn from_sdk(id: &str, s: &aws_sdk_backup::types::BackupSelection) -> Self {
+        let tag_conditions = s
+            .list_of_tags()
+            .iter()
+            .map(|c| format!("{} {} = {}", c.condition_type().as_str(), c.condition_key(), c.condition_value()))
+            .collect();
+        let mut conditions = Vec::new();
+        if let Some(c) = s.conditions() {
+            for (op, list) in [
+                ("StringEquals", c.string_equals()),
+                ("StringNotEquals", c.string_not_equals()),
+                ("StringLike", c.string_like()),
+                ("StringNotLike", c.string_not_like()),
+            ] {
+                for p in list {
+                    conditions.push(format!(
+                        "{} {} = {}",
+                        op,
+                        p.condition_key().unwrap_or("—"),
+                        p.condition_value().unwrap_or("—")
+                    ));
+                }
+            }
+        }
+        Self {
+            name: s.selection_name().to_string(),
+            id: id.to_string(),
+            role_arn: s.iam_role_arn().to_string(),
+            resources: s.resources().to_vec(),
+            not_resources: s.not_resources().to_vec(),
+            tag_conditions,
+            conditions,
+            error: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct BackupPlanDetails {
     pub rules: Vec<BackupRule>,
-    pub selections: Vec<String>,
+    pub selections: Vec<BackupSelectionInfo>,
+    /// `ListBackupSelections` failed: the selections are unknown, not none.
+    pub selections_error: Option<String>,
 }
+
+/// At most this many selections get a `GetBackupSelection` each.
+const MAX_SELECTION_DETAILS: usize = 25;
 
 pub async fn fetch_backup_plan_details(
     client: BackupClient,
@@ -289,7 +416,8 @@ pub async fn fetch_backup_plan_details(
         Err(e) => return Err(crate::error::Error::AwsSdk(crate::error::sdk_error_message(&e))),
     };
 
-    let mut selections: Vec<String> = Vec::new();
+    let mut listed: Vec<(String, String)> = Vec::new(); // (id, name)
+    let mut selections_error = None;
     let mut token: Option<String> = None;
     loop {
         let mut req = client.list_backup_selections().backup_plan_id(&plan_id);
@@ -299,18 +427,62 @@ pub async fn fetch_backup_plan_details(
         match req.send().await {
             Ok(page) => {
                 for s in page.backup_selections_list() {
-                    selections.push(s.selection_name().unwrap_or_default().to_string());
+                    listed.push((
+                        s.selection_id().unwrap_or_default().to_string(),
+                        s.selection_name().unwrap_or_default().to_string(),
+                    ));
                 }
                 token = next_page_token(page.next_token(), &token);
                 if token.is_none() {
                     break;
                 }
             }
-            Err(_) => break,
+            Err(e) => {
+                selections_error = Some(format!(
+                    "Selections unavailable: {}",
+                    crate::error::sdk_error_message(&e)
+                ));
+                break;
+            }
         }
     }
 
-    Ok(BackupPlanDetails { rules, selections })
+    let mut selections = futures::future::join_all(listed.iter().take(MAX_SELECTION_DETAILS).map(|(id, name)| {
+        let client = client.clone();
+        let plan_id = plan_id.clone();
+        let (id, name) = (id.clone(), name.clone());
+        async move {
+            match client
+                .get_backup_selection()
+                .backup_plan_id(&plan_id)
+                .selection_id(&id)
+                .send()
+                .await
+            {
+                Ok(r) => match r.backup_selection() {
+                    Some(sel) => BackupSelectionInfo::from_sdk(&id, sel),
+                    None => BackupSelectionInfo { name, id, ..Default::default() },
+                },
+                Err(e) => BackupSelectionInfo {
+                    name,
+                    id,
+                    error: Some(format!("Detail unavailable: {}", crate::error::sdk_error_message(&e))),
+                    ..Default::default()
+                },
+            }
+        }
+    }))
+    .await;
+    for (id, name) in listed.iter().skip(MAX_SELECTION_DETAILS) {
+        selections.push(BackupSelectionInfo {
+            name: name.clone(),
+            id: id.clone(),
+            error: Some(format!("Detail not fetched (first {} only)", MAX_SELECTION_DETAILS)),
+            ..Default::default()
+        });
+    }
+
+    Ok(BackupPlanDetails { rules, selections, selections_error })
 }
 
 impl BackupRule {
@@ -354,6 +526,86 @@ pub struct RecoveryPoint {
     pub status: String,
     pub created: Option<String>,
     pub size: Option<i64>,
+    /// Set for the by-resource list (the vault holding the point).
+    pub vault: Option<String>,
+}
+
+/// `ListRecoveryPointsByResource` for one protected resource.
+pub async fn fetch_recovery_points_by_resource(
+    client: BackupClient,
+    resource_arn: String,
+) -> std::result::Result<Vec<RecoveryPoint>, String> {
+    let mut points: Vec<RecoveryPoint> = Vec::new();
+    let mut token: Option<String> = None;
+    loop {
+        let mut req = client
+            .list_recovery_points_by_resource()
+            .resource_arn(&resource_arn)
+            .max_results(100);
+        if let Some(t) = &token {
+            req = req.next_token(t);
+        }
+        let page = req
+            .send()
+            .await
+            .map_err(|e| format!("Recovery points unavailable: {}", crate::error::sdk_error_message(&e)))?;
+        for rp in page.recovery_points() {
+            points.push(RecoveryPoint {
+                arn: rp.recovery_point_arn().unwrap_or_default().to_string(),
+                resource_type: String::new(),
+                status: rp.status().map(|s| s.as_str().to_string()).unwrap_or_default(),
+                created: rp.creation_date().map(|d| fmt_epoch_secs(d.secs())),
+                size: rp.backup_size_bytes(),
+                vault: rp.backup_vault_name().map(str::to_string),
+            });
+        }
+        token = next_page_token(page.next_token(), &token);
+        if token.is_none() || points.len() >= MAX_RECOVERY_POINTS {
+            break;
+        }
+    }
+    Ok(points)
+}
+
+/// A vault's access policy and SNS notifications. Each half is `Err` when its
+/// call failed (unknown), `Ok(None)` when the vault has none.
+#[derive(Debug, Clone)]
+pub struct VaultAccess {
+    pub policy: std::result::Result<Option<String>, String>,
+    pub notifications: std::result::Result<Option<VaultNotifications>, String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct VaultNotifications {
+    pub topic_arn: String,
+    pub events: Vec<String>,
+}
+
+pub async fn fetch_vault_access(
+    client: BackupClient,
+    vault_name: String,
+) -> std::result::Result<VaultAccess, String> {
+    use aws_sdk_backup::error::ProvideErrorMetadata;
+    let (pol, notif) = futures::future::join(
+        client.get_backup_vault_access_policy().backup_vault_name(&vault_name).send(),
+        client.get_backup_vault_notifications().backup_vault_name(&vault_name).send(),
+    )
+    .await;
+    // "None attached" comes back as ResourceNotFoundException: an answer, not a failure.
+    let policy = match pol {
+        Ok(r) => Ok(r.policy().filter(|p| !p.is_empty()).map(str::to_string)),
+        Err(e) if e.code() == Some("ResourceNotFoundException") => Ok(None),
+        Err(e) => Err(format!("Access policy unavailable: {}", crate::error::sdk_error_message(&e))),
+    };
+    let notifications = match notif {
+        Ok(r) => Ok(r.sns_topic_arn().filter(|t| !t.is_empty()).map(|t| VaultNotifications {
+            topic_arn: t.to_string(),
+            events: r.backup_vault_events().iter().map(|e| e.as_str().to_string()).collect(),
+        })),
+        Err(e) if e.code() == Some("ResourceNotFoundException") => Ok(None),
+        Err(e) => Err(format!("Notifications unavailable: {}", crate::error::sdk_error_message(&e))),
+    };
+    Ok(VaultAccess { policy, notifications })
 }
 
 pub async fn fetch_recovery_points(
@@ -382,6 +634,7 @@ pub async fn fetch_recovery_points(
                             .unwrap_or_default(),
                         created: rp.creation_date().map(|d| fmt_epoch_secs(d.secs())),
                         size: rp.backup_size_in_bytes(),
+                        vault: None,
                     });
                 }
                 token = next_page_token(page.next_token(), &token);
@@ -427,6 +680,7 @@ crate::sections! {
     pub static BACKUP_VAULT_SECTIONS = [
         Overview "Overview",
         RecoveryPoints "Recovery Points" => crate::app::App::trigger_backup_recovery_points_load,
+        Access "Access" => crate::app::App::trigger_backup_vault_access_load,
         Tags "Tags",
     ]
 }
@@ -573,7 +827,18 @@ impl ProtectedResource {
     }
 }
 
+crate::sections! {
+    pub enum ProtectedResourceDetailSection,
+    pub static PROTECTED_RESOURCE_SECTIONS = [
+        Overview "Overview",
+        RecoveryPoints "Recovery Points" => crate::app::App::trigger_backup_resource_points_load,
+    ]
+}
+
 impl Resource for ProtectedResource {
+    fn detail_sections(&self) -> Option<&'static crate::sections::SectionDescriptor> {
+        Some(&PROTECTED_RESOURCE_SECTIONS)
+    }
     fn id(&self) -> &str {
         &self.arn
     }
@@ -711,6 +976,250 @@ impl Resource for BackupJob {
     }
 }
 
+// ── RestoreJob / CopyJob ─────────────────────────────────────────────────────
+
+fn last_segment(arn: &str) -> &str {
+    arn.rsplit(['/', ':']).next().filter(|s| !s.is_empty()).unwrap_or(arn)
+}
+
+fn job_state(state: &str) -> ResourceState {
+    match state {
+        "COMPLETED" => ResourceState::Available,
+        "FAILED" | "ABORTED" | "EXPIRED" => ResourceState::Unavailable,
+        "RUNNING" | "CREATED" | "PENDING" => ResourceState::Pending,
+        "ABORTING" => ResourceState::Deleting,
+        other => ResourceState::Unknown(other.to_string()),
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct RestoreJob {
+    pub id: String,
+    pub recovery_point_arn: String,
+    pub source_resource_arn: String,
+    pub created_resource_arn: String,
+    pub resource_type: String,
+    pub state: String,
+    pub status_message: String,
+    pub percent_done: String,
+    pub role_arn: String,
+    pub created: Option<String>,
+    pub completed: Option<String>,
+    pub bytes: Option<i64>,
+    pub tags: HashMap<String, String>,
+}
+
+impl RestoreJob {
+    pub fn from_sdk(j: &aws_sdk_backup::types::RestoreJobsListMember) -> Self {
+        Self {
+            id: j.restore_job_id().unwrap_or_default().to_string(),
+            recovery_point_arn: j.recovery_point_arn().unwrap_or_default().to_string(),
+            source_resource_arn: j.source_resource_arn().unwrap_or_default().to_string(),
+            created_resource_arn: j.created_resource_arn().unwrap_or_default().to_string(),
+            resource_type: j.resource_type().unwrap_or_default().to_string(),
+            state: j.status().map(|s| s.as_str().to_string()).unwrap_or_default(),
+            status_message: j.status_message().unwrap_or_default().to_string(),
+            percent_done: j.percent_done().unwrap_or_default().to_string(),
+            role_arn: j.iam_role_arn().unwrap_or_default().to_string(),
+            created: j.creation_date().map(|d| fmt_epoch_secs(d.secs())),
+            completed: j.completion_date().map(|d| fmt_epoch_secs(d.secs())),
+            bytes: j.backup_size_in_bytes(),
+            tags: HashMap::new(),
+        }
+    }
+}
+
+impl Resource for RestoreJob {
+    fn id(&self) -> &str {
+        &self.id
+    }
+    fn name(&self) -> &str {
+        // The restored resource if it exists, else what it was restored from.
+        let arn = if self.created_resource_arn.is_empty() {
+            &self.source_resource_arn
+        } else {
+            &self.created_resource_arn
+        };
+        if arn.is_empty() {
+            &self.id
+        } else {
+            last_segment(arn)
+        }
+    }
+    fn resource_type(&self) -> &str {
+        "Restore Job"
+    }
+    fn state(&self) -> ResourceState {
+        job_state(&self.state)
+    }
+    fn state_label(&self) -> String {
+        native_state_label(&self.state, || self.state())
+    }
+    fn tags(&self) -> &HashMap<String, String> {
+        &self.tags
+    }
+    fn search_text(&self) -> String {
+        format!(
+            "{} {} {} {} {}",
+            self.id, self.source_resource_arn, self.created_resource_arn, self.resource_type, self.state
+        )
+    }
+    fn details(&self) -> Vec<(String, String)> {
+        let mut rows = vec![
+            ("Restore Job".to_string(), self.id.clone()),
+            ("Type".to_string(), self.resource_type.clone()),
+            ("State".to_string(), self.state.clone()),
+        ];
+        if !self.percent_done.is_empty() {
+            rows.push(("Progress".to_string(), format!("{}%", self.percent_done.trim_end_matches('%'))));
+        }
+        if !self.status_message.is_empty() {
+            rows.push(("Status Message".to_string(), self.status_message.clone()));
+        }
+        for (k, v) in [
+            ("Source Resource", &self.source_resource_arn),
+            ("Restored Resource", &self.created_resource_arn),
+            ("Recovery Point", &self.recovery_point_arn),
+            ("Role", &self.role_arn),
+        ] {
+            if !v.is_empty() {
+                rows.push((k.to_string(), v.clone()));
+            }
+        }
+        if let Some(c) = &self.created {
+            rows.push(("Created".to_string(), c.clone()));
+        }
+        if let Some(c) = &self.completed {
+            rows.push(("Completed".to_string(), c.clone()));
+        }
+        if let Some(b) = self.bytes {
+            rows.push(("Size".to_string(), fmt_bytes(b)));
+        }
+        rows
+    }
+    fn clone_box(&self) -> Box<dyn Resource> {
+        Box::new(self.clone())
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct CopyJob {
+    pub id: String,
+    pub resource_arn: String,
+    pub resource_type: String,
+    pub state: String,
+    pub status_message: String,
+    pub source_vault_arn: String,
+    pub destination_vault_arn: String,
+    pub source_recovery_point_arn: String,
+    pub destination_recovery_point_arn: String,
+    pub role_arn: String,
+    pub created: Option<String>,
+    pub completed: Option<String>,
+    pub bytes: Option<i64>,
+    pub tags: HashMap<String, String>,
+}
+
+impl CopyJob {
+    pub fn from_sdk(j: &aws_sdk_backup::types::CopyJob) -> Self {
+        Self {
+            id: j.copy_job_id().unwrap_or_default().to_string(),
+            resource_arn: j.resource_arn().unwrap_or_default().to_string(),
+            resource_type: j.resource_type().unwrap_or_default().to_string(),
+            state: j.state().map(|s| s.as_str().to_string()).unwrap_or_default(),
+            status_message: j.status_message().unwrap_or_default().to_string(),
+            source_vault_arn: j.source_backup_vault_arn().unwrap_or_default().to_string(),
+            destination_vault_arn: j.destination_backup_vault_arn().unwrap_or_default().to_string(),
+            source_recovery_point_arn: j.source_recovery_point_arn().unwrap_or_default().to_string(),
+            destination_recovery_point_arn: j.destination_recovery_point_arn().unwrap_or_default().to_string(),
+            role_arn: j.iam_role_arn().unwrap_or_default().to_string(),
+            created: j.creation_date().map(|d| fmt_epoch_secs(d.secs())),
+            completed: j.completion_date().map(|d| fmt_epoch_secs(d.secs())),
+            bytes: j.backup_size_in_bytes(),
+            tags: HashMap::new(),
+        }
+    }
+}
+
+impl Resource for CopyJob {
+    fn id(&self) -> &str {
+        &self.id
+    }
+    fn name(&self) -> &str {
+        if self.resource_arn.is_empty() {
+            &self.id
+        } else {
+            last_segment(&self.resource_arn)
+        }
+    }
+    fn resource_type(&self) -> &str {
+        "Copy Job"
+    }
+    fn state(&self) -> ResourceState {
+        job_state(&self.state)
+    }
+    fn state_label(&self) -> String {
+        native_state_label(&self.state, || self.state())
+    }
+    fn tags(&self) -> &HashMap<String, String> {
+        &self.tags
+    }
+    fn search_text(&self) -> String {
+        format!(
+            "{} {} {} {} {} {}",
+            self.id, self.resource_arn, self.resource_type, self.state, self.source_vault_arn, self.destination_vault_arn
+        )
+    }
+    fn details(&self) -> Vec<(String, String)> {
+        let mut rows = vec![
+            ("Copy Job".to_string(), self.id.clone()),
+            ("Type".to_string(), self.resource_type.clone()),
+            ("State".to_string(), self.state.clone()),
+        ];
+        if !self.status_message.is_empty() {
+            rows.push(("Status Message".to_string(), self.status_message.clone()));
+        }
+        for (k, v) in [
+            ("Resource", &self.resource_arn),
+            ("Source Vault", &self.source_vault_arn),
+            ("Destination Vault", &self.destination_vault_arn),
+            ("Source Recovery Point", &self.source_recovery_point_arn),
+            ("Destination Recovery Point", &self.destination_recovery_point_arn),
+            ("Role", &self.role_arn),
+        ] {
+            if !v.is_empty() {
+                rows.push((k.to_string(), v.clone()));
+            }
+        }
+        if let Some(c) = &self.created {
+            rows.push(("Created".to_string(), c.clone()));
+        }
+        if let Some(c) = &self.completed {
+            rows.push(("Completed".to_string(), c.clone()));
+        }
+        if let Some(b) = self.bytes {
+            rows.push(("Size".to_string(), fmt_bytes(b)));
+        }
+        rows
+    }
+    fn clone_box(&self) -> Box<dyn Resource> {
+        Box::new(self.clone())
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+/// A resource policy as indented JSON when it parses, else the raw text.
+pub fn pretty_policy(doc: &str) -> String {
+    serde_json::from_str::<serde_json::Value>(doc)
+        .and_then(|v| serde_json::to_string_pretty(&v))
+        .unwrap_or_else(|_| doc.to_string())
+}
+
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
 pub fn fmt_bytes(bytes: i64) -> String {
@@ -765,4 +1274,79 @@ fn epoch_days_to_ymd(mut days: i64) -> (i32, u8, u8) {
 
 fn is_leap(y: i32) -> bool {
     (y % 4 == 0 && y % 100 != 0) || y % 400 == 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aws_sdk_backup::primitives::DateTime;
+
+    #[test]
+    fn restore_job_reads_the_restored_resource_and_state() {
+        let j = RestoreJob::from_sdk(
+            &aws_sdk_backup::types::RestoreJobsListMember::builder()
+                .restore_job_id("rj-1")
+                .source_resource_arn("arn:aws:ec2:us-east-1:1:volume/vol-src")
+                .created_resource_arn("arn:aws:ec2:us-east-1:1:volume/vol-new")
+                .status(aws_sdk_backup::types::RestoreJobStatus::Completed)
+                .percent_done("100.0")
+                .creation_date(DateTime::from_secs(1_700_000_000))
+                .build(),
+        );
+        assert_eq!(j.name(), "vol-new");
+        assert_eq!(j.state(), ResourceState::Available);
+        assert!(j.details().iter().any(|(k, v)| k == "Progress" && v == "100.0%"));
+        assert!(j.created.as_deref().unwrap().starts_with("2023-11-14"));
+    }
+
+    #[test]
+    fn failed_copy_job_is_unavailable_and_lists_both_vaults() {
+        let j = CopyJob::from_sdk(
+            &aws_sdk_backup::types::CopyJob::builder()
+                .copy_job_id("cj-1")
+                .resource_arn("arn:aws:rds:us-east-1:1:db:prod")
+                .source_backup_vault_arn("arn:aws:backup:us-east-1:1:backup-vault:a")
+                .destination_backup_vault_arn("arn:aws:backup:us-west-2:1:backup-vault:b")
+                .state(aws_sdk_backup::types::CopyJobState::Failed)
+                .status_message("denied")
+                .build(),
+        );
+        assert_eq!(j.name(), "prod");
+        assert_eq!(j.state(), ResourceState::Unavailable);
+        let d = j.details();
+        assert!(d.iter().any(|(k, v)| k == "Destination Vault" && v.contains("us-west-2")));
+        assert!(d.iter().any(|(k, v)| k == "Status Message" && v == "denied"));
+    }
+
+    #[test]
+    fn selection_info_flattens_tags_and_conditions() {
+        let sel = aws_sdk_backup::types::BackupSelection::builder()
+            .selection_name("s")
+            .iam_role_arn("arn:aws:iam::1:role/r")
+            .resources("arn:aws:ec2:*:*:volume/*")
+            .list_of_tags(
+                aws_sdk_backup::types::Condition::builder()
+                    .condition_type(aws_sdk_backup::types::ConditionType::Stringequals)
+                    .condition_key("backup")
+                    .condition_value("yes")
+                    .build()
+                    .unwrap(),
+            )
+            .conditions(
+                aws_sdk_backup::types::Conditions::builder()
+                    .string_like(
+                        aws_sdk_backup::types::ConditionParameter::builder()
+                            .condition_key("aws:ResourceTag/env")
+                            .condition_value("prod*")
+                            .build(),
+                    )
+                    .build(),
+            )
+            .build()
+            .unwrap();
+        let i = BackupSelectionInfo::from_sdk("sid", &sel);
+        assert_eq!(i.tag_conditions, vec!["STRINGEQUALS backup = yes"]);
+        assert_eq!(i.conditions, vec!["StringLike aws:ResourceTag/env = prod*"]);
+        assert_eq!(i.role_arn, "arn:aws:iam::1:role/r");
+    }
 }
