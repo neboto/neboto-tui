@@ -42,7 +42,7 @@ pub fn enable(path: &Path) -> std::io::Result<()> {
     }
     let file = opts.open(path)?;
     let _ = LOG.set(Mutex::new(file));
-    write_line(&format!("neboto {} started", env!("CARGO_PKG_VERSION")));
+    write_line("start", &format!("version={}", env!("CARGO_PKG_VERSION")));
     Ok(())
 }
 
@@ -50,11 +50,16 @@ pub fn enabled() -> bool {
     LOG.get().is_some()
 }
 
-fn write_line(line: &str) {
+/// Every line is `<timestamp>  <kind>  <rest>`: the kind (`start`,
+/// `session`, `request`, `error`, `ok`) is always the second column, so
+/// `grep ' request '` picks one kind out. Request and session lines are
+/// `key=value` after their positional prefix; message lines are the
+/// message text as shown.
+fn write_line(kind: &str, rest: &str) {
     let Some(file) = LOG.get() else { return };
     let now = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%S%.3fZ");
     if let Ok(mut f) = file.lock() {
-        let _ = writeln!(f, "{now}  {line}");
+        let _ = writeln!(f, "{now}  {kind:<7}  {rest}");
     }
 }
 
@@ -72,8 +77,8 @@ pub fn session(
         return;
     }
     let mut line = format!(
-        "session  profile={}  region={region}",
-        profile.unwrap_or("(default chain)")
+        "profile={}  region={region}",
+        profile.unwrap_or("(default-chain)")
     );
     if let Some(ep) = endpoint {
         let creds = if mock_creds { "test/test" } else { "configured" };
@@ -82,7 +87,7 @@ pub fn session(
     if let Some((account, role)) = role {
         line.push_str(&format!("  assumed-role={account}/{role}"));
     }
-    write_line(&line);
+    write_line("session", &line);
 }
 
 /// A status-bar message as it enters the `M` history (`error` / `ok`), so
@@ -91,7 +96,7 @@ pub fn session(
 /// Same text the screen shows, which already never carries secret values.
 pub fn message(level: &str, text: &str) {
     if enabled() {
-        write_line(&format!("{level}  {}", one_line(text, 500)));
+        write_line(level, &one_line(text, 500));
     }
 }
 
@@ -155,11 +160,11 @@ impl HttpConnector for LoggingConnector {
                         .iter()
                         .find_map(|h| resp.headers().get(*h))
                         .map(str::to_string);
-                    write_line(&summary.line(&Outcome::Status { status, failure, request_id }, ms));
+                    write_line("request", &summary.line(&Outcome::Status { status, failure, request_id }, ms));
                     Ok(resp)
                 }
                 Err(e) => {
-                    write_line(&summary.line(&Outcome::Transport(error_chain(&e)), ms));
+                    write_line("request", &summary.line(&Outcome::Transport(error_chain(&e)), ms));
                     Err(e)
                 }
             }
