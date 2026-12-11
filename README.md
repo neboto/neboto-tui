@@ -153,6 +153,7 @@ Every flag overrides the config file for that run only.
 | `--session-launch <MODE>` | Where SSM / ECS Exec sessions open: `auto`, `window` or `inline` |
 | `--endpoint-url <URL>` | Point at a local emulator (floci, LocalStack) |
 | `--demo` | Browse a made-up account offline |
+| `--debug <FILE>` | Log each AWS request (operation, URL, signing region, status, error) to a file for bug reports; never credentials or bodies, but check it for account ids and names before sharing |
 | `--no-update-check` / `--banner` / `--no-banner` | Skip the daily release check / show or hide the banner |
 
 `neboto open` starts the TUI on one resource, focused in its detail pane:

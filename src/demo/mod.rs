@@ -14,7 +14,7 @@
 //! operation with no fixture answers with a protocol-correct **empty**
 //! success, so an uncovered service shows an empty list, never an error.
 
-mod cbor;
+pub(crate) mod cbor;
 mod ddb;
 pub mod fixtures;
 mod generate;

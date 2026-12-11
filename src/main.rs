@@ -78,6 +78,14 @@ fn main() -> Result<()> {
     // (clap prints and exits on those / on a parse error).
     let cli = <cli::Cli as clap::Parser>::parse();
 
+    // `--debug FILE`: on before any client is built, so every request is in it.
+    if let Some(path) = &cli.debug {
+        if let Err(e) = aws::debug_log::enable(path) {
+            eprintln!("neboto: --debug {}: {e}", path.display());
+            std::process::exit(2);
+        }
+    }
+
     // Build the runtime explicitly so we can enlarge the worker-thread stack.
     // `aws-sdk-securityhub`'s `AwsSecurityFinding` / `ResourceDetails` type is
     // enormous (a field for nearly every AWS resource type), so the SDK's

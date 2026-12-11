@@ -83,6 +83,12 @@ pub struct Cli {
     #[arg(long)]
     pub no_update_check: bool,
 
+    /// Append one line per AWS request to FILE: operation, URL, the region
+    /// it was signed for, status, error code and message, timing. Never
+    /// credentials, tokens, signatures or bodies — for bug reports.
+    #[arg(long, value_name = "FILE", global = true)]
+    pub debug: Option<std::path::PathBuf>,
+
     /// Color theme preset: dark (default), light, solarized-dark,
     /// solarized-light, gruvbox-dark, gruvbox-light, dracula, nord,
     /// catppuccin-mocha, catppuccin-latte.
@@ -333,6 +339,7 @@ mod tests {
             theme: None,
             demo: false,
             no_update_check: false,
+            debug: None,
             session_launch: None,
         }
     }
