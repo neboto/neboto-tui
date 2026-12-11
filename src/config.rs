@@ -40,7 +40,8 @@ pub struct Config {
     pub show_banner: Option<bool>,
     /// Custom AWS endpoint URL for a local emulator (e.g. floci/LocalStack at
     /// `http://localhost:4566`). The `AWS_ENDPOINT_URL` env var overrides this.
-    /// When set, S3 uses path-style addressing and dummy credentials are used.
+    /// When set, S3 uses path-style addressing and dummy credentials are used
+    /// unless credentials are configured for it (see `AwsClients::build`).
     pub endpoint_url: Option<String>,
     /// Start in watch mode (auto-refresh of the current view) — same as the
     /// `--watch` flag. `w` toggles it at runtime either way.

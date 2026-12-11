@@ -55,7 +55,8 @@ pub struct AwsClients {
     profile: Option<String>,
     /// Custom endpoint URL (e.g. a local floci/LocalStack emulator at
     /// `http://localhost:4566`). When set, every client targets it, S3 uses
-    /// path-style addressing, and dummy credentials are injected. Persisted so
+    /// path-style addressing, and dummy credentials are injected unless the
+    /// user configured some for it (`endpoint_uses_configured_credentials`). Persisted so
     /// region/profile switches keep pointing at the mock. See `resolve_endpoint`.
     endpoint_url: Option<String>,
     /// Cross-account role assumed on top of the base profile credentials
@@ -76,8 +77,11 @@ pub struct AwsClients {
 
 impl AwsClients {
     /// Core constructor: build an `SdkConfig` for the given profile/region and
-    /// optional custom endpoint. A `Some(endpoint)` (a local emulator) also
-    /// injects dummy `test`/`test` credentials so it works with no real creds.
+    /// optional custom endpoint. A `Some(endpoint)` (a local emulator) signs
+    /// with dummy `test`/`test` credentials so it works with no real creds —
+    /// unless the user configured credentials for it, which an emulator that
+    /// checks signatures (the AWS Emulator) needs (#426); see
+    /// `endpoint_uses_configured_credentials`.
     async fn build(
         profile: Option<String>,
         region: Option<Region>,
@@ -95,14 +99,18 @@ impl AwsClients {
         // fixtures by the replay HTTP client — no network, no credentials.
         // A profile or role switch rebuilds through here and stays in demo.
         let demo = crate::demo::enabled();
+        let mock_creds = demo
+            || (endpoint.is_some()
+                && !endpoint_uses_configured_credentials(profile.is_some(), |k| {
+                    std::env::var(k).ok()
+                }));
         if demo {
-            loader = loader
-                .http_client(crate::demo::http_client())
-                .credentials_provider(mock_credentials());
+            loader = loader.http_client(crate::demo::http_client());
         } else if let Some(ref ep) = endpoint {
-            loader = loader
-                .endpoint_url(ep.clone())
-                .credentials_provider(mock_credentials());
+            loader = loader.endpoint_url(ep.clone());
+        }
+        if mock_creds {
+            loader = loader.credentials_provider(mock_credentials());
         }
         let mut config = loader.load().await;
         config = with_throttle_retries(config);
@@ -115,17 +123,17 @@ impl AwsClients {
         // with the old account's keys — the top bar showed the new name over
         // the old account id. Pin the profile-file provider directly instead,
         // which is what `aws --profile` does: the explicit choice wins over
-        // the environment. (The emulator branch keeps its mock creds.)
-        if let (Some(name), None, false) = (profile.as_deref(), endpoint.as_deref(), demo) {
+        // the environment. (An explicit profile always supplies an
+        // emulator's credentials too, so mock creds never reach here with one.)
+        if let (Some(name), false) = (profile.as_deref(), mock_creds) {
             config = with_profile_credentials(config, name);
         }
 
         // A `credential_process` can prompt on the tty (granted + pass → gpg
         // pinentry). Route it through the terminal handoff so the prompt gets
         // a clean screen instead of fighting the TUI for it (#151).
-        let prompting_credentials = endpoint.is_none()
-            && !demo
-            && credential_process_profile(profile.as_deref()).is_some();
+        let prompting_credentials =
+            !mock_creds && credential_process_profile(profile.as_deref()).is_some();
         if prompting_credentials {
             let name = credential_process_profile(profile.as_deref()).unwrap_or_default();
             if let Some(inner) = config.credentials_provider() {
@@ -1346,9 +1354,25 @@ fn resolve_endpoint(explicit: Option<String>) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
+/// Whether a custom endpoint signs with the user's configured credentials
+/// (the SDK's normal lookup) instead of `mock_credentials` (#426). Any one
+/// deliberate signal is enough: static keys in the environment, a profile
+/// picked with `-p` / `P`, or `AWS_SHARED_CREDENTIALS_FILE` (how the AWS
+/// Emulator hands out its per-run keys). A plain `AWS_PROFILE` is
+/// deliberately not one — it is usually the shell's everyday (often SSO)
+/// profile, and following it would send real credentials (the access key id
+/// and session token travel in the request) to whatever endpoint is set.
+fn endpoint_uses_configured_credentials(
+    explicit_profile: bool,
+    env: impl Fn(&str) -> Option<String>,
+) -> bool {
+    let set = |k: &str| env(k).is_some_and(|v| !v.trim().is_empty());
+    explicit_profile || set("AWS_ACCESS_KEY_ID") || set("AWS_SHARED_CREDENTIALS_FILE")
+}
+
 /// Throwaway credentials for a local emulator (floci/LocalStack accept any
 /// non-empty values). Never used against real AWS — only injected when a custom
-/// endpoint is configured.
+/// endpoint is configured and the user configured no credentials for it.
 fn mock_credentials() -> aws_sdk_ec2::config::Credentials {
     aws_sdk_ec2::config::Credentials::new("test", "test", None, None, "floci")
 }
@@ -1452,5 +1476,31 @@ mod tests {
 
         let creds = creds.expect("profile credentials resolve");
         assert_eq!(creds.access_key_id(), "AKIAFROMPROFILE");
+    }
+
+    /// #426: a custom endpoint signs with configured credentials only on a
+    /// deliberate signal; otherwise floci/LocalStack keep their zero-setup
+    /// `test`/`test`, and an everyday `AWS_PROFILE` never reaches the endpoint.
+    #[test]
+    fn endpoint_credentials_follow_a_deliberate_signal() {
+        let env = |vars: &'static [(&'static str, &'static str)]| {
+            move |k: &str| vars.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string())
+        };
+        // Nothing configured → mock creds.
+        assert!(!endpoint_uses_configured_credentials(false, env(&[])));
+        // An everyday SSO profile alone is not a signal.
+        assert!(!endpoint_uses_configured_credentials(false, env(&[("AWS_PROFILE", "prod-sso")])));
+        // Blank values don't count.
+        assert!(!endpoint_uses_configured_credentials(
+            false,
+            env(&[("AWS_ACCESS_KEY_ID", " "), ("AWS_SHARED_CREDENTIALS_FILE", "")])
+        ));
+        // Each signal on its own is enough.
+        assert!(endpoint_uses_configured_credentials(true, env(&[])));
+        assert!(endpoint_uses_configured_credentials(false, env(&[("AWS_ACCESS_KEY_ID", "AKIAEMU")])));
+        assert!(endpoint_uses_configured_credentials(
+            false,
+            env(&[("AWS_SHARED_CREDENTIALS_FILE", "/home/u/.aws/emulator/9297/emulator_credentials")])
+        ));
     }
 }
