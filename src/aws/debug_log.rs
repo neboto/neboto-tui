@@ -181,7 +181,7 @@ struct RequestSummary {
 }
 
 enum Outcome {
-    Status { status: u16, failure: Option<(String, String)>, request_id: Option<String> },
+    Status { status: u16, failure: Option<(Option<String>, String)>, request_id: Option<String> },
     Transport(String),
 }
 
@@ -230,25 +230,33 @@ impl RequestSummary {
             "{}  {} {}  signed={}",
             self.operation, self.method, self.url, self.signed_for
         );
+        // `key=value` like the session line, so `grep status=4` / `error=`
+        // and `awk` work on it; free text is quoted.
         match outcome {
             Outcome::Status { status, failure, request_id } => {
-                let mut s = format!("{head}  -> {status}");
+                let mut s = format!("{head}  status={status}");
                 if let Some((code, message)) = failure {
-                    s.push_str(&format!(" {code}"));
+                    if let Some(code) = code {
+                        s.push_str(&format!("  error={code}"));
+                    }
                     if !message.is_empty() {
-                        s.push_str(&format!(": {message}"));
+                        s.push_str(&format!("  message={}", quoted(message)));
                     }
                 }
-                s.push_str(&format!("  ({ms} ms"));
+                s.push_str(&format!("  ms={ms}"));
                 if let Some(id) = request_id {
-                    s.push_str(&format!(", request id {id}"));
+                    s.push_str(&format!("  request_id={id}"));
                 }
-                s.push(')');
                 s
             }
-            Outcome::Transport(e) => format!("{head}  -> transport error: {e}  ({ms} ms)"),
+            Outcome::Transport(e) => format!("{head}  transport_error={}  ms={ms}", quoted(e)),
         }
     }
+}
+
+/// `"…"` with inner quotes and backslashes escaped, so a value stays one field.
+fn quoted(s: &str) -> String {
+    format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
 /// `?a=1&b` → `?a&b`: the keys say which REST operation it was (S3's
@@ -287,7 +295,7 @@ fn credential_scope(authorization: &str) -> Option<String> {
 
 /// An error response's code and message: `x-amzn-errortype`, then the body
 /// (JSON `__type` / `code`, XML `<Code>`, CBOR decoded to JSON).
-fn error_of(resp: &HttpResponse, body: &[u8]) -> (String, String) {
+fn error_of(resp: &HttpResponse, body: &[u8]) -> (Option<String>, String) {
     let header_code = resp
         .headers()
         .get("x-amzn-errortype")
@@ -298,7 +306,7 @@ fn error_of(resp: &HttpResponse, body: &[u8]) -> (String, String) {
         String::from_utf8_lossy(body).into_owned()
     };
     let (body_code, message) = parse_error_body(&text);
-    let code = header_code.or(body_code).unwrap_or_else(|| "(no error code)".to_string());
+    let code = header_code.or(body_code);
     (code, one_line(&message, 300))
 }
 
@@ -416,7 +424,7 @@ mod tests {
         let line = s.line(
             &Outcome::Status {
                 status: 400,
-                failure: Some(("InvalidToken".into(), "The provided token is malformed".into())),
+                failure: Some((Some("InvalidToken".into()), "The provided \"token\" is malformed".into())),
                 request_id: Some("REQ123".into()),
             },
             84,
@@ -424,7 +432,7 @@ mod tests {
         assert_eq!(
             line,
             "ListBuckets  POST https://s3.us-east-1.amazonaws.com/?list-type&prefix&continuation-token  signed=cn-north-1/s3  \
-             -> 400 InvalidToken: The provided token is malformed  (84 ms, request id REQ123)"
+             status=400  error=InvalidToken  message=\"The provided \\\"token\\\" is malformed\"  ms=84  request_id=REQ123"
         );
         for leak in [SECRET_SIG, TOKEN, "AKIAEXAMPLEKEYID", "hunter2", "payroll", "T0K"] {
             assert!(!line.contains(leak), "{leak} leaked into {line}");
