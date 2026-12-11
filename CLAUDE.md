@@ -577,11 +577,15 @@ and the approaches you rejected are the part nobody can recover from your code.
 
 `neboto services` / `ls` / `get` print instead of starting the TUI; `open` (and `--bookmark`) start the TUI at a resource — the public form of `--at`. **Before touching `src/headless.rs`, `src/headless/`, `src/open.rs`, or `skills/neboto/SKILL.md`, read [`docs/HEADLESS.md`](docs/HEADLESS.md)** — the output contract is pinned and section/type renames are breaking changes.
 
-### Local emulator (floci / LocalStack)
+### Local emulator (floci / LocalStack / AWS Emulator)
 
 Point every client at a local emulator via `endpoint_url` in config or the
 `AWS_ENDPOINT_URL` env var (env wins; resolved by `AwsClients::resolve_endpoint`).
-When active, `AwsClients::build` injects dummy `test`/`test` creds, `s3_client()`
+When active, `AwsClients::build` injects dummy `test`/`test` creds — unless
+`AWS_ACCESS_KEY_ID`, `AWS_SHARED_CREDENTIALS_FILE` or an explicit `-p`/`P`
+profile says to use configured ones (the AWS Emulator checks signatures;
+#426). A bare `AWS_PROFILE` deliberately doesn't count: real credentials
+must not follow an everyday profile to the endpoint. `s3_client()`
 forces path-style, and the tab bar shows a `⚙ host:port` badge. Seed bulk data
 with `COUNT=200 ./scripts/seed-floci.sh`, then
 `AWS_ENDPOINT_URL=http://localhost:4566 cargo run`.
