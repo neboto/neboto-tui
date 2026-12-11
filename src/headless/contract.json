@@ -4,6 +4,7 @@
     "": [
       "--banner",
       "--bookmark",
+      "--debug",
       "--demo",
       "--endpoint-url",
       "--macro",

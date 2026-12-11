@@ -1,6 +1,7 @@
 pub mod cache;
 pub mod cli_actions;
 pub mod client;
+pub mod debug_log;
 pub mod document;
 pub mod metrics;
 pub mod pagination;

@@ -52,6 +52,9 @@ aws-sdk-route53 = { version = "1.17", default-features = false, features = ["def
 aws-sdk-acm = { version = "1.17", default-features = false, features = ["default-https-client", "rt-tokio"] }
 aws-smithy-runtime-api = "1"
 aws-smithy-types = "1"
+# `--debug` (src/aws/debug_log.rs) wraps the SDK's default HTTPS client, which
+# aws-smithy-runtime builds privately; same crate and TLS stack, already in the tree.
+aws-smithy-http-client = { version = "1", default-features = false, features = ["rustls-aws-lc"] }
 
 # Fuzzy search
 fuzzy-matcher = "0.3"

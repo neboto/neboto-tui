@@ -181,6 +181,14 @@ impl AwsClients {
             .or_else(|| config.region().and_then(Region::from_sdk_region))
             .unwrap_or(Region::UsEast1);
 
+        super::debug_log::session(
+            profile.as_deref().or(env_profile.as_deref()),
+            region.as_str(),
+            endpoint.as_deref(),
+            mock_creds,
+            assumed_role.as_ref().map(|r| (r.account_id.as_str(), r.role_name.as_str())),
+        );
+
         Ok(Self {
             config,
             region,
@@ -1023,8 +1031,16 @@ fn with_throttle_retries(config: SdkConfig) -> SdkConfig {
 }
 
 fn sdk_defaults() -> aws_config::ConfigLoader {
-    aws_config::defaults(aws_config::BehaviorVersion::latest())
-        .app_name(aws_config::AppName::new("neboto").expect("valid app name"))
+    let loader = aws_config::defaults(aws_config::BehaviorVersion::latest())
+        .app_name(aws_config::AppName::new("neboto").expect("valid app name"));
+    // `--debug` (#433): the request log wraps the HTTP client every client
+    // and credential provider built from this config inherits. Demo mode
+    // replaces it with the replay client afterwards (it has its own trace).
+    if super::debug_log::enabled() {
+        loader.http_client(super::debug_log::http_client())
+    } else {
+        loader
+    }
 }
 
 /// Free-standing so a spawned fetch can call it with a cloned `SdkConfig`.
