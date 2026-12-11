@@ -8970,9 +8970,11 @@ impl App {
                     // "expected for a whole class of environment" case
                     // (CLAUDE.md, warn vs. stay silent): keep it reviewable
                     // in `M`, but off the status bar.
+                    let text = format!("Emulator (not surfaced) — {warning}");
+                    crate::aws::debug_log::message("error", &text);
                     self.message_history.push_front(MessageEntry {
                         level: MessageLevel::Error,
-                        text: format!("Emulator (not surfaced) — {warning}"),
+                        text,
                         at: Instant::now()});
                     self.message_history.truncate(MESSAGE_HISTORY_MAX);
                 } else {
@@ -11847,6 +11849,7 @@ impl App {
     pub fn record_message_history(&mut self) {
         if self.error_message != self.last_seen_error {
             if let Some(text) = &self.error_message {
+                crate::aws::debug_log::message("error", text);
                 self.message_history.push_front(MessageEntry {
                     level: MessageLevel::Error,
                     text: text.clone(),
@@ -11856,6 +11859,7 @@ impl App {
         }
         if self.success_message != self.last_seen_success {
             if let Some(text) = &self.success_message {
+                crate::aws::debug_log::message("ok", text);
                 self.message_history.push_front(MessageEntry {
                     level: MessageLevel::Success,
                     text: text.clone(),

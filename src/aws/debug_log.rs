@@ -7,7 +7,9 @@
 //! AWS error code and message, the time taken and the request id. One seam
 //! covers every service client, and the STS / SSO / AssumeRole calls behind
 //! the credentials too, because they all inherit the config's HTTP client.
-//! `AwsClients::build` adds a line per session (profile, region, endpoint).
+//! `AwsClients::build` adds a line per session (profile, region, endpoint),
+//! and every status-bar message is copied in as it enters the `M` history
+//! (`message`), so an action neboto refuses itself shows up too.
 //!
 //! **Never written:** credentials, session tokens, signatures, the
 //! `Authorization` header (only the region/service of its credential scope
@@ -81,6 +83,16 @@ pub fn session(
         line.push_str(&format!("  assumed-role={account}/{role}"));
     }
     write_line(&line);
+}
+
+/// A status-bar message as it enters the `M` history (`error` / `ok`), so
+/// the log also says why nothing was requested — neboto refuses some
+/// actions itself (assuming a role in a suspended account) before any call.
+/// Same text the screen shows, which already never carries secret values.
+pub fn message(level: &str, text: &str) {
+    if enabled() {
+        write_line(&format!("{level}  {}", one_line(text, 500)));
+    }
 }
 
 /// The SDK's default HTTPS client behind the logging connector. Built the
