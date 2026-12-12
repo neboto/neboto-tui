@@ -135,16 +135,20 @@ fn grants_web_identity(action: Option<&Value>) -> bool {
         .any(|a| glob_ci(a, "sts:AssumeRoleWithWebIdentity"))
 }
 
-/// A value that matches (almost) anyone: only wildcards, or a bare claim-type
-/// prefix with wildcards after it (`repo:*`, `repo:*/*`, `project_path:*`).
+/// A `StringLike` value that matches (almost) anyone: it starts with a
+/// wildcard once a bare claim-type prefix is stripped. So `*`, `repo:*`,
+/// `repo:*/*` and `repo:*:ref:refs/heads/main` (any repository's main
+/// branch) are open, while `repo:org/*` is limited to one owner. Under
+/// `StringEquals` a `*` is a literal character, so this only applies to
+/// `StringLike` (see `restricts`).
 fn wildcard_only(v: &str) -> bool {
-    let rest: String = v.chars().filter(|c| !matches!(c, '*' | '?' | ':' | '/')).collect();
-    let rest = rest.trim();
-    rest.is_empty()
-        || matches!(
-            rest.to_ascii_lowercase().as_str(),
-            "repo" | "project_path" | "pipeline" | "organization" | "workspace" | "sub"
-        )
+    let v = v.trim();
+    let lower = v.to_ascii_lowercase();
+    let rest = ["repo:", "project_path:", "pipeline:", "organization:", "workspace:", "sub:"]
+        .iter()
+        .find_map(|p| lower.strip_prefix(p))
+        .unwrap_or(&lower);
+    rest.is_empty() || rest.starts_with(['*', '?'])
 }
 
 /// Split `ForAnyValue:StringLike` / `StringEqualsIfExists` into
@@ -172,7 +176,9 @@ fn restricts(op: &str, values: &[String]) -> bool {
     if !matches!(base.as_str(), "stringequals" | "stringequalsignorecase" | "stringlike") {
         return false;
     }
-    !values.is_empty() && values.iter().all(|v| !wildcard_only(v))
+    // StringEquals compares literally: `repo:*` there matches only the
+    // string `repo:*`, which no token carries — broken, not open.
+    !values.is_empty() && (base != "stringlike" || values.iter().all(|v| !wildcard_only(v)))
 }
 
 /// Every web-identity statement in the policy, with its verdict.
@@ -283,7 +289,10 @@ fn open_reason(
     if relevant.iter().all(|c| parse_operator(&c.operator).2) {
         return format!("{} is checked with IfExists, which passes when the claim is missing", relevant[0].claim);
     }
-    if relevant.iter().any(|c| c.values.iter().any(|v| wildcard_only(v))) {
+    if relevant
+        .iter()
+        .any(|c| parse_operator(&c.operator).1 == "stringlike" && c.values.iter().any(|v| wildcard_only(v)))
+    {
         return format!("{} condition is wildcard-only ({})", relevant[0].claim, relevant[0].values.join(", "));
     }
     format!("{} condition does not require a specific value ({})", relevant[0].claim, relevant[0].operator)
@@ -341,12 +350,19 @@ mod tests {
 
     #[test]
     fn wildcard_only_is_open() {
-        for v in ["*", "repo:*", "repo:*/*", "*:*"] {
+        for v in ["*", "repo:*", "repo:*/*", "*:*", "repo:*:ref:refs/heads/main", "repo:*/app:*"] {
             let r = gh(json!({"StringLike": {"token.actions.githubusercontent.com:sub": v}}));
             assert!(open(&r), "{v}");
         }
         let r = gh(json!({"StringLike": {"token.actions.githubusercontent.com:sub": ["repo:org/a:*", "repo:*"]}}));
         assert!(open(&r), "one broad value in a list opens it");
+    }
+
+    #[test]
+    fn a_star_under_string_equals_is_literal() {
+        // Matches only the literal `repo:*`: the role is unusable, not open.
+        let r = gh(json!({"StringEquals": {"token.actions.githubusercontent.com:sub": "repo:*"}}));
+        assert!(!open(&r));
     }
 
     #[test]
