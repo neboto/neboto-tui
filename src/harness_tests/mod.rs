@@ -100,6 +100,7 @@ mod help_filter_test;
 mod command_picker_test;
 mod split_test;
 mod open_test;
+mod console_partition_test;
 mod watch_charts_test;
 mod mocks_compute;
 mod mocks_containers;
