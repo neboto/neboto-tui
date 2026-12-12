@@ -1,4 +1,5 @@
 use crate::aws::client::AwsClients;
+use crate::aws::region::{Home, Partition};
 use crate::aws::resource::{Resource, ResourceState};
 use crate::aws::service::{AwsService, ServiceType};
 use crate::error::Result;
@@ -29,6 +30,9 @@ pub struct TrustedAdvisorService {
     scope: TaScope,
     org_client: aws_sdk_organizations::Client,
     advisor_client: aws_sdk_trustedadvisor::Client,
+    /// The partition, when it doesn't offer the Trusted Advisor API behind
+    /// Priority scope (China, #432) — that scope then says so, no call.
+    priority_unavailable_in: Option<Partition>,
     /// Base credentials, kept so Organization scope can re-point the Support
     /// API at each member account (the Control Tower audit-account pattern).
     sdk_config: aws_config::SdkConfig,
@@ -44,17 +48,24 @@ impl TrustedAdvisorService {
             scope,
             org_client: aws_clients.organizations_client(),
             advisor_client: aws_clients.trustedadvisor_client(),
+            priority_unavailable_in: {
+                let p = aws_clients.current_region().partition();
+                p.home(Home::TrustedAdvisor).is_none().then_some(p)
+            },
             sdk_config: aws_clients.sdk_config().clone(),
             org_role_names,
         }
     }
 }
 
-/// A Support client bound to `config`'s credentials but pinned to us-east-1 —
-/// the Support API's only endpoint (matches `AwsClients::support_client`).
+/// A Support client bound to `config`'s credentials but pinned to the
+/// Support API's home in that config's partition (`us-east-1`; China
+/// `cn-north-1`) — matches `AwsClients::support_client`.
 fn support_client_for(config: &aws_config::SdkConfig) -> SupportClient {
+    let partition = Partition::of_region_name(config.region().map(|r| r.as_ref()).unwrap_or_default());
+    let home = partition.home(Home::Support).unwrap_or(crate::aws::region::Region::UsEast1);
     let cfg = aws_sdk_support::config::Builder::from(config)
-        .region(aws_sdk_support::config::Region::new("us-east-1"))
+        .region(home.to_sdk_region())
         .build();
     SupportClient::from_conf(cfg)
 }
@@ -400,6 +411,13 @@ impl TrustedAdvisorService {
         event_tx: mpsc::UnboundedSender<Event>,
         service_type: ServiceType,
     ) -> Result<()> {
+        if let Some(p) = self.priority_unavailable_in {
+            let _ = event_tx.send(Event::ResourceLoadError {
+                service: service_type,
+                error: format!("Trusted Advisor Priority isn't offered in the {} partition", p.id()),
+            });
+            return Ok(());
+        }
         let mut recs: Vec<TaRecommendation> = Vec::new();
         let mut pages = self
             .advisor_client

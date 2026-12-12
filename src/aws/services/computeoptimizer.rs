@@ -71,11 +71,13 @@ pub struct OptimizerOption {
 // ── ARN builders (EC2/EBS rows don't carry ARNs) ──────────────────────────────
 
 pub fn ec2_instance_arn(region: &str, account: &str, instance_id: &str) -> String {
-    format!("arn:aws:ec2:{}:{}:instance/{}", region, account, instance_id)
+    let arn = crate::aws::region::Partition::of_region_name(region).arn_prefix();
+    format!("{arn}ec2:{}:{}:instance/{}", region, account, instance_id)
 }
 
 pub fn ebs_volume_arn(region: &str, account: &str, volume_id: &str) -> String {
-    format!("arn:aws:ec2:{}:{}:volume/{}", region, account, volume_id)
+    let arn = crate::aws::region::Partition::of_region_name(region).arn_prefix();
+    format!("{arn}ec2:{}:{}:volume/{}", region, account, volume_id)
 }
 
 // ── Display helpers ───────────────────────────────────────────────────────────

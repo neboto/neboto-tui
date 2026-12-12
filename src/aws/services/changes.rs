@@ -1,4 +1,5 @@
 use crate::aws::client::AwsClients;
+use crate::aws::region::Home;
 use crate::aws::resource::{Resource, ResourceState};
 use crate::aws::service::{AwsService, ServiceType};
 use crate::aws::services::cloudtrail::CloudTrailEvent;
@@ -46,7 +47,11 @@ use tokio::sync::mpsc;
 pub struct ChangesService {
     cloudtrail: aws_sdk_cloudtrail::Client,
     /// us-east-1, where IAM / Organizations events are recorded.
-    global_trail: aws_sdk_cloudtrail::Client,
+    /// CloudTrail where IAM's / Organizations' global events are recorded —
+    /// each service's home in the partition (#432): both `us-east-1`
+    /// commercially; China `cn-north-1` (IAM) and `cn-northwest-1` (Orgs).
+    iam_trail: aws_sdk_cloudtrail::Client,
+    org_trail: aws_sdk_cloudtrail::Client,
     config: aws_sdk_config::Client,
     cloudformation: aws_sdk_cloudformation::Client,
     codepipeline: aws_sdk_codepipeline::Client,
@@ -62,7 +67,8 @@ impl ChangesService {
     pub fn new(c: &AwsClients, window: ChangesWindow) -> Self {
         Self {
             cloudtrail: c.cloudtrail_client(),
-            global_trail: c.for_region(crate::aws::region::Region::UsEast1).cloudtrail_client(),
+            iam_trail: global_trail(c, Home::IamEvents),
+            org_trail: global_trail(c, Home::OrgEvents),
             config: c.awsconfig_client(),
             cloudformation: c.cloudformation_client(),
             codepipeline: c.codepipeline_client(),
@@ -83,6 +89,12 @@ pub const CT_PAGES: usize = 10;
 pub const GLOBAL_PAGES: usize = 10;
 /// The global services with their own lookup, and whose events the
 /// regional scan therefore skips (no duplicates in us-east-1).
+/// A CloudTrail client in `home`'s region for the current partition.
+fn global_trail(c: &AwsClients, home: Home) -> aws_sdk_cloudtrail::Client {
+    let region = c.current_region().partition().home(home).unwrap_or(c.current_region());
+    c.for_region(region).cloudtrail_client()
+}
+
 const GLOBAL_SOURCES: [(&str, ChangeSource); 2] = [
     ("iam.amazonaws.com", ChangeSource::Iam),
     ("organizations.amazonaws.com", ChangeSource::Org),
@@ -779,7 +791,8 @@ impl AwsService for ChangesService {
             for (event_source, source) in GLOBAL_SOURCES {
                 let scan = TrailScan::Source(event_source);
                 let writes = |ev: &CloudTrailEvent| !ev.read_only && ev.event_source == event_source;
-                match trail_changes(self.global_trail.clone(), scan, GLOBAL_PAGES, cutoff, &writes, &|rows| {
+                let trail = if source == ChangeSource::Org { &self.org_trail } else { &self.iam_trail };
+                match trail_changes(trail.clone(), scan, GLOBAL_PAGES, cutoff, &writes, &|rows| {
                     send(source, rows)
                 })
                 .await

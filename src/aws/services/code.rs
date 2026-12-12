@@ -32,7 +32,9 @@ pub struct CodeService {
     cb_client: CbClient,
     cp_client: CpClient,
     cd_client: CdClient,
-    ca_client: CaClient,
+    /// None where the partition doesn't offer CodeArtifact (China, #432):
+    /// its phase is skipped silently — the rest of CodeSuite is there.
+    ca_client: Option<CaClient>,
 }
 
 impl CodeService {
@@ -42,7 +44,11 @@ impl CodeService {
             cb_client: clients.codebuild_client(),
             cp_client: clients.codepipeline_client(),
             cd_client: clients.codedeploy_client(),
-            ca_client: clients.codeartifact_client(),
+            ca_client: clients
+                .current_region()
+                .partition()
+                .offers(crate::aws::region::Regional::CodeArtifact)
+                .then(|| clients.codeartifact_client()),
         }
     }
 }
@@ -307,34 +313,38 @@ impl AwsService for CodeService {
         }
 
         // ── CodeArtifact Repositories (across all domains) ───────────────────
-        let mut repo_paginator = self.ca_client.list_repositories().into_paginator().send();
-        while let Some(result) = repo_paginator.next().await {
-            match result {
-                Ok(page) => {
-                    let batch: Vec<Box<dyn Resource>> = page
-                        .repositories()
-                        .iter()
-                        .map(|r| Box::new(CodeArtifactRepo::from_sdk(r)) as Box<dyn Resource>)
-                        .collect();
-                    total += batch.len();
-                    if !batch.is_empty() {
-                        let _ = event_tx.send(Event::ResourcesPartiallyLoaded {
-                            service: service_type,
-                            resources: batch,
-                            progress: LoadProgress {
-                                loaded_count: total,
-                                total_count: None,
-                                status_message: None,
-                            },
-                        });
+        // Skipped where the partition doesn't offer CodeArtifact (China):
+        // an expected gap for the whole partition, so no warning.
+        if let Some(ca_client) = &self.ca_client {
+            let mut repo_paginator = ca_client.list_repositories().into_paginator().send();
+            while let Some(result) = repo_paginator.next().await {
+                match result {
+                    Ok(page) => {
+                        let batch: Vec<Box<dyn Resource>> = page
+                            .repositories()
+                            .iter()
+                            .map(|r| Box::new(CodeArtifactRepo::from_sdk(r)) as Box<dyn Resource>)
+                            .collect();
+                        total += batch.len();
+                        if !batch.is_empty() {
+                            let _ = event_tx.send(Event::ResourcesPartiallyLoaded {
+                                service: service_type,
+                                resources: batch,
+                                progress: LoadProgress {
+                                    loaded_count: total,
+                                    total_count: None,
+                                    status_message: None,
+                                },
+                            });
+                        }
                     }
-                }
-                Err(e) => {
-                    errors.push(format!(
-                        "CodeArtifact: {}",
-                        crate::error::sdk_error_message(&e)
-                    ));
-                    break;
+                    Err(e) => {
+                        errors.push(format!(
+                            "CodeArtifact: {}",
+                            crate::error::sdk_error_message(&e)
+                        ));
+                        break;
+                    }
                 }
             }
         }

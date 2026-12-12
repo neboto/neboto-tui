@@ -195,6 +195,23 @@ impl ServiceType {
         matches!(self, ServiceType::Audit)
     }
 
+    /// Whether the partition offers this service at all (#432). China has
+    /// no Global Accelerator or Invoicing API; every other service either has
+    /// a China home or is regional (its endpoint follows the region). Loading
+    /// one that isn't offered says so instead of making a call that can only
+    /// fail.
+    pub fn offered_in(&self, partition: crate::aws::region::Partition) -> bool {
+        use crate::aws::region::{Home, Regional};
+        match self {
+            ServiceType::GlobalAccelerator => partition.home(Home::GlobalAccelerator).is_some(),
+            ServiceType::Invoices => partition.home(Home::Invoicing).is_some(),
+            ServiceType::Bedrock => partition.offers(Regional::Bedrock),
+            ServiceType::AgentCore => partition.offers(Regional::AgentCore),
+            ServiceType::ControlTower => partition.offers(Regional::ControlTower),
+            _ => true,
+        }
+    }
+
     pub fn is_global(&self) -> bool {
         matches!(
             self,

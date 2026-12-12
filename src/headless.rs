@@ -160,6 +160,17 @@ pub fn resolve_service(name: &str) -> Result<ServiceType, Failure> {
     Ok(svc)
 }
 
+/// A service the current partition doesn't offer (#432) fails with the
+/// reason instead of a request that can only be rejected.
+fn offered_here(svc: ServiceType, clients: &AwsClients) -> Result<(), Failure> {
+    let partition = clients.current_region().partition();
+    if svc.offered_in(partition) {
+        Ok(())
+    } else {
+        Err(Failure::Error(format!("{} isn't offered in the {} partition", svc.name(), partition.id())))
+    }
+}
+
 // ── services ────────────────────────────────────────────────────────────────
 
 fn services(format: OutputFormat) -> Result<String, Failure> {
@@ -205,6 +216,7 @@ async fn ls(
     format: OutputFormat,
 ) -> Result<String, Failure> {
     let svc = resolve_service(&args.service)?;
+    offered_here(svc, clients)?;
     if let Some(given) = &args.regions {
         let regions = fan_out_regions(config, svc, clients.current_region(), given)?;
         return ls_regions(config, clients, svc, &regions, args, format).await;
@@ -740,6 +752,7 @@ async fn get(
 ) -> Result<String, Failure> {
     use std::time::{Duration, Instant};
     let svc = resolve_service(&args.service)?;
+    offered_here(svc, &clients)?;
     let mut ids: Vec<&str> = Vec::new();
     for id in &args.ids {
         if !ids.contains(&id.as_str()) {
