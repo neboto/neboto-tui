@@ -207,6 +207,23 @@ impl AwsService for RdsService {
             }
         };
 
+        // Standard / Extended Support dates, one call per region for every
+        // database. A failure warns and the rows just carry no support line.
+        let lifecycles = if rds_only {
+            match fetch_engine_lifecycles(&self.client).await {
+                Ok(l) => l,
+                Err(e) => {
+                    let _ = event_tx.send(Event::ResourceLoadWarning {
+                        service: service_type,
+                        warning: format!("Engine support dates: {e}"),
+                    });
+                    EngineLifecycles::default()
+                }
+            }
+        } else {
+            EngineLifecycles::default()
+        };
+
         let mut inst_paginator = self
             .client
             .describe_db_instances()
@@ -223,6 +240,7 @@ impl AwsService for RdsService {
                         .map(|db| {
                             let mut inst = RdsInstance::from_sdk(db).listed(fam);
                             inst.blue_green = blue_green.remove(&inst.arn);
+                            inst.support = lifecycles.lookup(&inst.engine, &inst.engine_version);
                             Box::new(inst) as Box<dyn Resource>
                         })
                         .collect();
@@ -267,6 +285,7 @@ impl AwsService for RdsService {
                         .map(|c| {
                             let mut cluster = RdsCluster::from_sdk(c).listed(fam);
                             cluster.blue_green = blue_green.remove(&cluster.arn);
+                            cluster.support = lifecycles.lookup(&cluster.engine, &cluster.engine_version);
                             Box::new(cluster) as Box<dyn Resource>
                         })
                         .collect();
@@ -611,6 +630,280 @@ impl AwsService for RdsService {
     }
 }
 
+// ── Engine support lifecycle (#438) ───────────────────────────────────────────
+
+/// `EngineLifecycleSupport` value that turns Extended Support off: the
+/// database is upgraded when standard support ends instead of being charged.
+/// Every other value (the API's default, `open-source-rds-extended-support`,
+/// included) means Extended Support applies once standard support is over —
+/// the setting alone says nothing about *now*, so it is combined with dates.
+pub const EXTENDED_SUPPORT_OFF: &str = "open-source-rds-extended-support-disabled";
+
+const STANDARD_SUPPORT: &str = "open-source-rds-standard-support";
+const EXTENDED_SUPPORT: &str = "open-source-rds-extended-support";
+
+/// Engines whose lifecycles the pane and `@audit` read (the open-source
+/// engines the API reports Extended Support for; MariaDB has no extended
+/// phase and commercial engines no lifecycle at all).
+fn has_extended_support(engine: &str) -> bool {
+    matches!(engine, "mysql" | "postgres" | "aurora-mysql" | "aurora-postgresql")
+}
+
+/// One major engine version's support dates, all calendar days (UTC). `None`
+/// where the API gave no date for that phase.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EngineSupportDates {
+    pub standard_end: Option<chrono::NaiveDate>,
+    pub extended_start: Option<chrono::NaiveDate>,
+    pub extended_end: Option<chrono::NaiveDate>,
+}
+
+/// Where a database stands on a given day.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SupportStatus {
+    /// In standard support (to `ends`, when the API said).
+    Standard { ends: Option<chrono::NaiveDate> },
+    /// Past standard support with Extended Support on: charged.
+    Extended {
+        since: Option<chrono::NaiveDate>,
+        until: Option<chrono::NaiveDate>,
+    },
+    /// Past standard support with Extended Support turned off.
+    EndedNoExtended { ended: chrono::NaiveDate },
+}
+
+impl EngineSupportDates {
+    /// `setting` is the database's (Aurora: its cluster's)
+    /// `EngineLifecycleSupport`; `today` is injected so this stays pure.
+    pub fn status(&self, setting: Option<&str>, today: chrono::NaiveDate) -> SupportStatus {
+        // The day before Extended Support starts is the last standard day,
+        // whichever of the two dates the API filled in.
+        let std_end = self.standard_end.or_else(|| self.extended_start.and_then(|d| d.pred_opt()));
+        match std_end {
+            Some(end) if today > end => {
+                if setting == Some(EXTENDED_SUPPORT_OFF) {
+                    SupportStatus::EndedNoExtended { ended: end }
+                } else {
+                    SupportStatus::Extended {
+                        since: self.extended_start.or_else(|| end.succ_opt()),
+                        until: self.extended_end,
+                    }
+                }
+            }
+            _ => SupportStatus::Standard { ends: std_end },
+        }
+    }
+}
+
+/// Every covered `(engine, major version)` and its dates for one region.
+#[derive(Debug, Clone, Default)]
+pub struct EngineLifecycles(HashMap<(String, String), EngineSupportDates>);
+
+impl EngineLifecycles {
+    pub fn insert(&mut self, engine: &str, major: &str, dates: EngineSupportDates) {
+        self.0.insert((engine.to_string(), major.to_string()), dates);
+    }
+
+    /// The dates for a full engine version (`8.0.35`, `5.7.mysql_aurora.2.11.2`,
+    /// `14.10`): the longest listed major version that is the whole version or
+    /// a dotted prefix of it. A version the API doesn't list (commercial
+    /// engines, retired versions) answers None.
+    pub fn lookup(&self, engine: &str, version: &str) -> Option<EngineSupportDates> {
+        if !has_extended_support(engine) {
+            return None;
+        }
+        self.0
+            .iter()
+            .filter(|((e, major), _)| {
+                e == engine
+                    && (version == major || version.strip_prefix(major.as_str()).is_some_and(|r| r.starts_with('.')))
+            })
+            .max_by_key(|((_, major), _)| major.len())
+            .map(|(_, d)| *d)
+    }
+}
+
+fn smithy_date(t: &aws_sdk_rds::primitives::DateTime) -> Option<chrono::NaiveDate> {
+    chrono::DateTime::from_timestamp(t.secs(), 0).map(|d| d.date_naive())
+}
+
+/// Fold one `DbMajorEngineVersion` into the table.
+fn add_major_version(out: &mut EngineLifecycles, v: &aws_sdk_rds::types::DbMajorEngineVersion) {
+    let (Some(engine), Some(major)) = (v.engine(), v.major_engine_version()) else {
+        return;
+    };
+    let mut dates = EngineSupportDates {
+        standard_end: None,
+        extended_start: None,
+        extended_end: None,
+    };
+    for l in v.supported_engine_lifecycles() {
+        match l.lifecycle_support_name().map(|n| n.as_str()) {
+            Some(STANDARD_SUPPORT) => dates.standard_end = l.lifecycle_support_end_date().and_then(smithy_date),
+            Some(EXTENDED_SUPPORT) => {
+                dates.extended_start = l.lifecycle_support_start_date().and_then(smithy_date);
+                dates.extended_end = l.lifecycle_support_end_date().and_then(smithy_date);
+            }
+            _ => {}
+        }
+    }
+    if dates.standard_end.is_some() || dates.extended_start.is_some() {
+        out.insert(engine, major, dates);
+    }
+}
+
+/// `DescribeDBMajorEngineVersions`: one paginated call per region covering
+/// every database (a read, no per-database fan-out).
+pub async fn fetch_engine_lifecycles(client: &RdsClient) -> std::result::Result<EngineLifecycles, String> {
+    let mut out = EngineLifecycles::default();
+    let mut pages = client.describe_db_major_engine_versions().into_paginator().send();
+    while let Some(page) = pages.next().await {
+        let page = page.map_err(|e| crate::error::sdk_error_message(&e))?;
+        for v in page.db_major_engine_versions() {
+            add_major_version(&mut out, v);
+        }
+    }
+    Ok(out)
+}
+
+/// The Overview "Support" row for a database: `(value, is_charged)`. Charged
+/// rows are drawn in the warning colour. None = nothing to say (no dates).
+pub fn support_row(
+    dates: Option<&EngineSupportDates>,
+    setting: Option<&str>,
+    today: chrono::NaiveDate,
+) -> Option<(String, bool)> {
+    let d = |x: chrono::NaiveDate| x.format("%Y-%m-%d").to_string();
+    Some(match dates?.status(setting, today) {
+        SupportStatus::Standard { ends: Some(end) } => (format!("standard support until {}", d(end)), false),
+        SupportStatus::Standard { ends: None } => ("standard support".to_string(), false),
+        SupportStatus::Extended { since, until } => {
+            let mut s = "Extended Support".to_string();
+            if let Some(since) = since {
+                s.push_str(&format!(" since {}", d(since)));
+            }
+            if let Some(until) = until {
+                s.push_str(&format!(", until {}", d(until)));
+            }
+            (s, true)
+        }
+        SupportStatus::EndedNoExtended { ended } => (
+            format!("standard support ended {}; Extended Support is off", d(ended)),
+            false,
+        ),
+    })
+}
+
+#[cfg(test)]
+mod support_tests {
+    use super::*;
+    use chrono::NaiveDate;
+
+    fn day(s: &str) -> NaiveDate {
+        NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap()
+    }
+
+    fn mysql_80() -> EngineSupportDates {
+        EngineSupportDates {
+            standard_end: Some(day("2026-07-31")),
+            extended_start: Some(day("2026-08-01")),
+            extended_end: Some(day("2029-07-31")),
+        }
+    }
+
+    #[test]
+    fn standard_support_names_its_end_and_is_not_charged() {
+        let row = support_row(Some(&mysql_80()), None, day("2026-03-01")).unwrap();
+        assert_eq!(row, ("standard support until 2026-07-31".to_string(), false));
+    }
+
+    #[test]
+    fn the_last_standard_day_is_still_standard() {
+        let st = mysql_80().status(None, day("2026-07-31"));
+        assert!(matches!(st, SupportStatus::Standard { .. }));
+        let st = mysql_80().status(None, day("2026-08-01"));
+        assert!(matches!(st, SupportStatus::Extended { .. }));
+    }
+
+    #[test]
+    fn extended_support_is_charged_and_shows_both_dates() {
+        // The default setting (open-source-rds-extended-support) and an
+        // absent one read the same once the dates say standard is over.
+        for setting in [None, Some("open-source-rds-extended-support")] {
+            let row = support_row(Some(&mysql_80()), setting, day("2026-12-12")).unwrap();
+            assert_eq!(row, ("Extended Support since 2026-08-01, until 2029-07-31".to_string(), true));
+        }
+    }
+
+    #[test]
+    fn extended_support_turned_off_is_not_a_charge() {
+        let row = support_row(Some(&mysql_80()), Some(EXTENDED_SUPPORT_OFF), day("2026-12-12")).unwrap();
+        assert!(!row.1);
+        assert!(row.0.contains("ended 2026-07-31"), "{row:?}");
+    }
+
+    #[test]
+    fn the_setting_alone_is_not_enough_in_standard_support() {
+        // EngineLifecycleSupport defaults to extended-support even while the
+        // version is still in standard support: no charge.
+        let row = support_row(Some(&mysql_80()), Some("open-source-rds-extended-support"), day("2026-01-01")).unwrap();
+        assert!(!row.1);
+    }
+
+    #[test]
+    fn a_missing_standard_end_falls_back_to_the_day_before_extended_starts() {
+        let d = EngineSupportDates { standard_end: None, extended_start: Some(day("2026-08-01")), extended_end: None };
+        assert_eq!(d.status(None, day("2026-07-31")), SupportStatus::Standard { ends: Some(day("2026-07-31")) });
+        assert!(matches!(d.status(None, day("2026-08-01")), SupportStatus::Extended { .. }));
+    }
+
+    #[test]
+    fn no_dates_means_no_row() {
+        assert_eq!(support_row(None, None, day("2026-01-01")), None);
+    }
+
+    fn table() -> EngineLifecycles {
+        let mut t = EngineLifecycles::default();
+        t.insert("mysql", "8.0", mysql_80());
+        t.insert("mysql", "5.7", EngineSupportDates { standard_end: Some(day("2024-02-29")), extended_start: Some(day("2024-03-01")), extended_end: None });
+        t.insert("postgres", "14", mysql_80());
+        t.insert("postgres", "1", EngineSupportDates { standard_end: Some(day("2000-01-01")), extended_start: None, extended_end: None });
+        t.insert("aurora-mysql", "5.7", mysql_80());
+        t
+    }
+
+    #[test]
+    fn a_full_version_finds_its_major_by_dotted_prefix() {
+        let t = table();
+        assert!(t.lookup("mysql", "8.0.35").is_some());
+        assert!(t.lookup("mysql", "5.7.44-rds.20240408").is_some());
+        assert!(t.lookup("aurora-mysql", "5.7.mysql_aurora.2.11.2").is_some());
+        assert!(t.lookup("postgres", "14.10").is_some());
+        // "14" must not match major "1", and a bare major matches itself.
+        assert_eq!(t.lookup("postgres", "14.10").unwrap().standard_end, Some(day("2026-07-31")));
+        assert!(t.lookup("postgres", "14").is_some());
+    }
+
+    #[test]
+    fn commercial_and_unlisted_engines_have_no_lifecycle() {
+        let t = table();
+        assert!(t.lookup("oracle-ee", "19.0.0.0.ru-2024-01.rur-2024-01.r1").is_none());
+        assert!(t.lookup("sqlserver-se", "15.00.4345.5.v1").is_none());
+        assert!(t.lookup("mysql", "9.9.1").is_none());
+        // Aurora MySQL 3 reports "8.0.mysql_aurora.3.05.2": not in this table.
+        assert!(t.lookup("aurora-mysql", "8.0.mysql_aurora.3.05.2").is_none());
+    }
+
+    #[test]
+    fn an_aurora_instance_reads_its_clusters_setting() {
+        // The instance carries the dates (same engine version as its cluster);
+        // the cluster supplies the setting.
+        let dates = mysql_80();
+        let off = support_row(Some(&dates), Some(EXTENDED_SUPPORT_OFF), day("2026-12-12")).unwrap();
+        let on = support_row(Some(&dates), Some("open-source-rds-extended-support"), day("2026-12-12")).unwrap();
+        assert!(!off.1 && on.1);
+    }
+}
 // ── RdsInstance ───────────────────────────────────────────────────────────────
 
 /// Render an SDK timestamp as `YYYY-MM-DD HH:MM:SS` (drop sub-seconds/zone).
@@ -627,6 +920,13 @@ pub struct RdsInstance {
     pub listed_as: RdsFamily,
     /// Set by the list load when a blue/green deployment names this ARN.
     pub blue_green: Option<RdsBlueGreen>,
+    /// Standard/Extended Support dates for this engine version, joined by the
+    /// list load from `DescribeDBMajorEngineVersions`. None for engines it
+    /// doesn't cover (commercial ones) or when that call failed.
+    pub support: Option<EngineSupportDates>,
+    /// `EngineLifecycleSupport` as the API reports it (RDS MySQL/PostgreSQL;
+    /// Aurora keeps it on the cluster).
+    pub lifecycle_setting: Option<String>,
     pub db_identifier: String,
     pub arn: String,
     pub db_instance_class: String,
@@ -915,6 +1215,8 @@ impl RdsInstance {
         Self {
             listed_as: RdsFamily::Rds,
             blue_green: None,
+            support: None,
+            lifecycle_setting: db.engine_lifecycle_support().map(str::to_string),
             db_identifier: db.db_instance_identifier().unwrap_or("").to_string(),
             arn: db.db_instance_arn().unwrap_or("").to_string(),
             db_instance_class: db.db_instance_class().unwrap_or("").to_string(),
@@ -1182,6 +1484,10 @@ pub struct RdsCluster {
     pub listed_as: RdsFamily,
     /// Set by the list load when a blue/green deployment names this ARN.
     pub blue_green: Option<RdsBlueGreen>,
+    /// See `RdsInstance::support`.
+    pub support: Option<EngineSupportDates>,
+    /// See `RdsInstance::lifecycle_setting`.
+    pub lifecycle_setting: Option<String>,
     pub cluster_identifier: String,
     pub arn: String,
     pub engine: String,
@@ -1267,6 +1573,8 @@ impl RdsCluster {
         Self {
             listed_as: RdsFamily::Rds,
             blue_green: None,
+            support: None,
+            lifecycle_setting: c.engine_lifecycle_support().map(str::to_string),
             cluster_identifier: c.db_cluster_identifier().unwrap_or("").to_string(),
             arn: c.db_cluster_arn().unwrap_or("").to_string(),
             engine: c.engine().unwrap_or("").to_string(),
