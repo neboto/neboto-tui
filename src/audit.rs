@@ -70,7 +70,7 @@ pub struct Check {
 
 /// The checks, in display order. The `facts: true` ones (#206) also read
 /// `AuditFacts`, which `r` fetches after the source lists land.
-static CHECKS: [Check; 26] = [
+static CHECKS: [Check; 27] = [
     Check {
         id: "sg-open-world",
         title: "Security group open to the world",
@@ -97,6 +97,15 @@ static CHECKS: [Check; 26] = [
         section: Some("Storage"),
         facts: false,
         run: check_rds_unencrypted,
+    },
+    Check {
+        id: "rds-extended-support",
+        title: "RDS database on, or near, paid Extended Support",
+        why: "Once a MySQL or PostgreSQL major version leaves standard support, RDS keeps it running on paid Extended Support: a per-vCPU-hour charge that rises each year. A database whose standard support ends within 90 days is listed at low severity, so the upgrade can be planned before the charge starts.",
+        sources: &[ServiceType::RDS],
+        section: Some("Overview"),
+        facts: false,
+        run: check_rds_extended_support,
     },
     Check {
         id: "rds-snapshot-unencrypted",
@@ -889,6 +898,52 @@ fn check_rds_unencrypted(check: &'static Check, input: &AuditInput, out: &mut Ve
                 "StorageEncrypted = false (cluster)".into(),
             ));
         }
+    }
+}
+
+/// Standard support ending within this many days is a low-severity heads-up.
+const SUPPORT_ENDS_SOON_DAYS: i64 = 90;
+
+fn check_rds_extended_support(check: &'static Check, input: &AuditInput, out: &mut Vec<AuditFinding>) {
+    use crate::aws::services::rds::{EngineSupportDates, SupportStatus};
+    let today = chrono::DateTime::from_timestamp(input.now_secs, 0)
+        .map(|d| d.date_naive())
+        .unwrap_or_default();
+    let mut judge = |r: &dyn Resource, version: String, dates: Option<&EngineSupportDates>, setting: Option<&str>| {
+        let Some(dates) = dates else { return };
+        match dates.status(setting, today) {
+            SupportStatus::Extended { since, until } => {
+                let mut reason = format!("{version} is on Extended Support");
+                if let Some(s) = since {
+                    reason.push_str(&format!(" since {s}"));
+                }
+                if let Some(u) = until {
+                    reason.push_str(&format!(", until {u}"));
+                }
+                out.push(AuditFinding::new(check, Severity::Medium, ServiceType::RDS, r, reason));
+            }
+            SupportStatus::Standard { ends: Some(end) } if (end - today).num_days() <= SUPPORT_ENDS_SOON_DAYS => {
+                let left = (end - today).num_days();
+                out.push(AuditFinding::new(
+                    check,
+                    Severity::Low,
+                    ServiceType::RDS,
+                    r,
+                    format!("{version}: standard support ends {end} (in {left} days)"),
+                ));
+            }
+            _ => {}
+        }
+    };
+    for db in input.of::<RdsInstance>(ServiceType::RDS) {
+        // A cluster member runs its cluster's version: reported once there.
+        if db.cluster_identifier.is_some() {
+            continue;
+        }
+        judge(db, format!("{} {}", db.engine, db.engine_version), db.support.as_ref(), db.lifecycle_setting.as_deref());
+    }
+    for c in input.of::<RdsCluster>(ServiceType::RDS) {
+        judge(c, format!("{} {}", c.engine, c.engine_version), c.support.as_ref(), c.lifecycle_setting.as_deref());
     }
 }
 
@@ -2006,6 +2061,72 @@ mod tests {
         let empty: Vec<Box<dyn Resource>> = Vec::new();
         let rows = rows_with(&[(ServiceType::ApiPortal, &empty)], None);
         assert!(rows.iter().all(|f| !f.check_id.starts_with("apiportal-")));
+    }
+
+    fn support(std_end: &str, ext_start: &str, ext_end: &str) -> crate::aws::services::rds::EngineSupportDates {
+        let d = |s: &str| chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap();
+        crate::aws::services::rds::EngineSupportDates {
+            standard_end: Some(d(std_end)),
+            extended_start: Some(d(ext_start)),
+            extended_end: Some(d(ext_end)),
+        }
+    }
+
+    fn db_with(
+        id: &str,
+        cluster: Option<&str>,
+        sup: Option<crate::aws::services::rds::EngineSupportDates>,
+    ) -> Box<dyn Resource> {
+        let mut db = RdsInstance::from_sdk(
+            &aws_sdk_rds::types::DbInstance::builder()
+                .db_instance_identifier(id)
+                .engine("mysql")
+                .engine_version("8.0.35")
+                .set_db_cluster_identifier(cluster.map(str::to_string))
+                .build(),
+        );
+        db.support = sup;
+        Box::new(db)
+    }
+
+    /// `rows_with` pins "now" to day 1000 after the epoch (1972-09-27).
+    #[test]
+    fn rds_extended_support_is_medium_and_ending_soon_is_low() {
+        let list = vec![
+            // Standard support ended 10 days before "now": charged.
+            db_with("charged", None, Some(support("1972-09-17", "1972-09-18", "1975-09-17"))),
+            // Ends in 30 days: heads-up.
+            db_with("soon", None, Some(support("1972-10-27", "1972-10-28", "1975-10-27"))),
+            // Ends in a year: nothing.
+            db_with("later", None, Some(support("1973-09-27", "1973-09-28", "1976-09-27"))),
+            // No lifecycle (commercial engine): nothing.
+            db_with("oracle", None, None),
+            // Cluster members are reported on the cluster, not twice.
+            db_with("member", Some("c1"), Some(support("1972-09-17", "1972-09-18", "1975-09-17"))),
+        ];
+        let rows = rows_with(&[(ServiceType::RDS, &list)], None);
+        let f: Vec<_> = findings(&rows).into_iter().filter(|f| f.0 == "rds-extended-support").collect();
+        assert_eq!(f.len(), 2, "{f:?}");
+        assert!(f.iter().any(|f| f.1 == Severity::Medium && f.2.contains("Extended Support since 1972-09-18")), "{f:?}");
+        assert!(f.iter().any(|f| f.1 == Severity::Low && f.2.contains("ends 1972-10-27")), "{f:?}");
+    }
+
+    #[test]
+    fn rds_extended_support_reads_a_clusters_own_setting() {
+        let mut c = RdsCluster::from_sdk(
+            &aws_sdk_rds::types::DbCluster::builder()
+                .db_cluster_identifier("c1")
+                .engine("aurora-mysql")
+                .engine_version("5.7.mysql_aurora.2.11.2")
+                .engine_lifecycle_support(crate::aws::services::rds::EXTENDED_SUPPORT_OFF)
+                .build(),
+        );
+        c.support = Some(support("1972-09-17", "1972-09-18", "1975-09-17"));
+        let off = vec![Box::new(c.clone()) as Box<dyn Resource>];
+        assert!(findings(&rows_with(&[(ServiceType::RDS, &off)], None)).iter().all(|f| f.0 != "rds-extended-support"));
+        c.lifecycle_setting = None;
+        let on = vec![Box::new(c) as Box<dyn Resource>];
+        assert!(findings(&rows_with(&[(ServiceType::RDS, &on)], None)).iter().any(|f| f.0 == "rds-extended-support"));
     }
 
     #[test]

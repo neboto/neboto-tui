@@ -30586,6 +30586,14 @@ impl App {
                         .rds_events
                         .get(&Self::rds_events_key(&db.db_identifier, false)),
                     self.lazy.rds_log_files.get(&db.db_identifier),
+                    chrono::Utc::now().date_naive(),
+                    db.cluster_identifier.as_deref().and_then(|cid| {
+                        self.resources
+                            .iter()
+                            .filter_map(|r| r.as_any().downcast_ref::<crate::aws::services::rds::RdsCluster>())
+                            .find(|c| c.cluster_identifier == cid)
+                            .and_then(|c| c.lifecycle_setting.as_deref())
+                    }),
                 );
             }
             if let Some(proxy) = resource
@@ -30630,6 +30638,7 @@ impl App {
                         .rds_events
                         .get(&Self::rds_events_key(&cluster.cluster_identifier, true)),
                     self.lazy.rds_cluster_endpoints.get(&cluster.cluster_identifier),
+                    chrono::Utc::now().date_naive(),
                 );
             }
             if let Some(lb) = resource

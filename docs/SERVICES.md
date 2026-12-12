@@ -1042,6 +1042,23 @@ the service you're touching.
   "Cluster"/"Source Cluster"/"Replication Source" → Clusters, "Snapshot" →
   Snapshots, "Parameter Group"/"Option Group"/"Subnet Group" → their
   sub-tabs, status suffixes stripped).
+- **RDS Extended Support** (#438) — the Overview `Support` row on instances and
+  clusters, and the `@audit` check `rds-extended-support`. One paginated
+  `DescribeDBMajorEngineVersions` per RDS-only load (before the instances; a
+  failure warns, never fatal) → `EngineLifecycles`, joined onto each row as
+  `support: Option<EngineSupportDates>` by `lookup(engine, version)` (longest
+  dotted-prefix major: `8.0.35`→`8.0`, `5.7.mysql_aurora.2.11.2`→`5.7`,
+  `14.10`→`14`). Dates live on the resource, so `@audit` stays a pure function
+  over warm caches. Only mysql/postgres/aurora-* are looked up; commercial
+  engines and MariaDB show nothing. `EngineLifecycleSupport` alone is NOT the
+  answer (it defaults to `…-extended-support` even in standard support): the
+  dates decide, and only `open-source-rds-extended-support-disabled` changes the
+  outcome (past standard end → "ended", not charged). "Today" is injected
+  (`EngineSupportDates::status`), never read inside. Aurora *instances* don't
+  carry the setting: the pane reads the sibling cluster's `lifecycle_setting`;
+  `@audit` skips cluster members and reports the cluster once. Charged row is
+  `⚠`-prefixed (warning colour). Audit: Medium when charged, Low when standard
+  support ends within 90 days.
 - **RDS Global** (Global sub-tab, key 8, #401) — `DescribeGlobalClusters` is the
   last best-effort phase of the RDS-only load (one call; a denial warns). Flat
   `details()`, no split pane: members are `primary · <region>` /
