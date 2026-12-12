@@ -1,4 +1,4 @@
-use crate::aws::region::Region;
+use crate::aws::region::{Home, Partition, Region};
 use crate::error::Result;
 use aws_config::SdkConfig;
 
@@ -16,10 +16,23 @@ pub struct AssumedOrgRole {
 
 /// Session policy pinned onto every assumed-role session — makes the
 /// credentials cryptographically read-only regardless of what the member
-/// role itself allows.
-const READONLY_POLICY_ARN: &str = "arn:aws:iam::aws:policy/ReadOnlyAccess";
+/// role itself allows. Partition-qualified (#432): China's copy of the
+/// managed policy is `arn:aws-cn:iam::aws:policy/ReadOnlyAccess`.
+fn readonly_policy_arn(partition: Partition) -> String {
+    format!("{}iam::aws:policy/ReadOnlyAccess", partition.arn_prefix())
+}
 
-/// Inline session policy layered *alongside* `READONLY_POLICY_ARN` for read
+/// The org access role's ARN in `account_id`, in `partition`.
+fn org_role_arn(partition: Partition, account_id: &str, role_name: &str) -> String {
+    format!("{}iam::{account_id}:role/{role_name}", partition.arn_prefix())
+}
+
+/// The partition an `SdkConfig`'s region belongs to (commercial when unset).
+fn config_partition(config: &SdkConfig) -> Partition {
+    Partition::of_region_name(config.region().map(|r| r.as_ref()).unwrap_or_default())
+}
+
+/// Inline session policy layered *alongside* `readonly_policy_arn` for read
 /// APIs the AWS-managed `ReadOnlyAccess` policy simply doesn't cover — an
 /// assumed session would otherwise fail them with "because no session policy
 /// allows …" even though the underlying role is admin (Control Tower's
@@ -158,13 +171,11 @@ impl AwsClients {
         // cache holds the temporary credentials until then), so a long-lived
         // browse session keeps working past the 1h default.
         if let (Some(role), false) = (&assumed_role, demo) {
-            let role_arn = format!(
-                "arn:aws:iam::{}:role/{}",
-                role.account_id, role.role_name
-            );
+            let partition = config_partition(&config);
+            let role_arn = org_role_arn(partition, &role.account_id, &role.role_name);
             let provider = aws_config::sts::AssumeRoleProvider::builder(role_arn)
                 .session_name("neboto-readonly")
-                .policy_arns(vec![READONLY_POLICY_ARN.to_string()])
+                .policy_arns(vec![readonly_policy_arn(partition)])
                 .policy(READONLY_SUPPLEMENT_POLICY)
                 .configure(&config)
                 .build()
@@ -264,6 +275,14 @@ impl AwsClients {
             env_profile: None,
             unsupported_region: None,
         }
+    }
+
+    /// A partition-global service's home in the current partition (#432):
+    /// `us-east-1` (or `us-west-2`) commercially, `cn-north*-1` in China.
+    /// Where the partition doesn't offer the service, the current region —
+    /// callers check `ServiceType::offered_in` before using such a client.
+    fn home(&self, home: Home) -> aws_sdk_ec2::config::Region {
+        self.region.partition().home(home).unwrap_or(self.region).to_sdk_region()
     }
 
     /// Get the current region
@@ -408,14 +427,15 @@ impl AwsClients {
         // missing role / denied sts:AssumeRole errors here (via the
         // From<SdkError> conversion → the real AWS message) instead of as an
         // opaque credentials failure on the first resource load.
-        let role_arn = format!("arn:aws:iam::{}:role/{}", account_id, role_name);
+        let partition = self.region.partition();
+        let role_arn = org_role_arn(partition, account_id, role_name);
         base.sts_client()
             .assume_role()
             .role_arn(&role_arn)
             .role_session_name("neboto-readonly")
             .policy_arns(
                 aws_sdk_sts::types::PolicyDescriptorType::builder()
-                    .arn(READONLY_POLICY_ARN)
+                    .arn(readonly_policy_arn(partition))
                     .build(),
             )
             .policy(READONLY_SUPPLEMENT_POLICY)
@@ -449,10 +469,11 @@ impl AwsClients {
         account_id: &str,
         role_name: &str,
     ) -> SdkConfig {
-        let role_arn = format!("arn:aws:iam::{}:role/{}", account_id, role_name);
+        let partition = config_partition(base);
+        let role_arn = org_role_arn(partition, account_id, role_name);
         let provider = aws_config::sts::AssumeRoleProvider::builder(role_arn)
             .session_name("neboto-readonly")
-            .policy_arns(vec![READONLY_POLICY_ARN.to_string()])
+            .policy_arns(vec![readonly_policy_arn(partition)])
             .policy(READONLY_SUPPLEMENT_POLICY)
             .configure(base)
             .build()
@@ -672,41 +693,41 @@ impl AwsClients {
         aws_sdk_ssm::Client::new(&self.config)
     }
 
-    /// Cost Explorer is a global service served from a single `us-east-1`
-    /// endpoint, so the client is pinned there regardless of the currently
-    /// selected region (mirrored by `ServiceType::is_global()` keying the cache
-    /// on `us-east-1`).
+    /// Cost Explorer is a global service served from one endpoint per
+    /// partition (`us-east-1`; China `cn-northwest-1`), so the client is pinned
+    /// to its home regardless of the selected region (`ServiceType::is_global()`
+    /// keys the cache on `us-east-1` — a key only).
     pub fn costexplorer_client(&self) -> aws_sdk_costexplorer::Client {
         let cfg = aws_sdk_costexplorer::config::Builder::from(&self.config)
-            .region(aws_sdk_costexplorer::config::Region::new("us-east-1"))
+            .region(self.home(Home::CostExplorer))
             .build();
         aws_sdk_costexplorer::Client::from_conf(cfg)
     }
 
-    /// AWS Budgets is a global service served from a single us-east-1
-    /// endpoint, like Cost Explorer.
+    /// AWS Budgets is a global service with one home per partition, like
+    /// Cost Explorer.
     pub fn budgets_client(&self) -> aws_sdk_budgets::Client {
         let cfg = aws_sdk_budgets::config::Builder::from(&self.config)
-            .region(aws_sdk_budgets::config::Region::new("us-east-1"))
+            .region(self.home(Home::Budgets))
             .build();
         aws_sdk_budgets::Client::from_conf(cfg)
     }
 
-    /// The Invoicing API is a global service served from a single us-east-1
-    /// endpoint, like Cost Explorer / Budgets.
+    /// The Invoicing API is a global service in `us-east-1`, like Cost
+    /// Explorer / Budgets. Not offered in China.
     pub fn invoicing_client(&self) -> aws_sdk_invoicing::Client {
         let cfg = aws_sdk_invoicing::config::Builder::from(&self.config)
-            .region(aws_sdk_invoicing::config::Region::new("us-east-1"))
+            .region(self.home(Home::Invoicing))
             .build();
         aws_sdk_invoicing::Client::from_conf(cfg)
     }
 
-    /// CloudFront is a global service served from a single us-east-1 endpoint;
-    /// pin the client there regardless of the selected region (mirrored by
-    /// ServiceType::is_global() keying the cache on us-east-1).
+    /// CloudFront is a global service with one home per partition (`us-east-1`;
+    /// China `cn-northwest-1`); pin the client there regardless of the
+    /// selected region.
     pub fn cloudfront_client(&self) -> aws_sdk_cloudfront::Client {
         let cfg = aws_sdk_cloudfront::config::Builder::from(&self.config)
-            .region(aws_sdk_cloudfront::config::Region::new("us-east-1"))
+            .region(self.home(Home::CloudFront))
             .build();
         aws_sdk_cloudfront::Client::from_conf(cfg)
     }
@@ -937,7 +958,7 @@ impl AwsClients {
 
     pub fn health_client(&self) -> aws_sdk_health::Client {
         let cfg = aws_sdk_health::config::Builder::from(&self.config)
-            .region(aws_sdk_health::config::Region::new("us-east-1"))
+            .region(self.home(Home::Health))
             .build();
         aws_sdk_health::Client::from_conf(cfg)
     }
@@ -946,39 +967,40 @@ impl AwsClients {
         aws_sdk_resourcegroups::Client::new(&self.config)
     }
 
-    /// Global Accelerator's control plane lives only in `us-west-2`; pin the
-    /// client there regardless of the selected region. (`is_global()` keys the
+    /// Global Accelerator's control plane lives only in `us-west-2` (not
+    /// offered in China); pin the client there regardless of the selected region. (`is_global()` keys the
     /// *cache* on us-east-1 — independent of this client region, both correct.)
     pub fn globalaccelerator_client(&self) -> aws_sdk_globalaccelerator::Client {
         let cfg = aws_sdk_globalaccelerator::config::Builder::from(&self.config)
-            .region(aws_sdk_globalaccelerator::config::Region::new("us-west-2"))
+            .region(self.home(Home::GlobalAccelerator))
             .build();
         aws_sdk_globalaccelerator::Client::from_conf(cfg)
     }
 
-    /// The AWS Support API (Trusted Advisor) is only served from `us-east-1`;
-    /// pin the client there regardless of the selected region. `is_global()`
+    /// The AWS Support API (Trusted Advisor) is served from one home per
+    /// partition (`us-east-1`; China `cn-north-1`); pin the client there. `is_global()`
     /// keys the cache on us-east-1 to match.
     pub fn support_client(&self) -> aws_sdk_support::Client {
         let cfg = aws_sdk_support::config::Builder::from(&self.config)
-            .region(aws_sdk_support::config::Region::new("us-east-1"))
+            .region(self.home(Home::Support))
             .build();
         aws_sdk_support::Client::from_conf(cfg)
     }
 
-    /// The newer Trusted Advisor API (Priority recommendations). Same
-    /// us-east-1 pinning as the Support API — org recommendations are global.
+    /// The newer Trusted Advisor API (Priority recommendations), `us-east-1`
+    /// — org recommendations are global. Not offered in China.
     pub fn trustedadvisor_client(&self) -> aws_sdk_trustedadvisor::Client {
         let cfg = aws_sdk_trustedadvisor::config::Builder::from(&self.config)
-            .region(aws_sdk_trustedadvisor::config::Region::new("us-east-1"))
+            .region(self.home(Home::TrustedAdvisor))
             .build();
         aws_sdk_trustedadvisor::Client::from_conf(cfg)
     }
 
-    /// WAFv2 CLOUDFRONT scope must use us-east-1 endpoint.
+    /// WAFv2 CLOUDFRONT scope lives in CloudFront's home (`us-east-1`; China
+    /// assumed `cn-northwest-1`, see `Home::WafCloudFront`).
     pub fn wafv2_cloudfront_client(&self) -> aws_sdk_wafv2::Client {
         let cfg = aws_sdk_wafv2::config::Builder::from(&self.config)
-            .region(aws_sdk_wafv2::config::Region::new("us-east-1"))
+            .region(self.home(Home::WafCloudFront))
             .build();
         aws_sdk_wafv2::Client::from_conf(cfg)
     }
@@ -1005,19 +1027,20 @@ impl AwsClients {
         aws_sdk_cloudwatchlogs::Client::from_conf(cfg)
     }
 
-    /// CloudWatch client pinned to us-east-1 (for global-scope metrics like WAF CLOUDFRONT).
+    /// CloudWatch client pinned to the WAF CLOUDFRONT home (`us-east-1`;
+    /// China `cn-northwest-1`) for its global-scope metrics.
     pub fn cloudwatch_us_east_1_client(&self) -> aws_sdk_cloudwatch::Client {
         let cfg = aws_sdk_cloudwatch::config::Builder::from(&self.config)
-            .region(aws_sdk_cloudwatch::config::Region::new("us-east-1"))
+            .region(self.home(Home::WafCloudFront))
             .build();
         aws_sdk_cloudwatch::Client::from_conf(cfg)
     }
 
-    /// CloudWatch client pinned to us-west-2 — Global Accelerator's home region,
+    /// CloudWatch client pinned to Global Accelerator's home (`us-west-2`),
     /// the only place it publishes `AWS/GlobalAccelerator` metrics.
     pub fn cloudwatch_us_west_2_client(&self) -> aws_sdk_cloudwatch::Client {
         let cfg = aws_sdk_cloudwatch::config::Builder::from(&self.config)
-            .region(aws_sdk_cloudwatch::config::Region::new("us-west-2"))
+            .region(self.home(Home::GlobalAccelerator))
             .build();
         aws_sdk_cloudwatch::Client::from_conf(cfg)
     }
@@ -1448,6 +1471,7 @@ fn mock_credentials() -> aws_sdk_ec2::config::Credentials {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::aws::service::ServiceType;
     use aws_credential_types::provider::ProvideCredentials;
     use std::io::Write;
 
@@ -1544,6 +1568,33 @@ mod tests {
 
         let creds = creds.expect("profile credentials resolve");
         assert_eq!(creds.access_key_id(), "AKIAFROMPROFILE");
+    }
+
+    /// #432: the ARNs an assume-role builds carry the session's partition —
+    /// China's role and its copy of the managed policy are `arn:aws-cn:`.
+    #[test]
+    fn assume_role_arns_follow_the_partition() {
+        assert_eq!(org_role_arn(Partition::Aws, "111122223333", "Audit"), "arn:aws:iam::111122223333:role/Audit");
+        assert_eq!(
+            org_role_arn(Partition::AwsCn, "444399054043", "OrganizationAccountAccessRole"),
+            "arn:aws-cn:iam::444399054043:role/OrganizationAccountAccessRole"
+        );
+        assert_eq!(readonly_policy_arn(Partition::Aws), "arn:aws:iam::aws:policy/ReadOnlyAccess");
+        assert_eq!(readonly_policy_arn(Partition::AwsCn), "arn:aws-cn:iam::aws:policy/ReadOnlyAccess");
+        let cn = SdkConfig::builder().region(Region::CnNorthwest1.to_sdk_region()).build();
+        assert_eq!(config_partition(&cn), Partition::AwsCn);
+        assert_eq!(config_partition(&SdkConfig::builder().build()), Partition::Aws);
+    }
+
+    /// #432: only Global Accelerator and Invoicing are missing from China.
+    #[test]
+    fn china_offers_every_service_but_two() {
+        let missing: Vec<_> = ServiceType::all()
+            .into_iter()
+            .filter(|s| !s.offered_in(Partition::AwsCn))
+            .collect();
+        assert_eq!(missing, vec![ServiceType::GlobalAccelerator, ServiceType::Invoices]);
+        assert!(ServiceType::all().iter().all(|s| s.offered_in(Partition::Aws)));
     }
 
     /// #431: a profile switch keeps the current region, except across a

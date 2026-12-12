@@ -314,6 +314,12 @@ See [`docs/MACROS.md`](docs/MACROS.md#keycast---show-keys-srckeycastrs). A new i
   region fan-out: [`docs/CACHING.md`](docs/CACHING.md).
 - **Global services** key the cache on `Region::UsEast1` (data doesn't vary by
   region). Client region and cache region are independent.
+- **Partitions** (#431, #432): never pin a client to a literal `"us-east-1"`
+  or build `arn:aws:` by hand — China (`aws-cn`) credentials are rejected
+  there. Pin to `Partition::home(Home::…)` (`src/aws/region.rs`; homes come
+  from the SDK's endpoint tests) and prefix ARNs with
+  `Partition::arn_prefix()`. A service a partition doesn't offer fails
+  `ServiceType::offered_in`, and loads say so without a request.
 - **A region switch keeps the cache** (it's region-keyed; only a profile/role
   switch replaces it).
 - **Variant key**: `CacheKey.variant` lets one service cache several result sets

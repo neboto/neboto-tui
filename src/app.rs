@@ -11787,6 +11787,23 @@ impl App {
             return;
         }
 
+        // A service this partition doesn't offer (Global Accelerator in
+        // China, #432): say so, no request — it could only be rejected.
+        if let Some(service) = self.current_service {
+            let partition = self.current_region.partition();
+            if !service.offered_in(partition) {
+                self.resources = Vec::new();
+                self.loading = false;
+                self.loading_progress = None;
+                self.loading_complete = true;
+                self.loading_started = false;
+                self.switching_region = None;
+                self.error_message =
+                    Some(format!("{} isn't offered in the {} partition", service.name(), partition.id()));
+                return;
+            }
+        }
+
         // Check cache first
         if let Some(service) = self.current_service {
             let variant = self.cache_variant(service);
@@ -14689,7 +14706,12 @@ impl App {
                 .map(|b| (b.account_id.clone(), b.name.clone()))
         });
         if let Some((account_id, name)) = target {
-            let arn = format!("arn:aws:budgets::{}:budget/{}", account_id, name);
+            let arn = format!(
+                "{}budgets::{}:budget/{}",
+                self.current_region.partition().arn_prefix(),
+                account_id,
+                name
+            );
             let client = self.aws_clients.budgets_client();
             self.trigger_lazy(
                 |app| &mut app.lazy.budget_tags,

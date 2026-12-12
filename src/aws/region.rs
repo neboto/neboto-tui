@@ -134,6 +134,64 @@ impl Partition {
     }
 }
 
+/// A service with one home region per partition rather than per region
+/// (#432). The homes are the SDK's own: each crate's generated endpoint
+/// tests (`src/config/endpoint.rs`, FIPS/DualStack off) resolve China to
+/// these signing regions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Home {
+    CostExplorer,
+    Budgets,
+    Invoicing,
+    CloudFront,
+    /// WAF's CLOUDFRONT scope (and its CloudWatch metrics). China: assumed
+    /// to follow CloudFront's own home — the SDK has no China case for it.
+    WafCloudFront,
+    Health,
+    /// The Support API (Trusted Advisor checks).
+    Support,
+    /// The newer Trusted Advisor API (organization recommendations).
+    TrustedAdvisor,
+    GlobalAccelerator,
+    /// Where CloudTrail records IAM's global events (IAM's endpoint region).
+    IamEvents,
+    /// Where CloudTrail records Organizations' events.
+    OrgEvents,
+}
+
+impl Partition {
+    /// The partition of a region **name** from an API or ARN — including
+    /// ones neboto has no `Region` variant for.
+    pub fn of_region_name(name: &str) -> Partition {
+        if name.starts_with("cn-") {
+            Partition::AwsCn
+        } else {
+            Partition::Aws
+        }
+    }
+
+    /// Where `home` lives in this partition; None when the partition doesn't
+    /// offer it (China has no Global Accelerator, Invoicing or Trusted
+    /// Advisor API).
+    pub fn home(self, home: Home) -> Option<Region> {
+        use Home::*;
+        match (self, home) {
+            (Partition::Aws, GlobalAccelerator) => Some(Region::UsWest2),
+            (Partition::Aws, _) => Some(Region::UsEast1),
+            (Partition::AwsCn, CostExplorer | Budgets | CloudFront | WafCloudFront | Health | OrgEvents) => {
+                Some(Region::CnNorthwest1)
+            }
+            (Partition::AwsCn, Support | IamEvents) => Some(Region::CnNorth1),
+            (Partition::AwsCn, Invoicing | TrustedAdvisor | GlobalAccelerator) => None,
+        }
+    }
+
+    /// `arn:<partition>:` — for the ARNs neboto builds itself.
+    pub fn arn_prefix(self) -> String {
+        format!("arn:{}:", self.id())
+    }
+}
+
 impl Region {
     pub fn partition(self) -> Partition {
         match self {
@@ -147,5 +205,32 @@ impl Region {
 impl std::fmt::Display for Region {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}", self.as_str())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// #432: every partition-global service has a commercial home, and the
+    /// China homes match the SDK's endpoint tests.
+    #[test]
+    fn partition_homes() {
+        use Home::*;
+        let cn = |h| Partition::AwsCn.home(h);
+        assert_eq!(cn(CostExplorer), Some(Region::CnNorthwest1));
+        assert_eq!(cn(Budgets), Some(Region::CnNorthwest1));
+        assert_eq!(cn(CloudFront), Some(Region::CnNorthwest1));
+        assert_eq!(cn(Health), Some(Region::CnNorthwest1));
+        assert_eq!(cn(OrgEvents), Some(Region::CnNorthwest1));
+        assert_eq!(cn(Support), Some(Region::CnNorth1));
+        assert_eq!(cn(IamEvents), Some(Region::CnNorth1));
+        assert_eq!(cn(GlobalAccelerator), None);
+        assert_eq!(cn(Invoicing), None);
+        assert_eq!(cn(TrustedAdvisor), None);
+        assert_eq!(Partition::Aws.home(GlobalAccelerator), Some(Region::UsWest2));
+        assert_eq!(Partition::Aws.home(Budgets), Some(Region::UsEast1));
+        assert_eq!(Partition::of_region_name("cn-northwest-1"), Partition::AwsCn);
+        assert_eq!(Partition::AwsCn.arn_prefix(), "arn:aws-cn:");
     }
 }

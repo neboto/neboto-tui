@@ -2526,7 +2526,14 @@ fn render_bucket_metadata(
     let mut rows = vec![
         ("Identity".to_string(), String::new()), // group header
         ("Bucket Name".to_string(), bucket.name.clone()),
-        ("Bucket ARN".to_string(), format!("arn:aws:s3:::{}", bucket.name)),
+        (
+            "Bucket ARN".to_string(),
+            format!(
+                "{}s3:::{}",
+                crate::aws::region::Partition::of_region_name(&bucket.region).arn_prefix(),
+                bucket.name
+            ),
+        ),
         ("Region".to_string(), bucket.region.clone()),
         (
             "Owner Account".to_string(),
