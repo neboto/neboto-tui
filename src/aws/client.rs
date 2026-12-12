@@ -1586,14 +1586,27 @@ mod tests {
         assert_eq!(config_partition(&SdkConfig::builder().build()), Partition::Aws);
     }
 
-    /// #432: only Global Accelerator and Invoicing are missing from China.
+    /// #432: the services China doesn't offer at all (AWS China's regional
+    /// services page + botocore's `aws-cn` endpoints). CodeArtifact is a
+    /// phase of `@code`, not a whole service, so it isn't in this list.
     #[test]
-    fn china_offers_every_service_but_two() {
+    fn china_offers_every_service_but_these() {
         let missing: Vec<_> = ServiceType::all()
             .into_iter()
             .filter(|s| !s.offered_in(Partition::AwsCn))
             .collect();
-        assert_eq!(missing, vec![ServiceType::GlobalAccelerator, ServiceType::Invoices]);
+        let mut expected = vec![
+            ServiceType::GlobalAccelerator,
+            ServiceType::Invoices,
+            ServiceType::Bedrock,
+            ServiceType::AgentCore,
+            ServiceType::ControlTower,
+        ];
+        let mut missing = missing;
+        let key = |s: &ServiceType| s.name().to_string();
+        missing.sort_by_key(key);
+        expected.sort_by_key(key);
+        assert_eq!(missing, expected);
         assert!(ServiceType::all().iter().all(|s| s.offered_in(Partition::Aws)));
     }
 

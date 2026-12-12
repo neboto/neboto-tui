@@ -201,13 +201,15 @@ impl ServiceType {
     /// one that isn't offered says so instead of making a call that can only
     /// fail.
     pub fn offered_in(&self, partition: crate::aws::region::Partition) -> bool {
-        use crate::aws::region::Home;
-        let home = match self {
-            ServiceType::GlobalAccelerator => Home::GlobalAccelerator,
-            ServiceType::Invoices => Home::Invoicing,
-            _ => return true,
-        };
-        partition.home(home).is_some()
+        use crate::aws::region::{Home, Regional};
+        match self {
+            ServiceType::GlobalAccelerator => partition.home(Home::GlobalAccelerator).is_some(),
+            ServiceType::Invoices => partition.home(Home::Invoicing).is_some(),
+            ServiceType::Bedrock => partition.offers(Regional::Bedrock),
+            ServiceType::AgentCore => partition.offers(Regional::AgentCore),
+            ServiceType::ControlTower => partition.offers(Regional::ControlTower),
+            _ => true,
+        }
     }
 
     pub fn is_global(&self) -> bool {

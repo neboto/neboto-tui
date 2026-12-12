@@ -159,7 +159,25 @@ pub enum Home {
     OrgEvents,
 }
 
+/// Regional services a partition doesn't offer at all (#432). China's list
+/// comes from AWS China's regional services page (amazonaws.cn, updated
+/// 2026-02-28) and botocore's `endpoints.json` `aws-cn` partition — none of
+/// these appear in either.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Regional {
+    Bedrock,
+    AgentCore,
+    /// AWS Control Tower, and Control Catalog with it.
+    ControlTower,
+    CodeArtifact,
+}
+
 impl Partition {
+    /// Whether this partition offers a regional service (see [`Regional`]).
+    pub fn offers(self, _service: Regional) -> bool {
+        self == Partition::Aws
+    }
+
     /// The partition of a region **name** from an API or ARN — including
     /// ones neboto has no `Region` variant for.
     pub fn of_region_name(name: &str) -> Partition {
@@ -232,5 +250,8 @@ mod tests {
         assert_eq!(Partition::Aws.home(Budgets), Some(Region::UsEast1));
         assert_eq!(Partition::of_region_name("cn-northwest-1"), Partition::AwsCn);
         assert_eq!(Partition::AwsCn.arn_prefix(), "arn:aws-cn:");
+        for r in [Regional::Bedrock, Regional::AgentCore, Regional::ControlTower, Regional::CodeArtifact] {
+            assert!(Partition::Aws.offers(r) && !Partition::AwsCn.offers(r), "{r:?}");
+        }
     }
 }
