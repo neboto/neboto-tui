@@ -100,7 +100,7 @@ static CHECKS: [Check; 27] = [
     },
     Check {
         id: "rds-extended-support",
-        title: "RDS database on Extended Support",
+        title: "RDS database on, or near, paid Extended Support",
         why: "Once a MySQL or PostgreSQL major version leaves standard support, RDS keeps it running on paid Extended Support: a per-vCPU-hour charge that rises each year. A database whose standard support ends within 90 days is listed at low severity, so the upgrade can be planned before the charge starts.",
         sources: &[ServiceType::RDS],
         section: Some("Overview"),
