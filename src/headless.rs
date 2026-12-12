@@ -117,19 +117,31 @@ async fn setup(cli: &Cli) -> Result<(Config, AwsClients), Failure> {
     let mut clients = AwsClients::new_with_endpoint(config.endpoint_url.clone())
         .await
         .map_err(|e| Failure::Error(format!("building AWS clients: {e}")))?;
+    if let Some(r) = clients.unsupported_region() {
+        eprintln!("neboto: warning: region {r} isn't supported by neboto yet");
+    }
     if let Some(name) = &config.default_region {
         let region = Region::from_str(name)
             .ok_or_else(|| Failure::Usage(format!("unknown region {name}")))?;
-        clients = clients
-            .switch_region(region)
-            .await
-            .map_err(|e| Failure::Error(format!("region {name}: {e}")))?;
+        // Config `default_region` never moves credentials across partitions
+        // (#431); an explicit `-r` does what it says.
+        if let Some(skip) = crate::app::startup_region_conflict(region, &clients, cli.region.is_some()) {
+            eprintln!("neboto: warning: {skip}");
+        } else {
+            clients = clients
+                .switch_region(region)
+                .await
+                .map_err(|e| Failure::Error(format!("region {name}: {e}")))?;
+        }
     }
     if let Some(profile) = &config.default_profile {
         clients = clients
             .switch_profile(profile.clone())
             .await
             .map_err(|e| Failure::Error(format!("profile {profile}: {e}")))?;
+        if let Some(r) = clients.unsupported_region() {
+            eprintln!("neboto: warning: profile {profile}'s region {r} isn't supported by neboto yet");
+        }
     }
     Ok((config, clients))
 }

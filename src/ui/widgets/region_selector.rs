@@ -1,4 +1,4 @@
-use crate::aws::region::Region;
+use crate::aws::region::{Partition, Region};
 use crate::search::fuzzy::FuzzyMatcher;
 use crate::ui::theme;
 use ratatui::{
@@ -27,6 +27,11 @@ pub struct RegionSelectorState {
     pub selected_index: usize,
     pub query: String,
     regions: Vec<Region>,
+    /// Only regions in this partition are offered (#431): the current
+    /// credentials can't sign for another partition's regions, so listing
+    /// China regions to a commercial session (or the reverse) only offers
+    /// a switch that fails. Set from the current region on `show`.
+    partition: Partition,
     /// List-area height recorded at render time (`Cell`: render only sees
     /// `&self`), so `Ctrl-d`/`Ctrl-u` page jumps scale with the actual popup.
     viewport: std::cell::Cell<u16>,
@@ -47,6 +52,7 @@ impl RegionSelectorState {
             selected_index: 0,
             query: String::new(),
             regions,
+            partition: Partition::Aws,
             viewport: std::cell::Cell::new(0),
         }
     }
@@ -54,9 +60,10 @@ impl RegionSelectorState {
     pub fn show(&mut self, current_region: Region) {
         self.visible = true;
         self.query.clear();
+        self.partition = current_region.partition();
         // Start on the current region (full list when query is empty).
         self.selected_index = self
-            .regions
+            .filtered()
             .iter()
             .position(|r| *r == current_region)
             .unwrap_or(0);
@@ -69,15 +76,17 @@ impl RegionSelectorState {
     /// Regions matching the current search query — fuzzy over the code and
     /// the display name, best match first (config `regions` order otherwise).
     pub fn filtered(&self) -> Vec<Region> {
+        let offered: Vec<Region> =
+            self.regions.iter().copied().filter(|r| r.partition() == self.partition).collect();
         if self.query.is_empty() {
-            return self.regions.clone();
+            return offered;
         }
         FuzzyMatcher::new()
-            .filter_fields(&self.query, &self.regions, |r| {
+            .filter_fields(&self.query, &offered, |r| {
                 vec![r.as_str(), r.display_name()]
             })
             .into_iter()
-            .map(|(idx, _)| self.regions[idx])
+            .map(|(idx, _)| offered[idx])
             .collect()
     }
 
@@ -314,12 +323,26 @@ mod tests {
         assert_eq!(s.selected_region(), Some(Region::ApSoutheast2));
     }
 
+    /// #431: a session only ever sees its own partition's regions.
+    #[test]
+    fn only_the_current_partitions_regions_are_offered() {
+        let mut s = RegionSelectorState::new();
+        s.show(Region::ApSoutheast2);
+        assert!(!s.filtered().contains(&Region::CnNorth1));
+        s.show(Region::CnNorth1);
+        assert_eq!(s.filtered(), vec![Region::CnNorth1, Region::CnNorthwest1]);
+        assert_eq!(s.selected_region(), Some(Region::CnNorth1));
+        s.show(Region::CnNorthwest1);
+        assert_eq!(s.selected_region(), Some(Region::CnNorthwest1));
+    }
+
     #[test]
     fn configured_regions_lead_the_list_once() {
         let state = RegionSelectorState::with_first(&[Region::ApSoutheast2, Region::UsEast1]);
         let all = state.filtered();
         assert_eq!(&all[..2], &[Region::ApSoutheast2, Region::UsEast1]);
-        assert_eq!(all.len(), Region::all().len());
+        let commercial = Region::all().into_iter().filter(|r| r.partition() == Partition::Aws).count();
+        assert_eq!(all.len(), commercial);
         assert_eq!(all.iter().filter(|r| **r == Region::UsEast1).count(), 1);
     }
 }

@@ -4,7 +4,12 @@ Moved out of the root `CLAUDE.md` so it loads only when needed. `src/config.rs`
 is the reference; this is the annotated list.
 
 - **`src/config.rs`**: TOML `Config` (`$NEBOTO_CONFIG` → XDG → `~/.neboto.toml`):
-  `default_service`/`default_region`/`default_profile`, `show_banner`,
+  `default_service`/`default_region`/`default_profile` (regions never cross a
+  **partition**, #431: a profile switch keeps the current region unless the
+  profile's own region is in another partition — China `aws-cn` vs
+  commercial — and lands there; `default_region` is skipped with a warning
+  when the default chain's region is in the other partition, though `-r`
+  still wins; the `R` picker lists only the current partition), `show_banner`,
   `endpoint_url`, `watch`/`watch_interval` (start in watch mode / its cadence),
   `detail_flat` (start in the flat all-section detail view),
   `log_wrap` (start log tail/search panes with long lines wrapped),

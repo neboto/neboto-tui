@@ -1645,6 +1645,30 @@ pub enum MessageLevel {
     Success,
     Error}
 
+/// Why config `default_region` must not apply at startup, if it mustn't:
+/// the default chain already resolved a region in **another partition**
+/// (`AWS_PROFILE` set to a China profile), and moving its credentials to a
+/// commercial region would only fail (#431). An explicit `-r` still wins.
+pub(crate) fn startup_region_conflict(
+    default_region: Region,
+    clients: &AwsClients,
+    explicit: bool,
+) -> Option<String> {
+    let chain = clients.current_region();
+    // Only a region the chain actually asked for — not the `us-east-1`
+    // fallback when nothing set one (the SDK config then has no region).
+    let asked = clients.sdk_config().region().is_some() && clients.unsupported_region().is_none();
+    (!explicit && asked && chain.partition() != default_region.partition())
+        .then(|| {
+            format!(
+                "default_region {} ignored: these credentials are in the {} partition ({})",
+                default_region.as_str(),
+                chain.partition().id(),
+                chain.as_str()
+            )
+        })
+}
+
 /// A load-phase failure that means "the endpoint doesn't implement this
 /// operation" rather than "something is wrong with the account". Only
 /// consulted while a custom endpoint (floci / LocalStack) is active — real
@@ -3394,15 +3418,30 @@ impl App {
         // endpoint), then layer the configured region + profile on top
         // (best-effort — a bad value is ignored, not fatal).
         let mut aws_clients = AwsClients::new_with_endpoint(config.endpoint_url.clone()).await?;
+        let mut region_warnings = Vec::new();
+        if let Some(r) = aws_clients.unsupported_region() {
+            region_warnings.push(format!("region {r} isn't supported by neboto yet"));
+        }
         if let Some(region) = config.default_region_typed() {
-            if let Ok(c) = aws_clients.switch_region(region).await {
+            if let Some(skip) = startup_region_conflict(region, &aws_clients, cli.region.is_some()) {
+                region_warnings.push(skip);
+            } else if let Ok(c) = aws_clients.switch_region(region).await {
                 aws_clients = c;
             }
         }
         if let Some(profile) = &config.default_profile {
             if let Ok(c) = aws_clients.switch_profile(profile.clone()).await {
+                if let Some(r) = c.unsupported_region() {
+                    region_warnings.push(format!("profile {profile}'s region {r} isn't supported by neboto yet"));
+                }
                 aws_clients = c;
             }
+        }
+        if !region_warnings.is_empty() {
+            let msg = region_warnings.join("; ");
+            config.load_warning = Some(match config.load_warning.take() {
+                Some(existing) => format!("{existing}; {msg}"),
+                None => msg});
         }
         let mut app = Self::from_parts(config, aws_clients)?;
         // Applied after construction, not through `apply_to` — resolving the
@@ -10555,13 +10594,28 @@ impl App {
                 if let Some(loc) = here {
                     self.record_captured(loc);
                 }
+                // A profile in another partition (China) lands in its own
+                // region (#431) — set before the reload so it loads there.
+                let new_region = new_clients.current_region();
+                let moved = (new_region != self.current_region).then_some(new_region);
+                let unsupported = new_clients.unsupported_region().map(str::to_string);
+                self.current_region = new_region;
                 self.install_new_clients(new_clients, event_tx);
-                self.success_message = Some(match &profile {
+                let mut done = match &profile {
                     Some(p) => format!("Switched to profile {}", p),
                     None => "Switched to the startup credentials".to_string(),
-                });
+                };
+                if let Some(r) = moved {
+                    done.push_str(&format!(", in {} ({} partition)", r.as_str(), r.partition().id()));
+                }
+                self.success_message = Some(done);
                 self.success_message_time = Some(Instant::now());
-                self.error_message = None;
+                self.error_message = unsupported.map(|r| {
+                    format!(
+                        "This profile's region {r} isn't supported by neboto yet — staying in {}",
+                        self.current_region.as_str()
+                    )
+                });
                 self.resume_credential_restore(true, event_tx);
                 Ok(())
             }

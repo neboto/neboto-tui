@@ -73,6 +73,11 @@ pub struct AwsClients {
     /// navigation only: it names the session a saved place belongs to, so
     /// `AWS_PROFILE=prod neboto` and `-p prod` are the same session.
     env_profile: Option<String>,
+    /// The region the profile / environment asked for when neboto doesn't
+    /// know it (a new region, GovCloud), so the app can say so instead of
+    /// silently showing `us-east-1` (#431). The SDK config keeps that region
+    /// for its requests — only neboto's own `region` falls back.
+    unsupported_region: Option<String>,
 }
 
 impl AwsClients {
@@ -177,8 +182,13 @@ impl AwsClients {
             _ => None,
         };
 
+        let asked = config.region().map(|r| r.as_ref().to_string());
+        let unsupported_region = match region {
+            Some(_) => None,
+            None => asked.clone().filter(|r| Region::from_str(r).is_none()),
+        };
         let region = region
-            .or_else(|| config.region().and_then(Region::from_sdk_region))
+            .or_else(|| asked.as_deref().and_then(Region::from_str))
             .unwrap_or(Region::UsEast1);
 
         super::debug_log::session(
@@ -197,6 +207,7 @@ impl AwsClients {
             assumed_role,
             prompting_credentials,
             env_profile,
+            unsupported_region,
         })
     }
 
@@ -251,12 +262,19 @@ impl AwsClients {
             assumed_role: None,
             prompting_credentials: false,
             env_profile: None,
+            unsupported_region: None,
         }
     }
 
     /// Get the current region
     pub fn current_region(&self) -> Region {
         self.region
+    }
+
+    /// The configured region neboto doesn't support, if that's what this
+    /// build fell back from (see the field).
+    pub fn unsupported_region(&self) -> Option<&str> {
+        self.unsupported_region.as_deref()
     }
 
     /// The underlying `SdkConfig`. Exposed so a service can build clients pinned
@@ -327,14 +345,34 @@ impl AwsClients {
             assumed_role: self.assumed_role.clone(),
             prompting_credentials: self.prompting_credentials,
             env_profile: self.env_profile.clone(),
+            unsupported_region: None,
         }
     }
 
-    /// Switch to a different profile, keeping the current region + endpoint.
+    /// Switch to a different profile, keeping the current region + endpoint —
+    /// unless the profile's own region is in another **partition** (#431):
+    /// China (`aws-cn`) credentials only work on China endpoints, so a profile
+    /// set to `cn-north-1` lands there rather than signing for the current
+    /// commercial region (and back). Within a partition the current region
+    /// stays, as it always has. A profile region neboto doesn't know keeps the
+    /// current region and is reported through `unsupported_region`.
     /// Drops any assumed role — picking a profile is an explicit credential
     /// change that supersedes the cross-account hop.
     pub async fn switch_profile(&self, profile: String) -> Result<Self> {
-        Self::build(Some(profile), Some(self.region), self.endpoint_url.clone(), None).await
+        // Only the profile file's `region` (following `source_profile`) —
+        // not the SDK's whole region chain, which would also try the EC2
+        // metadata service and stall every `P` off EC2.
+        use aws_config::meta::region::ProvideRegion;
+        let own = aws_config::profile::ProfileFileRegionProvider::builder()
+            .profile_name(&profile)
+            .build()
+            .region()
+            .await
+            .map(|r| r.to_string());
+        let (region, unsupported) = region_after_profile_switch(self.region, own.as_deref());
+        let mut clients = Self::build(Some(profile), Some(region), self.endpoint_url.clone(), None).await?;
+        clients.unsupported_region = unsupported;
+        Ok(clients)
     }
 
     /// Assume `role_name` in a member account (the Organizations `s` action),
@@ -1370,6 +1408,20 @@ fn resolve_endpoint(explicit: Option<String>) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
+/// The profile-switch region rule (#431): keep `current` unless the
+/// profile's own region is a known one in another partition. Also returns
+/// the profile's region when neboto doesn't know it, to report.
+fn region_after_profile_switch(current: Region, profile_region: Option<&str>) -> (Region, Option<String>) {
+    match profile_region {
+        None => (current, None),
+        Some(name) => match Region::from_str(name) {
+            Some(r) if r.partition() != current.partition() => (r, None),
+            Some(_) => (current, None),
+            None => (current, Some(name.to_string())),
+        },
+    }
+}
+
 /// Whether a custom endpoint signs with the user's configured credentials
 /// (the SDK's normal lookup) instead of `mock_credentials` (#426). Any one
 /// deliberate signal is enough: static keys in the environment, a profile
@@ -1492,6 +1544,25 @@ mod tests {
 
         let creds = creds.expect("profile credentials resolve");
         assert_eq!(creds.access_key_id(), "AKIAFROMPROFILE");
+    }
+
+    /// #431: a profile switch keeps the current region, except across a
+    /// partition — China credentials only work on China endpoints.
+    #[test]
+    fn a_profile_switch_crosses_partitions_only_when_it_must() {
+        use Region::*;
+        // No region on the profile, or one in the same partition: stay put.
+        assert_eq!(region_after_profile_switch(ApSoutheast2, None), (ApSoutheast2, None));
+        assert_eq!(region_after_profile_switch(ApSoutheast2, Some("us-east-1")), (ApSoutheast2, None));
+        assert_eq!(region_after_profile_switch(CnNorth1, Some("cn-northwest-1")), (CnNorth1, None));
+        // Another partition: land in the profile's region, both directions.
+        assert_eq!(region_after_profile_switch(ApSoutheast2, Some("cn-north-1")), (CnNorth1, None));
+        assert_eq!(region_after_profile_switch(CnNorthwest1, Some("eu-west-1")), (EuWest1, None));
+        // A region neboto doesn't know: stay, and report it.
+        assert_eq!(
+            region_after_profile_switch(UsEast1, Some("us-gov-west-1")),
+            (UsEast1, Some("us-gov-west-1".to_string()))
+        );
     }
 
     /// #426: a custom endpoint signs with configured credentials only on a

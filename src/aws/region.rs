@@ -110,9 +110,37 @@ define_regions! {
     MeCentral1 => "me-central-1" => "Middle East (UAE)",
     IlCentral1 => "il-central-1" => "Israel (Tel Aviv)",
     MxCentral1 => "mx-central-1" => "Mexico (Central)",
-    // CnNorth1 => "cn-north-1" => "China (Beijing)",
-    // CnNorthwest1 => "cn-northwest-1" => "China (Ningxia)",
+    CnNorth1 => "cn-north-1" => "China (Beijing)",
+    CnNorthwest1 => "cn-northwest-1" => "China (Ningxia)",
     SaEast1 => "sa-east-1" => "South America (São Paulo)",
+}
+
+/// The AWS partition a region lives in (#431). Credentials only work inside
+/// their own partition: China (`aws-cn`) keys sent to a commercial endpoint
+/// fail with `InvalidToken` / `InvalidClientTokenId`, and the other way round.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Partition {
+    Aws,
+    AwsCn,
+}
+
+impl Partition {
+    /// The partition id as it appears in ARNs (`arn:aws-cn:…`).
+    pub fn id(self) -> &'static str {
+        match self {
+            Partition::Aws => "aws",
+            Partition::AwsCn => "aws-cn",
+        }
+    }
+}
+
+impl Region {
+    pub fn partition(self) -> Partition {
+        match self {
+            Region::CnNorth1 | Region::CnNorthwest1 => Partition::AwsCn,
+            _ => Partition::Aws,
+        }
+    }
 }
 
 /// Implement Display trait so we can use {} in format strings
