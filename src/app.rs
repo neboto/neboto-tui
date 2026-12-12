@@ -31464,6 +31464,9 @@ impl App {
     /// ("Opened “VPC security groups” in the browser"). The test build
     /// records the URL instead of spawning anything.
     pub(crate) fn open_url(&mut self, url: &str, what: &str) {
+        // Console links are built commercial; in China they go to
+        // console.amazonaws.cn (#432) — converted here, where every link leaves.
+        let url = &crate::aws::console::for_region(url, self.current_region);
         self.last_opened_url = Some(url.to_string());
         let done = if what.is_empty() { "Opened in browser".to_string() } else { format!("Opened {what} in the browser") };
         #[cfg(test)]
