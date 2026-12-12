@@ -68,6 +68,20 @@ the service you're touching.
   inactive *local* analyzer is still a finding anywhere. RDS snapshot sharing
   facts are keyed `instance:<id>` / `cluster:<id>` (`rds_snapshot_key`): the
   two kinds can share an identifier.
+  **`iam-oidc-trust-open`** (#436, `src/audit/oidc_trust.rs`, also feeds the
+  IAM role pane's Trust Policy summary): parses `IamRole.trust_policy_raw`
+  (list-time, no calls). Per Allow + `sts:AssumeRoleWithWebIdentity` +
+  non-SAML Federated principal, a statement is restricted only by a
+  `StringEquals`/`StringEqualsIgnoreCase`/`StringLike` (optionally
+  `ForAnyValue:`) condition on an accepted claim with no wildcard-only value
+  (`*`, `repo:*`). `...IfExists`, `ForAllValues:` and negated operators never
+  count. Accepted claims come from IAM's identity-provider-controls page
+  (`id_roles_providers_oidc_secure-by-default.html`): `aud` for Cognito,
+  Pulumi, Vercel, sandboxes.cloud; GitHub `sub` or `job_workflow_ref`;
+  `sts:RoleSessionName` for Azure Sentinel; `sub` for the rest listed there;
+  for any provider not on the page, any claim except `aud`/`oaud`/`azp`/`iss`.
+  Update the `PROVIDERS` table when AWS adds one. `sts:RoleAuthorizedByIdp`
+  is shown in the pane but deliberately **not** counted as a restriction.
   Row ids are `check:resource-id` (unique per finding, stable across `r`); the
   list's second column is `list_note` via `resource_list::id_cell`. `⏎` jumps
   through `jump_to_cached_resource` (list row, or the pane's `Resource ID`

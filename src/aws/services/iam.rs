@@ -455,7 +455,7 @@ fn fmt_datetime(dt: Option<&aws_sdk_iam::primitives::DateTime>) -> Option<String
 }
 
 /// Percent-decode a URL-encoded string (IAM returns policy documents this way).
-fn percent_decode(input: &str) -> String {
+pub(crate) fn percent_decode(input: &str) -> String {
     let bytes = input.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;

@@ -15,13 +15,14 @@ use crate::aws::service::ServiceType;
 use crate::aws::services::apiportal::ApiInventoryItem;
 use crate::aws::services::ec2::{Ami, EbsSnapshot, EbsVolume, Ec2Instance, SecurityGroup, SgRule};
 use crate::aws::services::eks::EksCluster;
-use crate::aws::services::iam::{AccessAnalyzerFinding, IamAccountSettings, IamUser};
+use crate::aws::services::iam::{AccessAnalyzerFinding, IamAccountSettings, IamRole, IamUser};
 use crate::aws::services::rds::{RdsCluster, RdsInstance, RdsSnapshot};
 use crate::aws::services::kms::KmsKey;
 use crate::aws::services::s3::{PublicAccessBlockConfig, S3Bucket};
 use crate::aws::services::vpc::VpcSecurityGroup;
 
 mod facts;
+pub mod oidc_trust;
 pub use facts::{fetch as fetch_facts, AuditFacts, FactTargets};
 use facts::{Fact, Gap, PerResource};
 
@@ -70,7 +71,7 @@ pub struct Check {
 
 /// The checks, in display order. The `facts: true` ones (#206) also read
 /// `AuditFacts`, which `r` fetches after the source lists land.
-static CHECKS: [Check; 26] = [
+static CHECKS: [Check; 27] = [
     Check {
         id: "sg-open-world",
         title: "Security group open to the world",
@@ -310,6 +311,15 @@ static CHECKS: [Check; 26] = [
         section: None,
         facts: true,
         run: check_rds_snapshot_sharing,
+    },
+    Check {
+        id: "iam-oidc-trust-open",
+        title: "OIDC role trust doesn't limit the identity",
+        why: "A web-identity trust policy that only checks the audience (or a wildcard subject) lets any identity from a shared provider assume the role: a GitHub role checking only `aud` can be assumed from any GitHub repository. IAM refuses such policies for providers it recognises, but only when a role is created or its trust policy edited, so older roles and private providers slip through. Add a `sub` (or GitHub `job_workflow_ref`) condition with StringEquals/StringLike; `...IfExists` doesn't count.",
+        sources: &[ServiceType::IAM],
+        section: Some("Trust Policy"),
+        facts: false,
+        run: check_iam_oidc_trust,
     },
 ];
 
@@ -1392,6 +1402,26 @@ fn check_kms_rotation(check: &'static Check, input: &AuditInput, out: &mut Vec<A
 const DAY: i64 = 86_400;
 const KEY_MAX_AGE_DAYS: i64 = 90;
 
+fn check_iam_oidc_trust(check: &'static Check, input: &AuditInput, out: &mut Vec<AuditFinding>) {
+    for role in input.of::<IamRole>(ServiceType::IAM) {
+        let Some(raw) = role.trust_policy_raw.as_deref() else { continue };
+        let open: Vec<_> = oidc_trust::analyze(raw).into_iter().filter(|t| t.open_reason.is_some()).collect();
+        let Some(first) = open.first() else { continue };
+        let mut f = AuditFinding::new(
+            check,
+            Severity::High,
+            ServiceType::IAM,
+            role,
+            format!("{}: {}", first.provider, first.open_reason.as_deref().unwrap_or_default()),
+        );
+        f.evidence = open
+            .iter()
+            .map(|t| format!("{} — {}", t.provider, t.open_reason.as_deref().unwrap_or_default()))
+            .collect();
+        out.push(f);
+    }
+}
+
 fn check_user_console_mfa(check: &'static Check, input: &AuditInput, out: &mut Vec<AuditFinding>) {
     let creds = &facts(input).iam_users;
     let users: Vec<&IamUser> = input.of::<IamUser>(ServiceType::IAM).collect();
@@ -2006,6 +2036,42 @@ mod tests {
         let empty: Vec<Box<dyn Resource>> = Vec::new();
         let rows = rows_with(&[(ServiceType::ApiPortal, &empty)], None);
         assert!(rows.iter().all(|f| !f.check_id.starts_with("apiportal-")));
+    }
+
+    fn role(name: &str, trust: &str) -> Box<dyn Resource> {
+        Box::new(IamRole {
+            role_name: name.into(),
+            arn: format!("arn:aws:iam::1:role/{name}"),
+            role_id: name.to_uppercase(),
+            path: "/".into(),
+            create_date: None,
+            max_session_duration: None,
+            description: None,
+            trust_policy_raw: Some(trust.into()),
+            tags: HashMap::new(),
+        })
+    }
+
+    fn gh_trust(cond: &str) -> String {
+        format!(
+            r#"{{"Statement":[{{"Effect":"Allow","Action":"sts:AssumeRoleWithWebIdentity","Principal":{{"Federated":"arn:aws:iam::1:oidc-provider/token.actions.githubusercontent.com"}},"Condition":{cond}}}]}}"#
+        )
+    }
+
+    #[test]
+    fn oidc_trust_flags_only_roles_that_dont_limit_the_identity() {
+        let roles = vec![
+            role("aud-only", &gh_trust(r#"{"StringEquals":{"token.actions.githubusercontent.com:aud":"sts.amazonaws.com"}}"#)),
+            role("pinned", &gh_trust(r#"{"StringLike":{"token.actions.githubusercontent.com:sub":"repo:org/app:*"}}"#)),
+            role("ec2", r#"{"Statement":[{"Effect":"Allow","Action":"sts:AssumeRole","Principal":{"Service":"ec2.amazonaws.com"}}]}"#),
+        ];
+        let rows = rows_with(&[(ServiceType::IAM, &roles)], None);
+        let f: Vec<_> = findings(&rows).into_iter().filter(|f| f.0 == "iam-oidc-trust-open").collect();
+        assert_eq!(f.len(), 1, "{f:?}");
+        assert_eq!(f[0].1, Severity::High);
+        let row = rows.iter().find(|r| r.check_id == "iam-oidc-trust-open" && r.is_finding()).unwrap();
+        assert_eq!(row.resource_name, "aud-only");
+        assert_eq!(row.section, Some("Trust Policy"));
     }
 
     #[test]

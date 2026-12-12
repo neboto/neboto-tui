@@ -773,8 +773,51 @@ fn iam_role_instance_profile_rows(profiles: &[(String, String)]) -> Vec<(String,
     rows
 }
 
+/// A short read of the role's OIDC web-identity statements (provider,
+/// audience, subject conditions, `sts:RoleAuthorizedByIdp`) for the top of the
+/// Trust Policy section. Empty when the trust policy has none.
+/// The provider row is `("  Provider", arn)`, which `⏎` jumps on.
+fn iam_role_web_identity_rows(role: &IamRole) -> Vec<(String, String)> {
+    use crate::audit::oidc_trust::{analyze, ClaimCondition};
+    let trusts = role.trust_policy_raw.as_deref().map(analyze).unwrap_or_default();
+    let cond = |c: &ClaimCondition| format!("{}  {}", c.operator, c.values.join(", "));
+    let mut rows = Vec::new();
+    for t in &trusts {
+        rows.push(("Web Identity".to_string(), String::new()));
+        rows.push((String::new(), String::new()));
+        rows.push(("  Provider".to_string(), t.provider_arn.clone()));
+        let aud: Vec<_> = t.claims.iter().filter(|c| c.claim == "aud").collect();
+        if aud.is_empty() {
+            rows.push(("  Audience".to_string(), "— (not checked)".to_string()));
+        }
+        for c in aud {
+            rows.push(("  Audience".to_string(), cond(c)));
+        }
+        let subject: Vec<_> = t.claims.iter().filter(|c| c.claim != "aud").collect();
+        if subject.is_empty() {
+            rows.push(("  Subject".to_string(), "— (not checked)".to_string()));
+        }
+        for c in subject {
+            rows.push((format!("  {}", c.claim), cond(c)));
+        }
+        for c in &t.authorized_by_idp {
+            rows.push(("  sts:RoleAuthorizedByIdp".to_string(), cond(c)));
+        }
+        match &t.open_reason {
+            Some(r) => rows.push((format!("  ⚠ {r}"), String::new())),
+            None => rows.push(("  ✓ the identity is restricted".to_string(), String::new())),
+        }
+        rows.push((String::new(), String::new()));
+    }
+    if !rows.is_empty() {
+        rows.push(("Trust Policy".to_string(), String::new()));
+    }
+    rows
+}
+
 pub(super) fn iam_role_trust_policy_lines(role: &IamRole) -> Vec<(String, String)> {
     let mut rows = vec![("".to_string(), "".to_string())];
+    rows.extend(iam_role_web_identity_rows(role));
     let doc = role
         .trust_policy_raw
         .as_deref()
