@@ -244,9 +244,11 @@ async fn audit_loads_its_sources_and_reports_worst_first() {
         .filter(|f| f.is_finding())
         .map(|f| (f.severity.label(), f.check_id, f.resource_name.as_str()))
         .collect();
-    assert_eq!(found[0], ("high", "sg-open-world", "web-sg"), "{found:?}");
+    assert_eq!(found[0].0, "high", "{found:?}");
+    assert!(found.contains(&("high", "sg-open-world", "web-sg")), "{found:?}");
     assert!(found.contains(&("low", "sg-open-world", "storefront-alb-sg")), "{found:?}");
     assert!(found.contains(&("medium", "ec2-imdsv1", "web-2")), "{found:?}");
+    assert!(found.contains(&("high", "iam-oidc-trust-open", "ci-preview-deploy")), "{found:?}");
     // Account facts and per-resource reads (#206) ran too.
     assert!(found.contains(&("medium", "iam-access-key-old", "deploy-bot")), "{found:?}");
     assert!(found.contains(&("medium", "guardduty-off", "GuardDuty (us-east-1)")), "{found:?}");
@@ -270,7 +272,7 @@ async fn audit_loads_its_sources_and_reports_worst_first() {
         serde_json::from_str(&render_audit("us-east-1", &rows, OutputFormat::Json)).unwrap();
     assert_eq!(json["schema"], SCHEMA);
     assert_eq!(json["count"], found.len());
-    assert_eq!(json["findings"][0]["check"], "sg-open-world");
+    assert_eq!(json["findings"][0]["check"], "iam-oidc-trust-open");
 }
 
 #[test]
