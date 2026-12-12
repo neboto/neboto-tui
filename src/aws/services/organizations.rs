@@ -322,10 +322,7 @@ impl AwsService for OrganizationsService {
                             account_id: account_id.clone(),
                             account_name: a.name().unwrap_or_default().to_string(),
                             email: a.email().unwrap_or_default().to_string(),
-                            status: a
-                                .status()
-                                .map(|s| s.as_str().to_string())
-                                .unwrap_or_default(),
+                            status: account_state(a.state(), a.status()).unwrap_or_default(),
                             services,
                             tags: HashMap::new(),
                         }) as Box<dyn Resource>);
@@ -456,6 +453,28 @@ pub struct OrgAccount {
     pub tags: HashMap<String, String>,
 }
 
+/// An account's lifecycle state: `State` (ACTIVE, SUSPENDED,
+/// PENDING_ACTIVATION, PENDING_CLOSURE, CLOSED), falling back to the
+/// `Status` field AWS retired on 2026-09-09 (#435). Used for every
+/// Organizations shape that carries both (`Account`,
+/// `DelegatedAdministrator`), so nothing reads `status()` directly.
+pub fn account_state(
+    state: Option<&aws_sdk_organizations::types::AccountState>,
+    status: Option<&aws_sdk_organizations::types::AccountStatus>,
+) -> Option<String> {
+    state
+        .map(|s| s.as_str().to_string())
+        .or_else(|| status.map(|s| s.as_str().to_string()))
+        .filter(|s| !s.is_empty())
+}
+
+/// Whether an account in this state is (or is becoming) gone: suspended,
+/// closing or closed. Kept separate from "not ACTIVE" because
+/// PENDING_ACTIVATION is a new account, not a dead one.
+pub fn account_state_is_gone(state: &str) -> bool {
+    matches!(state, "SUSPENDED" | "PENDING_CLOSURE" | "CLOSED")
+}
+
 impl OrgAccount {
     pub fn from_sdk(a: &aws_sdk_organizations::types::Account) -> Self {
         Self {
@@ -463,10 +482,7 @@ impl OrgAccount {
             arn: a.arn().unwrap_or_default().to_string(),
             account_name: a.name().unwrap_or_default().to_string(),
             email: a.email().unwrap_or_default().to_string(),
-            status: a
-                .status()
-                .map(|s| s.as_str().to_string())
-                .unwrap_or_else(|| "—".to_string()),
+            status: account_state(a.state(), a.status()).unwrap_or_else(|| "—".to_string()),
             joined_method: a.joined_method().map(|m| m.as_str().to_string()),
             joined_timestamp: a.joined_timestamp().map(|d| fmt_epoch_secs(d.secs())),
             tags: HashMap::new(),
@@ -1447,9 +1463,7 @@ pub async fn fetch_org_ou_details(client: OrgClient, ou_id: String) -> Result<Or
                         account_id: a.id().unwrap_or_default().to_string(),
                         account_name: a.name().unwrap_or_default().to_string(),
                         email: a.email().unwrap_or_default().to_string(),
-                        status: a
-                            .status()
-                            .map(|s| s.as_str().to_string())
+                        status: account_state(a.state(), a.status())
                             .unwrap_or_else(|| "—".to_string()),
                     });
                 }
@@ -1597,6 +1611,55 @@ fn epoch_days_to_ymd(mut days: i64) -> (i32, u8, u8) {
 
 fn is_leap(y: i32) -> bool {
     (y % 4 == 0 && y % 100 != 0) || y % 400 == 0
+}
+
+#[cfg(test)]
+mod account_state_tests {
+    use super::*;
+    use aws_sdk_organizations::types::{Account, AccountState, AccountStatus, DelegatedAdministrator};
+
+    #[test]
+    fn state_wins_and_status_is_the_fallback() {
+        // State only: what AWS sends once Status is retired.
+        let a = Account::builder().id("1").state(AccountState::Active).build();
+        assert_eq!(OrgAccount::from_sdk(&a).status, "ACTIVE");
+        // Status only: an older response.
+        let a = Account::builder().id("1").status(AccountStatus::Suspended).build();
+        assert_eq!(OrgAccount::from_sdk(&a).status, "SUSPENDED");
+        // Both: State wins (a closed account used to read SUSPENDED).
+        let a = Account::builder()
+            .id("1")
+            .state(AccountState::Closed)
+            .status(AccountStatus::Suspended)
+            .build();
+        assert_eq!(OrgAccount::from_sdk(&a).status, "CLOSED");
+        // Neither.
+        assert_eq!(OrgAccount::from_sdk(&Account::builder().id("1").build()).status, "—");
+    }
+
+    #[test]
+    fn a_state_only_account_can_still_be_assumed_into() {
+        let a = Account::builder().id("2").state(AccountState::Active).build();
+        assert!(org_assume_eligible(&OrgAccount::from_sdk(&a), Some("1")));
+        let a = Account::builder().id("2").state(AccountState::PendingActivation).build();
+        assert!(!org_assume_eligible(&OrgAccount::from_sdk(&a), Some("1")));
+    }
+
+    #[test]
+    fn delegated_admins_carry_state_too() {
+        let d = DelegatedAdministrator::builder().state(AccountState::PendingClosure).build();
+        assert_eq!(account_state(d.state(), d.status()).as_deref(), Some("PENDING_CLOSURE"));
+    }
+
+    #[test]
+    fn gone_means_suspended_closing_or_closed() {
+        for s in ["SUSPENDED", "PENDING_CLOSURE", "CLOSED"] {
+            assert!(account_state_is_gone(s), "{s}");
+        }
+        for s in ["ACTIVE", "PENDING_ACTIVATION", "—"] {
+            assert!(!account_state_is_gone(s), "{s}");
+        }
+    }
 }
 
 #[cfg(test)]
