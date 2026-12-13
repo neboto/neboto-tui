@@ -1657,7 +1657,7 @@ pub(crate) fn startup_region_conflict(
     let chain = clients.current_region();
     // Only a region the chain actually asked for — not the `us-east-1`
     // fallback when nothing set one (the SDK config then has no region).
-    let asked = clients.sdk_config().region().is_some() && clients.unsupported_region().is_none();
+    let asked = clients.region_from_chain();
     (!explicit && asked && chain.partition() != default_region.partition())
         .then(|| {
             format!(
