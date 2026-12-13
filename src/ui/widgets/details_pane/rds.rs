@@ -945,7 +945,13 @@ pub(super) fn rds_integration_lines(
             for i in ints {
                 rows.push((String::new(), String::new()));
                 let name = if i.name.is_empty() { "(unnamed)" } else { i.name.as_str() };
-                let mark = if i.is_active() { "✓ " } else if i.status == "failed" { "✗ " } else { "" };
+                let mark = match i.status.as_str() {
+                    _ if i.is_active() => "✓ ",
+                    "failed" => "✗ ",
+                    // Someone has to act (AWS: "needs_attention").
+                    "needs_attention" => "⚠ ",
+                    _ => "",
+                };
                 rows.push((format!("  {}", name), format!("{}{}", mark, i.status)));
                 rows.push(("    Target".to_string(), i.target_arn.clone()));
                 if let Some(f) = &i.data_filter {
@@ -1857,14 +1863,16 @@ mod integration_row_tests {
         bad.data_filter = Some("include: a.*.*".into());
         bad.kms_key_id = Some("key-1".into());
         bad.errors = vec!["CODE: boom".into()];
-        let st = Lazy::Loaded(vec![int("good", "active"), bad]);
+        let st = Lazy::Loaded(vec![int("good", "active"), bad, int("act", "needs_attention"), int("new", "creating")]);
         let rows = rds_integration_lines(RdsFamily::Rds, Some(&st));
-        assert!(rows.iter().any(|(k, _)| k == "Integrations (2)"));
-        assert_eq!(rows.iter().filter(|(k, _)| k == "    Target").count(), 2);
+        assert!(rows.iter().any(|(k, _)| k == "Integrations (4)"));
+        assert_eq!(rows.iter().filter(|(k, _)| k == "    Target").count(), 4);
         assert!(rows.iter().any(|(k, v)| k == "    Data Filter" && v == "include: a.*.*"));
         assert!(rows.iter().any(|(k, v)| k == "    KMS Key" && v == "key-1"));
         assert!(rows.iter().any(|(k, _)| k == "  ⚠ CODE: boom"));
         assert!(rows.iter().any(|(k, v)| k == "  bad" && v == "✗ failed"));
+        assert!(rows.iter().any(|(k, v)| k == "  act" && v == "⚠ needs_attention"));
+        assert!(rows.iter().any(|(k, v)| k == "  new" && v == "creating"));
     }
 
     #[test]
