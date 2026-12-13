@@ -420,6 +420,235 @@ pub async fn fetch_s3files_policy(client: S3FilesClient, fs_id: String) -> Resul
     }
 }
 
+// ── File system policy: which network path it allows (#394) ──────────────────
+
+/// How the file system policy treats one network path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PathAccess {
+    /// An Allow covers this path and no unconditional Deny blocks it.
+    Allowed,
+    /// Allowed, but a Deny with further conditions or named principals also
+    /// covers it, so some callers are blocked.
+    ConditionalDeny,
+    /// A Deny on every principal, with no other condition, blocks it.
+    Denied,
+    /// Nothing in the policy allows it. Identity policies in the same account
+    /// can still grant it, so this isn't a deny.
+    NotGranted,
+}
+
+impl PathAccess {
+    pub fn label(self) -> &'static str {
+        match self {
+            PathAccess::Allowed => "allowed",
+            PathAccess::ConditionalDeny => "allowed, with a conditional Deny",
+            PathAccess::Denied => "denied",
+            PathAccess::NotGranted => "not granted by this policy",
+        }
+    }
+    fn is_open(self) -> bool {
+        matches!(self, PathAccess::Allowed | PathAccess::ConditionalDeny)
+    }
+}
+
+/// An Allow statement that lets clients in through S3 Files Endpoints.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EndpointGrant {
+    pub sid: String,
+    pub principals: Vec<String>,
+    /// (condition key, values) for `aws:PrincipalOrgID`, `aws:SourceVpc`
+    /// and `aws:SourceVpce`.
+    pub scope: Vec<(String, String)>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct NetworkPathSummary {
+    /// False when no statement conditions on either path key: the verdict is
+    /// then "not restricted by policy", never "both".
+    pub mentions_path: bool,
+    pub mount_targets: PathAccess,
+    pub endpoints: PathAccess,
+    pub endpoint_grants: Vec<EndpointGrant>,
+}
+
+impl NetworkPathSummary {
+    pub fn verdict(&self) -> &'static str {
+        if !self.mentions_path {
+            return "not restricted by policy";
+        }
+        match (self.mount_targets.is_open(), self.endpoints.is_open()) {
+            (true, true) => "both",
+            (true, false) => "mount targets only",
+            (false, true) => "endpoints only",
+            (false, false) => "neither",
+        }
+    }
+}
+
+const PATH_MOUNT_TARGET: &str = "s3files:accessedviamounttarget";
+const PATH_ENDPOINT: &str = "s3files:accessedviaregionalendpoint";
+/// The actions a client mount is authorized by. Endpoint mounts also need
+/// `CreateMountSession`.
+const CLIENT_ACTIONS: [&str; 4] = [
+    "s3files:clientmount",
+    "s3files:clientwrite",
+    "s3files:clientrootaccess",
+    "s3files:createmountsession",
+];
+const SCOPE_KEYS: [&str; 3] = ["aws:PrincipalOrgID", "aws:SourceVpc", "aws:SourceVpce"];
+
+/// IAM action globbing: `*` any run, `?` one character, case-insensitive.
+fn action_glob(pattern: &str, action: &str) -> bool {
+    fn go(p: &[u8], s: &[u8]) -> bool {
+        match (p.first(), s.first()) {
+            (None, None) => true,
+            (Some(b'*'), _) => go(&p[1..], s) || (!s.is_empty() && go(p, &s[1..])),
+            (Some(b'?'), Some(_)) => go(&p[1..], &s[1..]),
+            (Some(a), Some(b)) if a == b => go(&p[1..], &s[1..]),
+            _ => false,
+        }
+    }
+    go(pattern.to_ascii_lowercase().as_bytes(), action.as_bytes())
+}
+
+/// A Bool condition's value: `true` / `false` (JSON bool or string, alone or
+/// in a list). Mixed or unreadable values give `None`.
+fn bool_condition(v: &serde_json::Value) -> Option<bool> {
+    let one = |x: &serde_json::Value| match x {
+        serde_json::Value::Bool(b) => Some(*b),
+        serde_json::Value::String(s) => s.parse::<bool>().ok(),
+        _ => None,
+    };
+    match v {
+        serde_json::Value::Array(a) => {
+            let vals: Vec<Option<bool>> = a.iter().map(one).collect();
+            match vals.first().copied().flatten() {
+                Some(b) if vals.iter().all(|x| *x == Some(b)) => Some(b),
+                _ => None,
+            }
+        }
+        x => one(x),
+    }
+}
+
+/// Read a file system policy for the two network-path condition keys.
+/// `None` when the document isn't JSON.
+pub fn network_path_summary(doc: &str) -> Option<NetworkPathSummary> {
+    use crate::aws::services::agentcore::{json_principals, json_str_or_list};
+    let v: serde_json::Value = serde_json::from_str(doc).ok()?;
+    let stmts: Vec<&serde_json::Value> = match v.get("Statement") {
+        Some(serde_json::Value::Array(a)) => a.iter().collect(),
+        Some(o @ serde_json::Value::Object(_)) => vec![o],
+        _ => Vec::new(),
+    };
+
+    let mut mentions_path = false;
+    // [mount targets, endpoints]
+    let mut allowed = [false, false];
+    let mut denied = [false, false];
+    let mut partly_denied = [false, false];
+    let mut grants = Vec::new();
+
+    for s in stmts {
+        // NotAction is rare here; count it as covering client access rather
+        // than miss a Deny.
+        let relevant = match s.get("Action") {
+            Some(a) => json_str_or_list(a)
+                .iter()
+                .any(|p| CLIENT_ACTIONS.iter().any(|c| action_glob(p, c))),
+            None => s.get("NotAction").is_some(),
+        };
+        if !relevant {
+            continue;
+        }
+        let mut applies = [true, true];
+        let mut other_conditions = false;
+        let mut scope = Vec::new();
+        if let Some(serde_json::Value::Object(ops)) = s.get("Condition") {
+            for (op, keys) in ops {
+                let base = op.to_ascii_lowercase();
+                let is_bool = base.trim_end_matches("ifexists") == "bool";
+                let serde_json::Value::Object(keys) = keys else { continue };
+                for (key, val) in keys {
+                    let k = key.to_ascii_lowercase();
+                    let path = if k == PATH_MOUNT_TARGET {
+                        Some(0)
+                    } else if k == PATH_ENDPOINT {
+                        Some(1)
+                    } else {
+                        None
+                    };
+                    match (path, is_bool.then(|| bool_condition(val)).flatten()) {
+                        (Some(i), Some(b)) => {
+                            mentions_path = true;
+                            // There are two paths, so "not via mount target"
+                            // means "via an endpoint", and the reverse.
+                            if b {
+                                applies[1 - i] = false;
+                            } else {
+                                applies[i] = false;
+                            }
+                        }
+                        _ => {
+                            other_conditions = true;
+                            if let Some(name) =
+                                SCOPE_KEYS.iter().find(|n| n.eq_ignore_ascii_case(key))
+                            {
+                                scope.push((name.to_string(), json_str_or_list(val).join(", ")));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let everyone = s.get("NotPrincipal").is_none()
+            && s.get("Principal").map(json_principals).is_some_and(|p| p.iter().all(|x| x == "*"));
+        let deny = s.get("Effect").and_then(|e| e.as_str()) == Some("Deny");
+        for i in 0..2 {
+            if !applies[i] {
+                continue;
+            }
+            match (deny, everyone && !other_conditions) {
+                (true, true) => denied[i] = true,
+                (true, false) => partly_denied[i] = true,
+                (false, _) => allowed[i] = true,
+            }
+        }
+        if !deny && applies[1] {
+            let mut principals = s.get("Principal").map(json_principals).unwrap_or_default();
+            if let Some(np) = s.get("NotPrincipal") {
+                principals.extend(json_principals(np).into_iter().map(|p| format!("all except {p}")));
+            }
+            grants.push(EndpointGrant {
+                sid: s.get("Sid").and_then(|x| x.as_str()).unwrap_or_default().to_string(),
+                principals,
+                scope,
+            });
+        }
+    }
+
+    let access = |i: usize| {
+        if denied[i] {
+            PathAccess::Denied
+        } else if !allowed[i] {
+            PathAccess::NotGranted
+        } else if partly_denied[i] {
+            PathAccess::ConditionalDeny
+        } else {
+            PathAccess::Allowed
+        }
+    };
+    let endpoints = access(1);
+    Some(NetworkPathSummary {
+        mentions_path,
+        mount_targets: access(0),
+        endpoints,
+        // Only worth listing when the policy actually separates the paths
+        // and leaves endpoints open; otherwise every Allow would be listed.
+        endpoint_grants: if mentions_path && endpoints.is_open() { grants } else { Vec::new() },
+    })
+}
+
 // ── Lazy: synchronization configuration ──────────────────────────────────────
 
 #[derive(Debug, Clone)]
@@ -533,4 +762,100 @@ fn epoch_days_to_ymd(days: i64) -> (i64, u32, u32) {
 
 fn is_leap(y: i64) -> bool {
     (y % 4 == 0 && y % 100 != 0) || y % 400 == 0
+}
+
+#[cfg(test)]
+mod network_path_tests {
+    use super::*;
+
+    fn summary(stmts: &str) -> NetworkPathSummary {
+        network_path_summary(&format!(r#"{{"Version":"2012-10-17","Statement":{stmts}}}"#)).unwrap()
+    }
+
+    const ALLOW_ALL: &str =
+        r#"{"Effect":"Allow","Principal":{"AWS":"*"},"Action":["s3files:ClientMount","s3files:ClientWrite"]}"#;
+
+    #[test]
+    fn a_policy_without_the_path_keys_is_not_restricted() {
+        let s = summary(&format!("[{ALLOW_ALL}]"));
+        assert_eq!(s.verdict(), "not restricted by policy");
+        assert!(s.endpoint_grants.is_empty(), "no grants listed when paths aren't separated");
+    }
+
+    #[test]
+    fn denying_the_endpoint_leaves_mount_targets_only() {
+        let s = summary(&format!(
+            r#"[{ALLOW_ALL},{{"Effect":"Deny","Principal":"*","Action":"s3files:*",
+               "Condition":{{"Bool":{{"s3files:AccessedViaRegionalEndpoint":"true"}}}}}}]"#
+        ));
+        assert_eq!(s.verdict(), "mount targets only");
+        assert_eq!(s.mount_targets, PathAccess::Allowed);
+        assert_eq!(s.endpoints, PathAccess::Denied);
+    }
+
+    #[test]
+    fn not_via_mount_target_is_the_endpoint_path() {
+        let s = summary(&format!(
+            r#"[{ALLOW_ALL},{{"Effect":"Deny","Principal":{{"AWS":"*"}},"Action":"s3files:Client*",
+               "Condition":{{"Bool":{{"s3files:AccessedViaMountTarget":false}}}}}}]"#
+        ));
+        assert_eq!(s.verdict(), "mount targets only");
+    }
+
+    #[test]
+    fn an_endpoint_only_allow_lists_its_principals_and_scope() {
+        let s = summary(
+            r#"{"Sid":"Agents","Effect":"Allow",
+                "Principal":{"AWS":["arn:aws:iam::111122223333:role/agent"]},
+                "Action":["s3files:ClientMount","s3files:CreateMountSession"],
+                "Condition":{"Bool":{"s3files:AccessedViaRegionalEndpoint":["true"]},
+                             "StringEquals":{"aws:PrincipalOrgID":"o-abc123"}}}"#,
+        );
+        assert_eq!(s.verdict(), "endpoints only");
+        assert_eq!(s.mount_targets, PathAccess::NotGranted);
+        assert_eq!(
+            s.endpoint_grants,
+            vec![EndpointGrant {
+                sid: "Agents".into(),
+                principals: vec!["arn:aws:iam::111122223333:role/agent".into()],
+                scope: vec![("aws:PrincipalOrgID".into(), "o-abc123".into())],
+            }]
+        );
+    }
+
+    #[test]
+    fn a_deny_with_other_conditions_only_narrows_the_path() {
+        let s = summary(&format!(
+            r#"[{ALLOW_ALL},{{"Effect":"Deny","Principal":"*","Action":"s3files:ClientMount",
+               "Condition":{{"BoolIfExists":{{"s3files:AccessedViaRegionalEndpoint":"true"}},
+                            "StringNotEquals":{{"aws:PrincipalOrgID":"o-abc123"}}}}}}]"#
+        ));
+        assert_eq!(s.verdict(), "both");
+        assert_eq!(s.endpoints, PathAccess::ConditionalDeny);
+        assert_eq!(s.mount_targets, PathAccess::Allowed);
+        assert_eq!(s.endpoint_grants.len(), 1, "the unconditioned Allow covers endpoints");
+    }
+
+    #[test]
+    fn statements_about_other_actions_are_ignored() {
+        let s = summary(
+            r#"[{"Effect":"Deny","Principal":"*","Action":"s3files:DeleteFileSystem",
+                 "Condition":{"Bool":{"s3files:AccessedViaRegionalEndpoint":"true"}}}]"#,
+        );
+        assert!(!s.mentions_path);
+    }
+
+    #[test]
+    fn a_single_statement_object_and_bad_json() {
+        assert_eq!(summary(ALLOW_ALL).mount_targets, PathAccess::Allowed);
+        assert!(network_path_summary("not json").is_none());
+    }
+
+    #[test]
+    fn action_globs() {
+        assert!(action_glob("*", "s3files:clientmount"));
+        assert!(action_glob("S3Files:Client*", "s3files:clientwrite"));
+        assert!(action_glob("s3files:Client?ount", "s3files:clientmount"));
+        assert!(!action_glob("s3files:Get*", "s3files:clientmount"));
+    }
 }
