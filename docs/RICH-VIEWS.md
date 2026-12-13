@@ -280,15 +280,28 @@ in nebaz; `i` on those types now says where the browser went.
   poll. The cursor is on one **event** (a record and its continuation rows,
   `LogTailState::event_view`), stored as a buffer index so new batches and
   the 10k trim don't move it; following, it is the newest event. `k`, a
-  click, `f` or `V` pause; `j`/paging back onto the newest event resumes
-  (unless a `V` range is marked). Paging counts **wrapped rows** of the
+  click, `f`, `n`/`N` or `V` pause, and only `f` or `G` resume (#387):
+  `j`/paging down to the newest event stays paused, so reading the last
+  line doesn't set the view moving (down while following is a no-op).
+  `⏎` on a find with matches pauses on one (`settle_on_match`): the newest
+  match from a live tail, else the first match at or after the cursor.
+  Paging counts **wrapped rows** of the
   body's real height (`view_rows`, recorded by the renderer). `⏎` opens the
   event in full (JSON laid out), `y` copies the event or `V` range, `Y` the
   buffer, `e` opens the buffer in `$EDITOR`. Message colour comes from
   `event_level` (structured `level`/`severity`, else upper-case `ERROR` /
   `WARN`). `/` filters in place (reopening keeps the text) and marks each
   match inside the message — `bar` leaves the match style alone so it shows
-  under the cursor. `Esc` peels a `V` range, then the filter, then closes.
+  under the cursor. `⇥` in the `/` prompt flips **filter** (hide non-matches)
+  to **find** (`LogTailState::find`): every event stays, matches are
+  highlighted, `n`/`N` step the cursor between them (wrapping, pausing a
+  tail like `k`) and the header reads `match 3/17` / `0 matches`.
+  **A paused live tail is frozen** (`frozen_len`): lines that arrive after
+  the pause aren't drawn, walked, counted or copied (`Y`/`e`) until `f`/`G`
+  resume; the header's `▼ +N new` and find's `· +N new` say what's waiting.
+  Search panes never freeze (their results aren't a stream).
+  The mode sticks until the pane closes. `Esc` peels a find first, else a
+  `V` range, then the filter, then closes.
   A buffer spanning two UTC days prefixes every time with `MM-DD`
   (`LogTailState::dated`). Header and footer go through `fit`: facts and
   hints in priority order, whole ones dropped when the pane is narrow.
@@ -301,7 +314,7 @@ in nebaz; `i` on those types now says where the browser went.
 - **Quick log search** (`f`, on a log group): the **same** `log_tail.rs` pane in
   `LogPaneMode::Search`. One-shot server-side `cloudwatch::search_log_events`
   (filter pattern over `[now − range, now]`, capped ~5k lines). `/`/`i` edit the
-  pattern, `⇥`/`T` cycle the range preset, `r` re-runs (`⏎` opens an event, as in the tail). `s` flips a live tail into
+  server pattern (`⇥` in that prompt switches to find over the results), `⇥`/`T` cycle the range preset, `r` re-runs (`⏎` opens an event, as in the tail). `s` flips a live tail into
   search on the same group; `f` on a metric-filter row pre-seeds that filter's
   pattern.
 - **Change timeline** (`W`, on **any** resource — list or detail pane):

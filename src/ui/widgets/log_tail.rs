@@ -6,8 +6,8 @@
 //! The pane has a cursor on one **event** (a record plus its continuation
 //! rows — a stack trace or pretty JSON is one event). While following, the
 //! cursor sits on the newest event and the view pins to the bottom; moving
-//! up pauses there, and moving back onto the newest event (or `G` / `f`)
-//! resumes. `⏎` opens the event in full, `V` marks a range, `y` copies the
+//! up pauses there, and only `f` / `G` resume — moving back down to the
+//! newest event stays paused (#387). `⏎` opens the event in full, `V` marks a range, `y` copies the
 //! event (or range) and `Y` the whole buffer.
 
 use crate::aws::services::cloudwatch::{LogSearchRange, LogTailLine};
@@ -97,8 +97,17 @@ pub struct LogTailState {
     pub follow: bool,
     /// Events that arrived while paused (the header's `+N new`).
     pub new_while_paused: usize,
+    /// While a live tail is paused: how many buffer lines it had when it
+    /// paused. Only those are shown, walked and counted — a paused screen
+    /// doesn't change (#387) — until `f` / `G` resume. `None` while
+    /// following, and always in search mode, whose results aren't a stream.
+    pub frozen_len: Option<usize>,
     pub filter: String,
     pub filter_active: bool,
+    /// `/` prompt mode, toggled with `Tab`: false filters (hides lines that
+    /// don't match), true finds (every event stays, matches are highlighted
+    /// and `n`/`N` step between them). Sticks until the pane closes.
+    pub find: bool,
     pub error: Option<String>,
     /// Transient status (e.g. "copied"), shown in the header.
     pub message: Option<String>,
@@ -152,21 +161,142 @@ impl LogTailState {
         }
     }
 
-    /// Indices (into `lines`) that pass the current filter.
+    /// Indices (into `lines`) that pass the current filter. Find mode hides
+    /// nothing: the text only highlights and steps.
     pub fn filtered(&self) -> Vec<usize> {
-        if self.filter.is_empty() {
-            return (0..self.lines.len()).collect();
+        let shown = &self.lines[..self.shown_len()];
+        if self.filter.is_empty() || self.find {
+            return (0..shown.len()).collect();
         }
         let needle = self.filter.to_lowercase();
-        self.lines
+        shown
             .iter()
             .enumerate()
-            .filter(|(_, l)| {
-                l.message.to_lowercase().contains(&needle)
-                    || l.stream.to_lowercase().contains(&needle)
-            })
+            .filter(|(_, l)| Self::line_matches(l, &needle))
             .map(|(i, _)| i)
             .collect()
+    }
+
+    /// How many buffer lines are on show: all of them, except while a live
+    /// tail is paused (`frozen_len`).
+    pub fn shown_len(&self) -> usize {
+        self.frozen_len.unwrap_or(self.lines.len()).min(self.lines.len())
+    }
+
+    /// Find mode: how many events that arrived while paused hold a match
+    /// (the header's `+N new` beside the count). They join the count when
+    /// the tail resumes.
+    pub fn new_matches_while_paused(&self) -> usize {
+        if !self.find || self.filter.is_empty() {
+            return 0;
+        }
+        let needle = self.filter.to_lowercase();
+        let mut n = 0;
+        let mut in_matching_event = false;
+        for l in &self.lines[self.shown_len()..] {
+            if !l.continuation {
+                in_matching_event = false;
+            }
+            if !in_matching_event && Self::line_matches(l, &needle) {
+                n += 1;
+                in_matching_event = true;
+            }
+        }
+        n
+    }
+
+    /// Stop following: freeze what's on show (live tail only).
+    fn stop_following(&mut self) {
+        if self.follow {
+            self.follow = false;
+            self.new_while_paused = 0;
+            if self.mode == LogPaneMode::Tail {
+                self.frozen_len = Some(self.lines.len());
+            }
+        }
+    }
+
+    /// How many events `batch` adds to what's on screen: with a `/` filter
+    /// only matching lines show, and a matching continuation row whose line
+    /// above is hidden is an event of its own (as in `event_view`). So the
+    /// paused `▼ +N new` counts what going live would actually show.
+    fn shown_events_in(&self, batch: &[LogTailLine]) -> usize {
+        let needle = (!self.filter.is_empty() && !self.find).then(|| self.filter.to_lowercase());
+        let shown = |l: &LogTailLine| needle.as_deref().is_none_or(|n| Self::line_matches(l, n));
+        let mut prev_shown = self.lines.last().is_some_and(shown);
+        let mut n = 0;
+        for l in batch {
+            let s = shown(l);
+            if s && (!l.continuation || !prev_shown) {
+                n += 1;
+            }
+            prev_shown = s;
+        }
+        n
+    }
+
+    fn line_matches(l: &LogTailLine, needle: &str) -> bool {
+        l.message.to_lowercase().contains(needle) || l.stream.to_lowercase().contains(needle)
+    }
+
+    /// Find mode with text typed: the events (indices into `v.events`) that
+    /// hold a matching line, oldest first. Empty otherwise.
+    pub fn match_events(&self, v: &EventView) -> Vec<usize> {
+        if !self.find || self.filter.is_empty() {
+            return Vec::new();
+        }
+        let needle = self.filter.to_lowercase();
+        (0..v.events.len())
+            .filter(|&e| v.indices[v.events[e].clone()].iter().any(|&i| Self::line_matches(&self.lines[i], &needle)))
+            .collect()
+    }
+
+    /// `n` / `N` in find mode: the cursor to the next / previous matching
+    /// event, wrapping at the ends (as the detail pane's `/` does). Pauses a
+    /// live tail, as `k` does. Returns false when there is nothing to step to.
+    pub fn step_match(&mut self, forward: bool) -> bool {
+        let v = self.event_view();
+        let m = self.match_events(&v);
+        let (Some(cur), false) = (self.selected_event(&v), m.is_empty()) else {
+            return false;
+        };
+        let next = if forward {
+            m.iter().copied().find(|&e| e > cur).unwrap_or(m[0])
+        } else {
+            m.iter().rev().copied().find(|&e| e < cur).unwrap_or(m[m.len() - 1])
+        };
+        self.place(&v, next);
+        true
+    }
+
+    /// `⏎` on a find (#387): reading matches, so stop the view moving. A
+    /// live tail pauses on the newest match; a paused one moves to the first
+    /// match at or after the cursor (wrapping), like `/` in an editor. With
+    /// no matches nothing changes — a live tail keeps tailing until one
+    /// arrives. Returns false when there is no match.
+    pub fn settle_on_match(&mut self) -> bool {
+        let v = self.event_view();
+        let m = self.match_events(&v);
+        let Some(&newest) = m.last() else {
+            return false;
+        };
+        let target = match (self.follow, self.selected_event(&v)) {
+            (false, Some(cur)) => m.iter().copied().find(|&e| e >= cur).unwrap_or(m[0]),
+            _ => newest,
+        };
+        self.place(&v, target);
+        true
+    }
+
+    /// `(position, total)` of find matches; position is the 1-based rank of
+    /// the selected event when it is itself a match.
+    pub fn match_position(&self, v: &EventView) -> (Option<usize>, usize) {
+        let m = self.match_events(v);
+        let pos = self
+            .selected_event(v)
+            .and_then(|sel| m.iter().position(|&e| e == sel))
+            .map(|p| p + 1);
+        (pos, m.len())
     }
 
     /// Whether the buffer spans more than one (UTC) day, so a time alone
@@ -222,7 +352,7 @@ impl LogTailState {
             return;
         }
         if !self.follow {
-            self.new_while_paused += batch.iter().filter(|l| !l.continuation).count();
+            self.new_while_paused += self.shown_events_in(&batch);
         }
         self.lines.append(&mut batch);
         if self.lines.len() > MAX_LINES {
@@ -231,6 +361,7 @@ impl LogTailState {
             self.lines.drain(0..drop);
             self.cursor = self.cursor.saturating_sub(drop);
             self.anchor = self.anchor.map(|a| a.saturating_sub(drop));
+            self.frozen_len = self.frozen_len.map(|f| f.saturating_sub(drop));
             self.top.set(self.top.get().saturating_sub(drop));
         }
     }
@@ -240,60 +371,60 @@ impl LogTailState {
         self.follow = true;
         self.anchor = None;
         self.new_while_paused = 0;
+        self.frozen_len = None;
     }
 
     /// Stop following, the cursor staying on the event it's on.
     pub fn pause(&mut self) {
         if self.follow {
             let v = self.event_view();
-            self.follow = false;
-            self.new_while_paused = 0;
+            self.stop_following();
             self.cursor = v.last().map_or(0, |e| v.head(e));
         }
     }
 
-    /// Put the cursor on event `e`. Landing on the newest event resumes
-    /// following only when moving down into it (`may_resume`) and no range
-    /// is marked — `k` or a click never starts the view moving.
-    fn place(&mut self, v: &EventView, e: usize, may_resume: bool) {
+    /// Put the cursor on event `e`, paused. Moving never starts the view
+    /// following again — only `f` or `G` do (`resume`), so stepping down to
+    /// read the newest line doesn't set it scrolling (#387).
+    fn place(&mut self, v: &EventView, e: usize) {
         let Some(last) = v.last() else {
-            self.follow = false;
+            self.stop_following();
             return;
         };
-        let e = e.min(last);
-        if may_resume && e == last && self.anchor.is_none() {
-            self.resume();
-        } else {
-            if self.follow {
-                self.new_while_paused = 0;
-            }
-            self.follow = false;
-            self.cursor = v.head(e);
-        }
+        self.stop_following();
+        self.cursor = v.head(e.min(last));
     }
 
     /// `j` / `k`: one event down or up.
     pub fn move_by(&mut self, delta: isize) {
+        // Following, the cursor is already on the newest event: down has
+        // nowhere to go, so it leaves the tail live.
+        if self.follow && delta > 0 {
+            return;
+        }
         let v = self.event_view();
         let Some(cur) = self.selected_event(&v) else {
             if delta < 0 {
-                self.follow = false;
+                self.stop_following();
             }
             return;
         };
         let last = v.last().unwrap_or(0) as isize;
         let e = (cur as isize + delta).clamp(0, last) as usize;
-        self.place(&v, e, delta > 0);
+        self.place(&v, e);
     }
 
     /// Move the cursor about `rows` screen rows down (`dir` 1) or up (-1),
     /// counting wrapped rows — `Ctrl-D`/`Ctrl-U` pass half the body, the
     /// page keys all of it.
     pub fn page(&mut self, dir: isize, rows: usize) {
+        if self.follow && dir > 0 {
+            return;
+        }
         let v = self.event_view();
         let Some(mut e) = self.selected_event(&v) else {
             if dir < 0 {
-                self.follow = false;
+                self.stop_following();
             }
             return;
         };
@@ -314,12 +445,12 @@ impl LogTailState {
             }
             moved += self.event_rows(&v, e, width);
         }
-        self.place(&v, e, dir > 0);
+        self.place(&v, e);
     }
 
     pub fn goto_top(&mut self) {
         let v = self.event_view();
-        self.place(&v, 0, false);
+        self.place(&v, 0);
     }
 
     /// `G`: the newest event. Following again — unless a `V` range is
@@ -331,14 +462,14 @@ impl LogTailState {
         }
         let v = self.event_view();
         if let Some(last) = v.last() {
-            self.place(&v, last, false);
+            self.place(&v, last);
         }
     }
 
     /// A click on event `e`: select it, pausing.
     pub fn select_event(&mut self, e: usize) {
         let v = self.event_view();
-        self.place(&v, e, false);
+        self.place(&v, e);
     }
 
     /// `V`: mark a range from here, or drop the mark.
@@ -706,6 +837,17 @@ fn fit(groups: Vec<Vec<Span<'static>>>, width: usize) -> Line<'static> {
     Line::from(out)
 }
 
+/// How a paused tail goes live again, for the header: only `f` or `G`
+/// (moving never resumes). With a `V` range marked, `G` extends the range
+/// and stays paused, so only `f` (which drops the mark) is offered.
+fn paused_cue(st: &LogTailState) -> &'static str {
+    if st.anchor.is_some() {
+        "  · f to follow"
+    } else {
+        "  · f or G to follow"
+    }
+}
+
 /// Header, most important first: mode badge, title, what just happened
 /// (copied, an error, new events while paused, a marked range), then the
 /// filter, search state, window and counts.
@@ -738,10 +880,23 @@ fn render_header(app: &crate::app::App, v: &EventView, area: Rect, frame: &mut F
     if !search_mode && !st.follow && st.new_while_paused > 0 {
         groups.push(one(format!("  ▼ +{} new", st.new_while_paused), warn.add_modifier(Modifier::BOLD)));
     }
+    if !search_mode && !st.follow {
+        groups.push(one(paused_cue(st).to_string(), dim));
+    }
     if let Some((lo, hi)) = st.marked(v) {
         groups.push(one(format!("  · {} selected", hi - lo + 1), accent.add_modifier(Modifier::BOLD)));
     }
-    if !st.filter.is_empty() {
+    if st.find && !st.filter.is_empty() {
+        let (pos, n) = st.match_position(v);
+        let text = match (pos, n) {
+            (_, 0) => "0 matches".to_string(),
+            (Some(p), n) => format!("match {p}/{n}"),
+            (None, n) => format!("{n} match{}", if n == 1 { "" } else { "es" }),
+        };
+        let fresh = st.new_matches_while_paused();
+        let text = if fresh > 0 { format!("{text} · +{fresh} new") } else { text };
+        groups.push(one(format!("  find /{} ({text})", st.filter), warn));
+    } else if !st.filter.is_empty() {
         let n = v.events.len();
         groups.push(one(format!("  /{} ({n} match{})", st.filter, if n == 1 { "" } else { "es" }), warn));
     }
@@ -878,50 +1033,59 @@ fn render_footer(st: &LogTailState, area: Rect, frame: &mut Frame) {
             Span::styled("❯ ", warn),
             Span::styled(st.query.clone(), Style::default().fg(theme::text_primary())),
             Span::styled("█", warn),
-            Span::styled("   ⏎ run · Esc cancel", dim),
+            Span::styled("   ⏎ run · ⇥ find in results · Esc cancel", dim),
         ])
     } else if st.filter_active {
+        let (mode, other) = if st.find { ("find", "filter") } else { ("filter", "find") };
         Line::from(vec![
-            Span::styled("  /", warn),
+            Span::styled(format!("  {mode} "), Style::default().fg(theme::accent())),
+            Span::styled("/", warn),
             Span::styled(st.filter.clone(), Style::default().fg(theme::text_primary())),
             Span::styled("█", warn),
-            Span::styled("   ⏎ keep · Esc clear", dim),
+            Span::styled(format!("   ⇥ {other} · ⏎ keep · Esc clear"), dim),
         ])
     } else if st.expanded.is_some() {
         hints(&[("j/k", "scroll"), ("y", "copy"), ("Esc", "back"), ("Z", "width")])
-    } else if st.mode == LogPaneMode::Search {
-        hints(&[
-            ("j/k", "move"),
-            ("⏎", "open"),
-            ("/", "pattern"),
-            ("⇥", "range"),
-            ("y", "copy"),
-            ("Esc", "close"),
-            ("r", "re-run"),
-            ("V", "select"),
-            ("Y", "copy all"),
-            ("e", "editor"),
-            ("w", "wrap"),
-            ("Z", "width"),
-        ])
     } else {
-        let esc = if st.anchor.is_some() || !st.filter.is_empty() { "clear" } else { "stop" };
-        hints(&[
-            ("j/k", "move"),
-            ("⏎", "open"),
-            ("f", if st.follow { "pause" } else { "follow" }),
-            ("/", "filter"),
-            ("y", "copy"),
-            ("Esc", esc),
-            ("V", "select"),
-            ("[/]", "window"),
-            ("s", "search"),
-            ("Y", "copy all"),
-            ("e", "editor"),
-            ("w", "wrap"),
-            ("c", "clear"),
-            ("Z", "width"),
-        ])
+        let finding = st.find && !st.filter.is_empty();
+        let mut h: Vec<(&'static str, &'static str)> = if st.mode == LogPaneMode::Search {
+            vec![
+                ("j/k", "move"),
+                ("⏎", "open"),
+                ("/", "pattern"),
+                ("⇥", "range"),
+                ("y", "copy"),
+                ("Esc", if finding || st.anchor.is_some() || !st.filter.is_empty() { "clear" } else { "close" }),
+                ("r", "re-run"),
+                ("V", "select"),
+                ("Y", "copy all"),
+                ("e", "editor"),
+                ("w", "wrap"),
+                ("Z", "width"),
+            ]
+        } else {
+            let esc = if st.anchor.is_some() || !st.filter.is_empty() { "clear" } else { "stop" };
+            vec![
+                ("j/k", "move"),
+                ("⏎", "open"),
+                ("f", if st.follow { "pause" } else { "follow" }),
+                ("/", "filter · find"),
+                ("y", "copy"),
+                ("Esc", esc),
+                ("V", "select"),
+                ("[/]", "window"),
+                ("s", "search"),
+                ("Y", "copy all"),
+                ("e", "editor"),
+                ("w", "wrap"),
+                ("c", "clear"),
+                ("Z", "width"),
+            ]
+        };
+        if finding {
+            h.insert(2, ("n/N", "next match"));
+        }
+        hints(&h)
     };
     frame.render_widget(Paragraph::new(footer), area);
 }
@@ -945,6 +1109,140 @@ mod tests {
         st
     }
 
+    fn finder() -> LogTailState {
+        let mut st = LogTailState::open("t".into());
+        st.append(vec![line("1", "err a"), line("2", "ok"), line("3", "err b"), cont("  at x"), line("4", "ok"), line("5", "err c")]);
+        st.filter = "err".into();
+        st.find = true;
+        st
+    }
+
+    #[test]
+    fn find_keeps_every_event_and_filter_hides_them() {
+        let mut st = finder();
+        assert_eq!(st.event_view().events.len(), 5, "find hides nothing");
+        st.find = false;
+        assert_eq!(st.event_view().events.len(), 3, "filter hides non-matches");
+    }
+
+    #[test]
+    fn n_steps_through_matches_wrapping_and_pauses() {
+        let mut st = finder();
+        let v = st.event_view();
+        assert_eq!(st.match_position(&v), (Some(3), 3), "following sits on the newest, a match");
+        assert!(st.step_match(true));
+        assert!(!st.follow, "stepping pauses a live tail");
+        let v = st.event_view();
+        assert_eq!(st.match_position(&v), (Some(1), 3), "n wraps to the first match");
+        st.step_match(true);
+        let v = st.event_view();
+        assert_eq!(st.selected_event(&v), Some(2));
+        st.step_match(false);
+        st.step_match(false);
+        let v = st.event_view();
+        assert_eq!(st.match_position(&v), (Some(3), 3), "N wraps to the last match");
+    }
+
+    #[test]
+    fn matches_arriving_while_paused_show_as_new_until_resumed() {
+        let mut st = finder();
+        st.step_match(true);
+        let v = st.event_view();
+        assert_eq!(st.match_position(&v).1, 3);
+        st.append(vec![line("6", "ok"), line("7", "err d"), cont("  err in trace")]);
+        let v = st.event_view();
+        assert_eq!(st.match_position(&v), (Some(1), 3), "the count stays what's on screen");
+        assert_eq!(st.new_matches_while_paused(), 1, "one new matching event (its trace row is the same event)");
+        assert_eq!(st.selected_event(&v), Some(0), "cursor stays put");
+        st.resume();
+        let v = st.event_view();
+        assert_eq!(st.match_events(&v).len(), 4, "resuming folds them into the count");
+    }
+
+    #[test]
+    fn new_while_paused_counts_only_what_the_filter_shows() {
+        let mut st = state();
+        st.filter = "http".into();
+        st.move_by(-1);
+        st.append(vec![line("4", "GET /x HTTP/1.1"), line("5", "debug"), line("6", "HTTP 500"), cont("  at handler")]);
+        assert_eq!(st.new_while_paused, 2, "the two HTTP lines; the hidden debug line and the trace row don't count");
+        // A matching trace row under a hidden head is its own event on screen.
+        st.append(vec![line("7", "boom"), cont("  http client error")]);
+        assert_eq!(st.new_while_paused, 3);
+        // Find hides nothing, so everything counts.
+        st.find = true;
+        st.append(vec![line("8", "debug"), cont("  more")]);
+        assert_eq!(st.new_while_paused, 4);
+    }
+
+    #[test]
+    fn confirming_a_find_pauses_on_a_match() {
+        // Live: the newest match, paused. Newest event `err c` is a match.
+        let mut st = finder();
+        assert!(st.settle_on_match());
+        let v = st.event_view();
+        assert!(!st.follow, "a confirmed find stops the view moving");
+        assert_eq!(st.match_position(&v), (Some(3), 3));
+        // Live, newest event not a match: still the newest match.
+        let mut st = finder();
+        st.append(vec![line("6", "ok")]);
+        st.settle_on_match();
+        let v = st.event_view();
+        assert_eq!(st.match_position(&v), (Some(3), 3));
+        // Paused on a non-match: the next match at or after the cursor.
+        let mut st = finder();
+        st.move_by(-3); // event 1, "ok"
+        st.settle_on_match();
+        let v = st.event_view();
+        assert_eq!(st.match_position(&v), (Some(2), 3));
+        // No matches: a live tail keeps tailing.
+        let mut st = finder();
+        st.filter = "zzz".into();
+        assert!(!st.settle_on_match());
+        assert!(st.follow);
+    }
+
+    #[test]
+    fn a_paused_tail_shows_only_what_it_had() {
+        let mut st = finder();
+        st.settle_on_match();
+        assert_eq!(st.event_view().events.len(), 5);
+        st.append(vec![line("6", "err d"), line("7", "ok")]);
+        assert_eq!(st.event_view().events.len(), 5, "new lines aren't shown while paused");
+        assert_eq!(st.new_while_paused, 2);
+        assert_eq!(st.new_matches_while_paused(), 1);
+        let v = st.event_view();
+        assert_eq!(st.match_position(&v), (Some(3), 3), "the count is what's on screen");
+        st.move_by(9);
+        let v = st.event_view();
+        assert_eq!(st.selected_event(&v), Some(4), "j stops at the last line from before the pause");
+        st.step_match(true);
+        let v = st.event_view();
+        assert_eq!(st.match_position(&v), (Some(1), 3), "n wraps within what's shown");
+        st.goto_bottom();
+        assert!(st.follow);
+        assert_eq!(st.event_view().events.len(), 7, "G shows everything again");
+        assert_eq!(st.new_matches_while_paused(), 0);
+    }
+
+    #[test]
+    fn a_search_pane_never_freezes() {
+        let mut st = LogTailState::open_search("s".into(), "g".into(), vec![]);
+        st.append(vec![line("1", "a"), line("2", "b")]);
+        st.move_by(-1);
+        st.append(vec![line("3", "c")]);
+        assert_eq!(st.event_view().events.len(), 3, "search results aren't a stream to freeze");
+    }
+
+    #[test]
+    fn no_matches_means_no_step() {
+        let mut st = finder();
+        st.filter = "zzz".into();
+        let v = st.event_view();
+        assert_eq!(st.match_position(&v), (None, 0));
+        assert!(!st.step_match(true));
+    }
+
     #[test]
     fn continuation_rows_belong_to_their_event() {
         let v = state().event_view();
@@ -953,7 +1251,16 @@ mod tests {
     }
 
     #[test]
-    fn moving_up_pauses_and_moving_back_down_resumes() {
+    fn the_paused_header_says_how_to_go_live() {
+        let mut st = state();
+        st.move_by(-1);
+        assert_eq!(paused_cue(&st), "  · f or G to follow");
+        st.toggle_mark();
+        assert_eq!(paused_cue(&st), "  · f to follow", "with a mark, the bottom stays paused");
+    }
+
+    #[test]
+    fn moving_pauses_and_only_f_or_g_resumes() {
         let mut st = state();
         st.move_by(-1);
         assert!(!st.follow);
@@ -964,7 +1271,17 @@ mod tests {
         assert_eq!(st.selected_event(&v), Some(1), "new lines don't move a paused cursor");
         st.move_by(1);
         st.move_by(1);
-        assert!(st.follow, "down onto the newest event follows again");
+        let v = st.event_view();
+        assert_eq!(st.selected_event(&v), v.last(), "down reaches the newest event…");
+        assert!(!st.follow, "…and stays paused there (#387)");
+        st.move_by(1);
+        st.page(1, 50);
+        assert!(!st.follow, "more down at the bottom still doesn't resume");
+        st.goto_bottom();
+        assert!(st.follow, "G follows again");
+        st.move_by(1);
+        st.page(1, 50);
+        assert!(st.follow, "down while following has nowhere to go and stays live");
         st.move_by(-9);
         st.move_by(-1);
         assert_eq!((st.cursor, st.follow), (0, false), "k at the top stays paused on it");
@@ -1016,7 +1333,9 @@ mod tests {
         assert_eq!(st.selected_event(&v), Some(69));
         st.page(1, 15);
         st.page(1, 15);
-        assert!(st.follow, "paging back down to the newest event follows again");
+        let v = st.event_view();
+        assert_eq!(st.selected_event(&v), Some(99), "paging back down reaches the newest event");
+        assert!(!st.follow, "and stays paused: only f or G resume (#387)");
     }
 
     #[test]

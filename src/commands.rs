@@ -187,8 +187,8 @@ pub static COMMANDS: &[Command] = &[
         ("m", "metrics"),
         true,
     ),
-    gated(Actions, "t", "live log tail ([/] window)", App::supports_log_tail, ("t", "tail"), true),
-    cmd(Actions, "f", "log search · event filter").runs(Key('f')),
+    gated(Actions, "t", "live log tail ([/] window; / filter, ⇥ find, n/N step)", App::supports_log_tail, ("t", "tail"), true),
+    cmd(Actions, "f", "log search · event filter (in search: / pattern, ⇥ find, n/N step)").runs(Key('f')),
     gated(
         Actions,
         "W",
