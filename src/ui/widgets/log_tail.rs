@@ -99,6 +99,10 @@ pub struct LogTailState {
     pub new_while_paused: usize,
     pub filter: String,
     pub filter_active: bool,
+    /// `/` prompt mode, toggled with `Tab`: false filters (hides lines that
+    /// don't match), true finds (every event stays, matches are highlighted
+    /// and `n`/`N` step between them). Sticks until the pane closes.
+    pub find: bool,
     pub error: Option<String>,
     /// Transient status (e.g. "copied"), shown in the header.
     pub message: Option<String>,
@@ -152,21 +156,64 @@ impl LogTailState {
         }
     }
 
-    /// Indices (into `lines`) that pass the current filter.
+    /// Indices (into `lines`) that pass the current filter. Find mode hides
+    /// nothing: the text only highlights and steps.
     pub fn filtered(&self) -> Vec<usize> {
-        if self.filter.is_empty() {
+        if self.filter.is_empty() || self.find {
             return (0..self.lines.len()).collect();
         }
         let needle = self.filter.to_lowercase();
         self.lines
             .iter()
             .enumerate()
-            .filter(|(_, l)| {
-                l.message.to_lowercase().contains(&needle)
-                    || l.stream.to_lowercase().contains(&needle)
-            })
+            .filter(|(_, l)| Self::line_matches(l, &needle))
             .map(|(i, _)| i)
             .collect()
+    }
+
+    fn line_matches(l: &LogTailLine, needle: &str) -> bool {
+        l.message.to_lowercase().contains(needle) || l.stream.to_lowercase().contains(needle)
+    }
+
+    /// Find mode with text typed: the events (indices into `v.events`) that
+    /// hold a matching line, oldest first. Empty otherwise.
+    pub fn match_events(&self, v: &EventView) -> Vec<usize> {
+        if !self.find || self.filter.is_empty() {
+            return Vec::new();
+        }
+        let needle = self.filter.to_lowercase();
+        (0..v.events.len())
+            .filter(|&e| v.indices[v.events[e].clone()].iter().any(|&i| Self::line_matches(&self.lines[i], &needle)))
+            .collect()
+    }
+
+    /// `n` / `N` in find mode: the cursor to the next / previous matching
+    /// event, wrapping at the ends (as the detail pane's `/` does). Pauses a
+    /// live tail, as `k` does. Returns false when there is nothing to step to.
+    pub fn step_match(&mut self, forward: bool) -> bool {
+        let v = self.event_view();
+        let m = self.match_events(&v);
+        let (Some(cur), false) = (self.selected_event(&v), m.is_empty()) else {
+            return false;
+        };
+        let next = if forward {
+            m.iter().copied().find(|&e| e > cur).unwrap_or(m[0])
+        } else {
+            m.iter().rev().copied().find(|&e| e < cur).unwrap_or(m[m.len() - 1])
+        };
+        self.place(&v, next, false);
+        true
+    }
+
+    /// `(position, total)` of find matches; position is the 1-based rank of
+    /// the selected event when it is itself a match.
+    pub fn match_position(&self, v: &EventView) -> (Option<usize>, usize) {
+        let m = self.match_events(v);
+        let pos = self
+            .selected_event(v)
+            .and_then(|sel| m.iter().position(|&e| e == sel))
+            .map(|p| p + 1);
+        (pos, m.len())
     }
 
     /// Whether the buffer spans more than one (UTC) day, so a time alone
@@ -741,7 +788,15 @@ fn render_header(app: &crate::app::App, v: &EventView, area: Rect, frame: &mut F
     if let Some((lo, hi)) = st.marked(v) {
         groups.push(one(format!("  · {} selected", hi - lo + 1), accent.add_modifier(Modifier::BOLD)));
     }
-    if !st.filter.is_empty() {
+    if st.find && !st.filter.is_empty() {
+        let (pos, n) = st.match_position(v);
+        let text = match (pos, n) {
+            (_, 0) => "0 matches".to_string(),
+            (Some(p), n) => format!("match {p}/{n}"),
+            (None, n) => format!("{n} match{}", if n == 1 { "" } else { "es" }),
+        };
+        groups.push(one(format!("  find /{} ({text})", st.filter), warn));
+    } else if !st.filter.is_empty() {
         let n = v.events.len();
         groups.push(one(format!("  /{} ({n} match{})", st.filter, if n == 1 { "" } else { "es" }), warn));
     }
@@ -878,50 +933,59 @@ fn render_footer(st: &LogTailState, area: Rect, frame: &mut Frame) {
             Span::styled("❯ ", warn),
             Span::styled(st.query.clone(), Style::default().fg(theme::text_primary())),
             Span::styled("█", warn),
-            Span::styled("   ⏎ run · Esc cancel", dim),
+            Span::styled("   ⏎ run · ⇥ find in results · Esc cancel", dim),
         ])
     } else if st.filter_active {
+        let (mode, other) = if st.find { ("find", "filter") } else { ("filter", "find") };
         Line::from(vec![
-            Span::styled("  /", warn),
+            Span::styled(format!("  {mode} "), Style::default().fg(theme::accent())),
+            Span::styled("/", warn),
             Span::styled(st.filter.clone(), Style::default().fg(theme::text_primary())),
             Span::styled("█", warn),
-            Span::styled("   ⏎ keep · Esc clear", dim),
+            Span::styled(format!("   ⇥ {other} · ⏎ keep · Esc clear"), dim),
         ])
     } else if st.expanded.is_some() {
         hints(&[("j/k", "scroll"), ("y", "copy"), ("Esc", "back"), ("Z", "width")])
-    } else if st.mode == LogPaneMode::Search {
-        hints(&[
-            ("j/k", "move"),
-            ("⏎", "open"),
-            ("/", "pattern"),
-            ("⇥", "range"),
-            ("y", "copy"),
-            ("Esc", "close"),
-            ("r", "re-run"),
-            ("V", "select"),
-            ("Y", "copy all"),
-            ("e", "editor"),
-            ("w", "wrap"),
-            ("Z", "width"),
-        ])
     } else {
-        let esc = if st.anchor.is_some() || !st.filter.is_empty() { "clear" } else { "stop" };
-        hints(&[
-            ("j/k", "move"),
-            ("⏎", "open"),
-            ("f", if st.follow { "pause" } else { "follow" }),
-            ("/", "filter"),
-            ("y", "copy"),
-            ("Esc", esc),
-            ("V", "select"),
-            ("[/]", "window"),
-            ("s", "search"),
-            ("Y", "copy all"),
-            ("e", "editor"),
-            ("w", "wrap"),
-            ("c", "clear"),
-            ("Z", "width"),
-        ])
+        let finding = st.find && !st.filter.is_empty();
+        let mut h: Vec<(&'static str, &'static str)> = if st.mode == LogPaneMode::Search {
+            vec![
+                ("j/k", "move"),
+                ("⏎", "open"),
+                ("/", "pattern"),
+                ("⇥", "range"),
+                ("y", "copy"),
+                ("Esc", if finding || st.anchor.is_some() || !st.filter.is_empty() { "clear" } else { "close" }),
+                ("r", "re-run"),
+                ("V", "select"),
+                ("Y", "copy all"),
+                ("e", "editor"),
+                ("w", "wrap"),
+                ("Z", "width"),
+            ]
+        } else {
+            let esc = if st.anchor.is_some() || !st.filter.is_empty() { "clear" } else { "stop" };
+            vec![
+                ("j/k", "move"),
+                ("⏎", "open"),
+                ("f", if st.follow { "pause" } else { "follow" }),
+                ("/", "filter · find"),
+                ("y", "copy"),
+                ("Esc", esc),
+                ("V", "select"),
+                ("[/]", "window"),
+                ("s", "search"),
+                ("Y", "copy all"),
+                ("e", "editor"),
+                ("w", "wrap"),
+                ("c", "clear"),
+                ("Z", "width"),
+            ]
+        };
+        if finding {
+            h.insert(2, ("n/N", "next match"));
+        }
+        hints(&h)
     };
     frame.render_widget(Paragraph::new(footer), area);
 }
@@ -943,6 +1007,61 @@ mod tests {
         let mut st = LogTailState::open("t".into());
         st.append(vec![line("1", "a"), line("2", "boom"), cont("  at x"), cont("  at y"), line("3", "c")]);
         st
+    }
+
+    fn finder() -> LogTailState {
+        let mut st = LogTailState::open("t".into());
+        st.append(vec![line("1", "err a"), line("2", "ok"), line("3", "err b"), cont("  at x"), line("4", "ok"), line("5", "err c")]);
+        st.filter = "err".into();
+        st.find = true;
+        st
+    }
+
+    #[test]
+    fn find_keeps_every_event_and_filter_hides_them() {
+        let mut st = finder();
+        assert_eq!(st.event_view().events.len(), 5, "find hides nothing");
+        st.find = false;
+        assert_eq!(st.event_view().events.len(), 3, "filter hides non-matches");
+    }
+
+    #[test]
+    fn n_steps_through_matches_wrapping_and_pauses() {
+        let mut st = finder();
+        let v = st.event_view();
+        assert_eq!(st.match_position(&v), (Some(3), 3), "following sits on the newest, a match");
+        assert!(st.step_match(true));
+        assert!(!st.follow, "stepping pauses a live tail");
+        let v = st.event_view();
+        assert_eq!(st.match_position(&v), (Some(1), 3), "n wraps to the first match");
+        st.step_match(true);
+        let v = st.event_view();
+        assert_eq!(st.selected_event(&v), Some(2));
+        st.step_match(false);
+        st.step_match(false);
+        let v = st.event_view();
+        assert_eq!(st.match_position(&v), (Some(3), 3), "N wraps to the last match");
+    }
+
+    #[test]
+    fn matches_arriving_while_paused_add_to_the_count() {
+        let mut st = finder();
+        st.step_match(true);
+        let v = st.event_view();
+        assert_eq!(st.match_position(&v).1, 3);
+        st.append(vec![line("6", "ok"), line("7", "err d")]);
+        let v = st.event_view();
+        assert_eq!(st.match_position(&v), (Some(1), 4));
+        assert_eq!(st.selected_event(&v), Some(0), "cursor stays put");
+    }
+
+    #[test]
+    fn no_matches_means_no_step() {
+        let mut st = finder();
+        st.filter = "zzz".into();
+        let v = st.event_view();
+        assert_eq!(st.match_position(&v), (None, 0));
+        assert!(!st.step_match(true));
     }
 
     #[test]

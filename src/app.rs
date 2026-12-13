@@ -20496,6 +20496,13 @@ impl App {
                     self.log_tail.query_active = false;
                     self.run_log_search(event_tx);
                 }
+                // `⇥` switches to finding in the results (the pattern itself
+                // runs server-side, so it can't highlight).
+                KeyCode::Tab => {
+                    self.log_tail.query_active = false;
+                    self.log_tail.filter_active = true;
+                    self.log_tail.find = true;
+                }
                 KeyCode::Backspace => {
                     self.log_tail.query.pop();
                 }
@@ -20513,6 +20520,8 @@ impl App {
                     self.log_tail.filter.clear();
                 }
                 KeyCode::Enter => self.log_tail.filter_active = false,
+                // Filter hides non-matches; find keeps them and highlights.
+                KeyCode::Tab => self.log_tail.find = !self.log_tail.find,
                 KeyCode::Backspace => {
                     self.log_tail.filter.pop();
                 }
@@ -20561,8 +20570,20 @@ impl App {
             KeyCode::Char('G') => return self.log_tail.goto_bottom(),
             KeyCode::Char('V') => return self.log_tail.toggle_mark(),
             KeyCode::Enter => return self.log_tail.expand_selected(),
-            // `Esc` peels one thing at a time: a marked range (as everywhere
+            // `n` / `N` step between find matches (wrapping), pausing a tail.
+            KeyCode::Char(c @ ('n' | 'N')) if self.log_tail.find && !self.log_tail.filter.is_empty() => {
+                if !self.log_tail.step_match(c == 'n') {
+                    self.log_tail.message = Some("no matches".to_string());
+                }
+                return;
+            }
+            // `Esc` peels one thing at a time: the find first (it's the
+            // newest thing on screen), then a marked range (as everywhere
             // `V` works), then the `/` filter, then the pane itself.
+            KeyCode::Esc if self.log_tail.find && !self.log_tail.filter.is_empty() => {
+                self.log_tail.filter.clear();
+                return;
+            }
             KeyCode::Esc if self.log_tail.anchor.is_some() => {
                 self.log_tail.anchor = None;
                 return;
@@ -20638,7 +20659,7 @@ impl App {
                     let group = self.log_tail.group.clone();
                     let streams = self.log_tail.streams.clone();
                     // Seed the pattern from the live substring filter, if any.
-                    let seed = self.log_tail.filter.clone();
+                    let seed = if self.log_tail.find { String::new() } else { self.log_tail.filter.clone() };
                     self.log_tail = crate::ui::widgets::log_tail::LogTailState::open_search(
                         format!("Search {}", group),
                         group,
