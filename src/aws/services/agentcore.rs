@@ -5465,7 +5465,7 @@ pub struct AgentCoreResourcePolicy {
 
 /// `"a"` or `["a","b"]` → a Vec. IAM policy JSON uses both forms
 /// interchangeably for Action, Resource and each condition value.
-fn json_str_or_list(v: &serde_json::Value) -> Vec<String> {
+pub(crate) fn json_str_or_list(v: &serde_json::Value) -> Vec<String> {
     match v {
         serde_json::Value::String(s) => vec![s.clone()],
         serde_json::Value::Array(a) => a
@@ -5478,7 +5478,7 @@ fn json_str_or_list(v: &serde_json::Value) -> Vec<String> {
 
 /// Flatten a `Principal` value. Three shapes occur: the bare string `"*"`, a
 /// map of kind → one-or-many, and (rarely) a list.
-fn json_principals(v: &serde_json::Value) -> Vec<String> {
+pub(crate) fn json_principals(v: &serde_json::Value) -> Vec<String> {
     match v {
         serde_json::Value::String(s) => vec![s.clone()],
         serde_json::Value::Object(map) => {

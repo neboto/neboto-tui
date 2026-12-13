@@ -2,6 +2,52 @@ use super::*;
 
 // ── S3 Files split pane ──────────────────────────────────────────────────────
 
+/// The Policy section's summary: which network path the file system policy
+/// allows, and who it lets in through endpoints (#394).
+fn network_path_rows(doc: &str) -> Vec<(String, String)> {
+    use crate::aws::services::s3files::{network_path_summary, PathAccess};
+    const MAX_PRINCIPALS: usize = 5;
+    let Some(s) = network_path_summary(doc) else {
+        return Vec::new();
+    };
+    let mut rows = vec![("Network Path".to_string(), s.verdict().to_string())];
+    if !s.mentions_path {
+        rows.push((
+            "  · no statement conditions on s3files:AccessedViaMountTarget or AccessedViaRegionalEndpoint; IAM can still deny"
+                .to_string(),
+            String::new(),
+        ));
+        return rows;
+    }
+    rows.push(("  Mount Targets".to_string(), s.mount_targets.label().to_string()));
+    rows.push(("  Endpoints".to_string(), s.endpoints.label().to_string()));
+    if s.mount_targets == PathAccess::NotGranted || s.endpoints == PathAccess::NotGranted {
+        rows.push((
+            "  · identity policies in this account can still grant a path this policy doesn't"
+                .to_string(),
+            String::new(),
+        ));
+    }
+    for g in &s.endpoint_grants {
+        rows.push((String::new(), String::new()));
+        let title = if g.sid.is_empty() {
+            "Endpoint Access".to_string()
+        } else {
+            format!("Endpoint Access ({})", g.sid)
+        };
+        rows.push((title, String::new()));
+        let mut principals = g.principals.iter().take(MAX_PRINCIPALS).cloned().collect::<Vec<_>>().join(", ");
+        if g.principals.len() > MAX_PRINCIPALS {
+            principals.push_str(&format!(" +{} more", g.principals.len() - MAX_PRINCIPALS));
+        }
+        rows.push(("Principals".to_string(), if principals.is_empty() { "—".into() } else { principals }));
+        for (k, v) in &g.scope {
+            rows.push((k.clone(), v.clone()));
+        }
+    }
+    rows
+}
+
 pub(super) fn render_s3files_fs_split(
     app: &App,
     fs: &crate::aws::services::s3files::S3FileSystem,
@@ -103,6 +149,11 @@ pub fn s3files_fs_section_lines(
                         (String::new(), String::new()),
                         (
                             "  · a mount target per AZ gives compute a local NFS path to this file system"
+                                .to_string(),
+                            String::new(),
+                        ),
+                        (
+                            "  · without one, clients can reach it only through S3 Files Endpoints (port 443)"
                                 .to_string(),
                             String::new(),
                         ),
@@ -225,8 +276,9 @@ pub fn s3files_fs_section_lines(
                 let pretty = serde_json::from_str::<serde_json::Value>(doc)
                     .and_then(|v| serde_json::to_string_pretty(&v))
                     .unwrap_or_else(|_| doc.clone());
-                let mut rows = vec![("File System Policy".to_string(), String::new())];
+                let mut rows = network_path_rows(doc);
                 rows.push((String::new(), String::new()));
+                rows.push(("File System Policy".to_string(), String::new()));
                 for line in pretty.lines() {
                     rows.push((format!("  {}", line), String::new()));
                 }
@@ -245,5 +297,35 @@ pub fn s3files_fs_section_lines(
                 x.tags.iter().map(|(k, v)| (k.clone(), v.clone())).collect()
             }
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_policy_summary_names_the_path_and_who_gets_endpoint_access() {
+        let doc = r#"{"Statement":[
+            {"Effect":"Allow","Principal":{"AWS":"*"},"Action":"s3files:ClientMount"},
+            {"Sid":"Agents","Effect":"Allow","Principal":{"AWS":"arn:aws:iam::111122223333:role/agent"},
+             "Action":"s3files:CreateMountSession",
+             "Condition":{"Bool":{"s3files:AccessedViaRegionalEndpoint":"true"},
+                          "StringEquals":{"aws:SourceVpc":"vpc-0abc"}}},
+            {"Effect":"Deny","Principal":"*","Action":"s3files:*",
+             "Condition":{"Bool":{"s3files:AccessedViaMountTarget":"true"}}}]}"#;
+        let rows = network_path_rows(doc);
+        let has = |k: &str, v: &str| rows.iter().any(|(a, b)| a == k && b == v);
+        assert!(has("Network Path", "endpoints only"), "{rows:?}");
+        assert!(has("  Mount Targets", "denied"));
+        assert!(has("  Endpoints", "allowed"));
+        assert!(has("Endpoint Access (Agents)", ""));
+        assert!(has("Principals", "arn:aws:iam::111122223333:role/agent"));
+        assert!(has("aws:SourceVpc", "vpc-0abc"));
+    }
+
+    #[test]
+    fn an_unparseable_policy_adds_no_summary() {
+        assert!(network_path_rows("{oops").is_empty());
     }
 }

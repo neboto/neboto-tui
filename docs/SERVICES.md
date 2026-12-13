@@ -4086,7 +4086,18 @@ the service you're touching.
   - **Policy**: a missing file system policy comes back as
     `ResourceNotFoundException` (`is_resource_not_found_exception()`) —
     mapped to `Ok(None)` → "No file system policy attached", never an
-    error. The policy body is pretty-printed inline.
+    error. The policy body is pretty-printed inline, under a **Network
+    Path** summary (`network_path_summary`, #394): Bool conditions on
+    `s3files:AccessedViaMountTarget` / `AccessedViaRegionalEndpoint` in
+    statements covering `ClientMount` / `ClientWrite` / `ClientRootAccess`
+    / `CreateMountSession` decide mount targets / endpoints / both /
+    neither. A policy that never names either key says `not restricted by
+    policy`, never "both": identity policies can still deny. Only a Deny
+    on `*` with no other condition counts as denied; a narrower one reads
+    `allowed, with a conditional Deny`. A path nothing allows is `not
+    granted by this policy`, not denied, because same-account identity
+    policies can grant it. No `@audit` check on endpoint scope: the real
+    grant can live in identity policies `@audit` can't read.
   - **Access points cap 100** (hard — the service allows 25k per file
     system) with an annotation row when truncated. Mount targets cap 50
     (max one per AZ, so the cap is theoretical).
