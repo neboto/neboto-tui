@@ -6,8 +6,8 @@
 //! The pane has a cursor on one **event** (a record plus its continuation
 //! rows — a stack trace or pretty JSON is one event). While following, the
 //! cursor sits on the newest event and the view pins to the bottom; moving
-//! up pauses there, and moving back onto the newest event (or `G` / `f`)
-//! resumes. `⏎` opens the event in full, `V` marks a range, `y` copies the
+//! up pauses there, and only `f` / `G` resume — moving back down to the
+//! newest event stays paused (#387). `⏎` opens the event in full, `V` marks a range, `y` copies the
 //! event (or range) and `Y` the whole buffer.
 
 use crate::aws::services::cloudwatch::{LogSearchRange, LogTailLine};
@@ -220,7 +220,7 @@ impl LogTailState {
         } else {
             m.iter().rev().copied().find(|&e| e < cur).unwrap_or(m[m.len() - 1])
         };
-        self.place(&v, next, false);
+        self.place(&v, next);
         true
     }
 
@@ -318,28 +318,28 @@ impl LogTailState {
         }
     }
 
-    /// Put the cursor on event `e`. Landing on the newest event resumes
-    /// following only when moving down into it (`may_resume`) and no range
-    /// is marked — `k` or a click never starts the view moving.
-    fn place(&mut self, v: &EventView, e: usize, may_resume: bool) {
+    /// Put the cursor on event `e`, paused. Moving never starts the view
+    /// following again — only `f` or `G` do (`resume`), so stepping down to
+    /// read the newest line doesn't set it scrolling (#387).
+    fn place(&mut self, v: &EventView, e: usize) {
         let Some(last) = v.last() else {
             self.follow = false;
             return;
         };
-        let e = e.min(last);
-        if may_resume && e == last && self.anchor.is_none() {
-            self.resume();
-        } else {
-            if self.follow {
-                self.new_while_paused = 0;
-            }
-            self.follow = false;
-            self.cursor = v.head(e);
+        if self.follow {
+            self.new_while_paused = 0;
         }
+        self.follow = false;
+        self.cursor = v.head(e.min(last));
     }
 
     /// `j` / `k`: one event down or up.
     pub fn move_by(&mut self, delta: isize) {
+        // Following, the cursor is already on the newest event: down has
+        // nowhere to go, so it leaves the tail live.
+        if self.follow && delta > 0 {
+            return;
+        }
         let v = self.event_view();
         let Some(cur) = self.selected_event(&v) else {
             if delta < 0 {
@@ -349,13 +349,16 @@ impl LogTailState {
         };
         let last = v.last().unwrap_or(0) as isize;
         let e = (cur as isize + delta).clamp(0, last) as usize;
-        self.place(&v, e, delta > 0);
+        self.place(&v, e);
     }
 
     /// Move the cursor about `rows` screen rows down (`dir` 1) or up (-1),
     /// counting wrapped rows — `Ctrl-D`/`Ctrl-U` pass half the body, the
     /// page keys all of it.
     pub fn page(&mut self, dir: isize, rows: usize) {
+        if self.follow && dir > 0 {
+            return;
+        }
         let v = self.event_view();
         let Some(mut e) = self.selected_event(&v) else {
             if dir < 0 {
@@ -380,12 +383,12 @@ impl LogTailState {
             }
             moved += self.event_rows(&v, e, width);
         }
-        self.place(&v, e, dir > 0);
+        self.place(&v, e);
     }
 
     pub fn goto_top(&mut self) {
         let v = self.event_view();
-        self.place(&v, 0, false);
+        self.place(&v, 0);
     }
 
     /// `G`: the newest event. Following again — unless a `V` range is
@@ -397,14 +400,14 @@ impl LogTailState {
         }
         let v = self.event_view();
         if let Some(last) = v.last() {
-            self.place(&v, last, false);
+            self.place(&v, last);
         }
     }
 
     /// A click on event `e`: select it, pausing.
     pub fn select_event(&mut self, e: usize) {
         let v = self.event_view();
-        self.place(&v, e, false);
+        self.place(&v, e);
     }
 
     /// `V`: mark a range from here, or drop the mark.
@@ -772,14 +775,14 @@ fn fit(groups: Vec<Vec<Span<'static>>>, width: usize) -> Line<'static> {
     Line::from(out)
 }
 
-/// How a paused tail goes live again, for the header. Moving down onto the
-/// newest event resumes (`place`), except with a `V` range marked, where
-/// only `f` does (it drops the mark).
+/// How a paused tail goes live again, for the header: only `f` or `G`
+/// (moving never resumes). With a `V` range marked, `G` extends the range
+/// and stays paused, so only `f` (which drops the mark) is offered.
 fn paused_cue(st: &LogTailState) -> &'static str {
     if st.anchor.is_some() {
         "  · f to follow"
     } else {
-        "  · ↓ to the end or f to follow"
+        "  · f or G to follow"
     }
 }
 
@@ -1124,13 +1127,13 @@ mod tests {
     fn the_paused_header_says_how_to_go_live() {
         let mut st = state();
         st.move_by(-1);
-        assert_eq!(paused_cue(&st), "  · ↓ to the end or f to follow");
+        assert_eq!(paused_cue(&st), "  · f or G to follow");
         st.toggle_mark();
         assert_eq!(paused_cue(&st), "  · f to follow", "with a mark, the bottom stays paused");
     }
 
     #[test]
-    fn moving_up_pauses_and_moving_back_down_resumes() {
+    fn moving_pauses_and_only_f_or_g_resumes() {
         let mut st = state();
         st.move_by(-1);
         assert!(!st.follow);
@@ -1141,7 +1144,17 @@ mod tests {
         assert_eq!(st.selected_event(&v), Some(1), "new lines don't move a paused cursor");
         st.move_by(1);
         st.move_by(1);
-        assert!(st.follow, "down onto the newest event follows again");
+        let v = st.event_view();
+        assert_eq!(st.selected_event(&v), v.last(), "down reaches the newest event…");
+        assert!(!st.follow, "…and stays paused there (#387)");
+        st.move_by(1);
+        st.page(1, 50);
+        assert!(!st.follow, "more down at the bottom still doesn't resume");
+        st.goto_bottom();
+        assert!(st.follow, "G follows again");
+        st.move_by(1);
+        st.page(1, 50);
+        assert!(st.follow, "down while following has nowhere to go and stays live");
         st.move_by(-9);
         st.move_by(-1);
         assert_eq!((st.cursor, st.follow), (0, false), "k at the top stays paused on it");
@@ -1193,7 +1206,9 @@ mod tests {
         assert_eq!(st.selected_event(&v), Some(69));
         st.page(1, 15);
         st.page(1, 15);
-        assert!(st.follow, "paging back down to the newest event follows again");
+        let v = st.event_view();
+        assert_eq!(st.selected_event(&v), Some(99), "paging back down reaches the newest event");
+        assert!(!st.follow, "and stays paused: only f or G resume (#387)");
     }
 
     #[test]

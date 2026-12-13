@@ -280,8 +280,10 @@ in nebaz; `i` on those types now says where the browser went.
   poll. The cursor is on one **event** (a record and its continuation rows,
   `LogTailState::event_view`), stored as a buffer index so new batches and
   the 10k trim don't move it; following, it is the newest event. `k`, a
-  click, `f` or `V` pause; `j`/paging back onto the newest event resumes
-  (unless a `V` range is marked). Paging counts **wrapped rows** of the
+  click, `f`, `n`/`N` or `V` pause, and only `f` or `G` resume (#387):
+  `j`/paging down to the newest event stays paused, so reading the last
+  line doesn't set the view moving (down while following is a no-op).
+  Paging counts **wrapped rows** of the
   body's real height (`view_rows`, recorded by the renderer). `⏎` opens the
   event in full (JSON laid out), `y` copies the event or `V` range, `Y` the
   buffer, `e` opens the buffer in `$EDITOR`. Message colour comes from
