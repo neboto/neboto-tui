@@ -756,6 +756,7 @@
       "Backups",
       "Maintenance",
       "Events",
+      "Integrations",
       "Tags"
     ],
     "DocumentDB Instance": [
@@ -1234,6 +1235,7 @@
       "Backups",
       "Maintenance",
       "Events",
+      "Integrations",
       "Tags"
     ],
     "Neptune Instance": [
@@ -1373,6 +1375,7 @@
       "Backups",
       "Maintenance",
       "Events",
+      "Integrations",
       "Tags"
     ],
     "RDS Instance": [

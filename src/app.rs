@@ -24531,6 +24531,10 @@ impl App {
         if value.is_empty() {
             return None;
         }
+        // An integration's target leaves RDS (see `integration_target_jump`).
+        if key.trim_start() == "Target" {
+            return crate::aws::services::rds::integration_target_jump(value);
+        }
         // The same rows under `@docdb` / `@neptune` stay in that service
         // (their lists hold the same ids, under their own sub-tabs).
         let (rds, tab) = match key.trim_start() {
@@ -30659,6 +30663,7 @@ impl App {
                         .rds_events
                         .get(&Self::rds_events_key(&cluster.cluster_identifier, true)),
                     self.lazy.rds_cluster_endpoints.get(&cluster.cluster_identifier),
+                    self.lazy.rds_integrations.get(&cluster.arn),
                     chrono::Utc::now().date_naive(),
                 );
             }
@@ -32781,6 +32786,34 @@ impl App {
                 crate::aws::services::rds::fetch_rds_cluster_endpoints(client, fetch_id)
                     .await
                     .map_err(|e| format!("Custom endpoints unavailable: {}", e.message()))
+            },
+        );
+    }
+
+    /// Lazy-load the selected cluster's zero-ETL integrations (Integrations
+    /// section). RDS/Aurora clusters only: DocumentDB and Neptune have none.
+    pub(crate) fn trigger_rds_integrations_load(
+        &mut self,
+        event_tx: &mpsc::UnboundedSender<Event>,
+    ) {
+        let Some(arn) = self.get_selected_resource().and_then(|r| {
+            r.as_any()
+                .downcast_ref::<crate::aws::services::rds::RdsCluster>()
+                .filter(|c| c.listed_as == crate::aws::services::rds::RdsFamily::Rds)
+                .map(|c| c.arn.clone())
+        }) else {
+            return;
+        };
+        let client = self.aws_clients.rds_client();
+        let fetch_arn = arn.clone();
+        self.trigger_lazy(
+            |app| &mut app.lazy.rds_integrations,
+            arn,
+            event_tx,
+            async move {
+                crate::aws::services::rds::fetch_rds_integrations(client, fetch_arn)
+                    .await
+                    .map_err(|e| format!("Integrations unavailable: {}", e.message()))
             },
         );
     }

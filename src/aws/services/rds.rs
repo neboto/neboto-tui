@@ -1684,6 +1684,7 @@ crate::sections! {
         Backups "Backups",
         Maintenance "Maintenance" => crate::app::App::trigger_rds_maintenance_load,
         Events "Events" => crate::app::App::trigger_rds_events_load,
+        Integrations "Integrations" => crate::app::App::trigger_rds_integrations_load,
         Tags "Tags",
     ]
 }
@@ -3453,6 +3454,113 @@ pub async fn fetch_rds_cluster_endpoints(
     Ok(out)
 }
 
+// ── Zero-ETL integrations (lazy, `DescribeIntegrations`) ─────────────────────
+
+/// A zero-ETL integration whose source is a cluster: the cluster's data
+/// replicating into a target (today a Redshift data warehouse).
+#[derive(Debug, Clone, PartialEq)]
+pub struct RdsIntegration {
+    pub name: String,
+    /// `active`, `creating`, `modifying`, `failed`, `needs_attention`,
+    /// `syncing`, `deleting` (kept as the API's lowercase string).
+    pub status: String,
+    pub source_arn: String,
+    pub target_arn: String,
+    pub data_filter: Option<String>,
+    pub kms_key_id: Option<String>,
+    pub description: Option<String>,
+    pub create_time: Option<String>,
+    /// `code: message` per `Errors[]` entry.
+    pub errors: Vec<String>,
+}
+
+impl RdsIntegration {
+    pub fn from_sdk(i: &aws_sdk_rds::types::Integration) -> Self {
+        let errors = i
+            .errors()
+            .iter()
+            .map(|e| match (e.error_code(), e.error_message()) {
+                (Some(c), Some(m)) if !m.is_empty() => format!("{c}: {m}"),
+                (Some(c), _) => c.to_string(),
+                (None, Some(m)) => m.to_string(),
+                (None, None) => "unknown error".to_string(),
+            })
+            .collect();
+        Self {
+            name: i.integration_name().unwrap_or("").to_string(),
+            status: i.status().map(|s| s.as_str().to_string()).unwrap_or_default(),
+            source_arn: i.source_arn().unwrap_or("").to_string(),
+            target_arn: i.target_arn().unwrap_or("").to_string(),
+            data_filter: i.data_filter().filter(|s| !s.is_empty()).map(str::to_string),
+            kms_key_id: i.kms_key_id().filter(|s| !s.is_empty()).map(str::to_string),
+            description: i.description().filter(|s| !s.is_empty()).map(str::to_string),
+            create_time: i
+                .create_time()
+                .and_then(|t| chrono::DateTime::from_timestamp(t.secs(), 0))
+                .map(|d| d.format("%Y-%m-%d %H:%M UTC").to_string()),
+            errors,
+        }
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.status == "active"
+    }
+}
+
+/// Where an integration's target ARN can be followed. One arm per target
+/// kind, so a new one (an S3 Tables bucket → `@s3tables`) is one more arm.
+/// Anything not listed stays a plain row.
+pub fn integration_target_jump(arn: &str) -> Option<crate::app::JumpTarget> {
+    use crate::app::{JumpTarget, JumpView, RedshiftView};
+    // arn:<partition>:<service>:<region>:<account>:<resource>
+    let parts: Vec<&str> = arn.splitn(6, ':').collect();
+    if parts.len() < 6 || parts[0] != "arn" {
+        return None;
+    }
+    let resource = parts[5];
+    let (view, id) = match parts[2] {
+        // Provisioned cluster: `cluster:<identifier>`.
+        "redshift" => (RedshiftView::Clusters, resource.strip_prefix("cluster:")?),
+        // Serverless namespace: `namespace/<uuid>`. The Serverless rows are
+        // workgroups, found by the namespace ARN in their search text.
+        "redshift-serverless" => {
+            resource.strip_prefix("namespace/")?;
+            (RedshiftView::Workgroups, arn)
+        }
+        _ => return None,
+    };
+    (!id.is_empty()).then(|| JumpTarget {
+        service: ServiceType::Redshift,
+        view: JumpView::Redshift(view),
+        id: id.to_string(),
+    })
+}
+
+/// The integrations whose source is `source_arn`. `DescribeIntegrations`
+/// documents no filter names (the SDK lists none; `DescribeExportTasks` names
+/// `source-arn` but this operation doesn't), so a guessed one risks an
+/// `InvalidParameterValue` for nothing: list the region's integrations and
+/// keep ours client-side. Zero-ETL integrations per region are few.
+pub async fn fetch_rds_integrations(
+    client: RdsClient,
+    source_arn: String,
+) -> Result<Vec<RdsIntegration>> {
+    let mut out = Vec::new();
+    let mut paginator = client.describe_integrations().into_paginator().send();
+    while let Some(page) = paginator.next().await {
+        let page =
+            page.map_err(|e| crate::error::Error::AwsSdk(crate::error::sdk_error_message(&e)))?;
+        out.extend(
+            page.integrations()
+                .iter()
+                .filter(|i| i.source_arn() == Some(source_arn.as_str()))
+                .map(RdsIntegration::from_sdk),
+        );
+    }
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(out)
+}
+
 // ── Recent events (lazy, `DescribeEvents`) ───────────────────────────────────
 
 /// The API's ceiling is 14 days; that's the window we show.
@@ -3679,5 +3787,44 @@ mod endpoint_and_global_tests {
     fn a_global_database_is_searchable_by_member_region() {
         assert!(global().search_text().contains("eu-west-1"));
         assert_eq!(global().resource_type(), "RDS Global Database");
+    }
+}
+
+#[cfg(test)]
+mod integration_target_tests {
+    use super::*;
+    use crate::app::JumpView;
+
+    #[test]
+    fn redshift_targets_jump_and_others_do_not() {
+        let c = integration_target_jump("arn:aws:redshift:us-east-1:1:cluster:wh").unwrap();
+        assert_eq!(c.service, ServiceType::Redshift);
+        assert!(matches!(c.view, JumpView::Redshift(crate::app::RedshiftView::Clusters)));
+        assert_eq!(c.id, "wh");
+
+        let arn = "arn:aws:redshift-serverless:us-east-1:1:namespace/abc-123";
+        let n = integration_target_jump(arn).unwrap();
+        assert!(matches!(n.view, JumpView::Redshift(crate::app::RedshiftView::Workgroups)));
+        assert_eq!(n.id, arn);
+
+        // A snapshot, an unknown service and junk stay plain rows.
+        assert!(integration_target_jump("arn:aws:redshift:us-east-1:1:snapshot:x/y").is_none());
+        assert!(integration_target_jump("arn:aws:s3tables:us-east-1:1:bucket/b").is_none());
+        assert!(integration_target_jump("nope").is_none());
+    }
+
+    #[test]
+    fn errors_flatten_to_code_and_message() {
+        use aws_sdk_rds::types::{Integration, IntegrationError, IntegrationStatus};
+        let i = Integration::builder()
+            .integration_name("n")
+            .status(IntegrationStatus::Failed)
+            .target_arn("t")
+            .errors(IntegrationError::builder().error_code("C").error_message("m").build())
+            .build();
+        let r = RdsIntegration::from_sdk(&i);
+        assert_eq!(r.status, "failed");
+        assert_eq!(r.errors, vec!["C: m"]);
+        assert!(!r.is_active());
     }
 }

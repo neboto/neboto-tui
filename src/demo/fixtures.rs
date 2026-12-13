@@ -335,6 +335,11 @@ pub static FIXTURES: &[Fixture] = &[
     // standard support ends in ~45 days (the `@audit` low-severity case).
     fx!("rds", "DescribeDBInstances", "DescribeDBInstances.xml"),
     fx!("rds", "DescribeDBMajorEngineVersions", "DescribeDBMajorEngineVersions.xml"),
+    // #393: one Aurora cluster with two zero-ETL integrations (one active into
+    // a Serverless namespace, one failed into a provisioned cluster), plus a
+    // third on another source that the client-side source filter must drop.
+    fx!("rds", "DescribeDBClusters", "DescribeDBClusters.xml"),
+    fx!("rds", "DescribeIntegrations", "DescribeIntegrations.xml"),
     // ── Elastic Beanstalk (awsQuery) ─────────────────────────────────────────
     // One app, two environments: `portal-legacy` (Standard, Red — its ALB is
     // the target-less `legacy-admin-alb`) and `portal-next` (Cluster Mode, on
