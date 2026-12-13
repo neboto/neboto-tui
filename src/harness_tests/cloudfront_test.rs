@@ -1,9 +1,12 @@
 //! CloudFront (#363): an origin's mTLS certificate shows on Origins and
 //! jumps to ACM; a multi-tenant distribution lists its tenants with their
 //! customizations, and a direct one says it has none without fetching.
+//! Logging (#451): legacy, v2 deliveries and real-time logs, each jumpable.
 
 use super::*;
-use crate::aws::services::cloudfront::{CfDistribution, CfDistributionDetailSection, CfOrigin, CfTenant, CfTenantsData};
+use crate::aws::services::cloudfront::{
+    CfDistribution, CfDistributionDetailSection, CfLegacyLogging, CfLogDelivery, CfLogging, CfOrigin, CfTenant, CfTenantsData,
+};
 use crate::ui::widgets::details_pane::resource_jump_target;
 use aws_sdk_cloudfront::types as cf;
 
@@ -84,7 +87,7 @@ async fn a_direct_distribution_has_no_tenants_and_never_fetches() {
     let id = d.id.clone();
     select_mock(&mut app, ServiceType::CloudFront, Box::new(d));
     app.details_focused = true;
-    app.handle_key(key(KeyCode::Char('7')), &tx).await.unwrap();
+    app.handle_key(key(KeyCode::Char('8')), &tx).await.unwrap();
     assert_eq!(app.detail_section_idx, CfDistributionDetailSection::Tenants as usize);
     assert!(app.lazy.cf_tenants.get(&id).is_none(), "a direct distribution fetched tenants");
     let r = rows(&app);
@@ -121,4 +124,70 @@ async fn a_multi_tenant_distribution_lists_its_tenants_and_their_overrides() {
     assert_eq!(waf.service, ServiceType::Waf);
     let acm = resource_jump_target("  Certificate", CERT, ServiceType::CloudFront).expect("ACM jump");
     assert_eq!(acm.service, ServiceType::Acm);
+}
+
+#[tokio::test]
+async fn logging_shows_every_destination_and_each_jumps() {
+    let (mut app, _tx, _rx) = test_app().await;
+    let mut d = distribution();
+    let rt = "arn:aws:cloudfront::123456789012:realtime-log-config/rt-api";
+    d.behaviors = vec![crate::aws::services::cloudfront::CfBehavior {
+        path_pattern: "/api/*".into(),
+        realtime_log_arn: rt.into(),
+        ..Default::default()
+    }];
+    let arn = d.arn.clone();
+    select_mock(&mut app, ServiceType::CloudFront, Box::new(d));
+    let group = "arn:aws:logs:us-east-1:123456789012:log-group:/cf/access";
+    app.lazy.cf_logging.apply(
+        arn,
+        Ok(CfLogging {
+            legacy: Ok(CfLegacyLogging {
+                enabled: true,
+                bucket: "acme-cf-logs.s3.amazonaws.com".into(),
+                prefix: "web/".into(),
+                include_cookies: false,
+            }),
+            deliveries: Ok(vec![CfLogDelivery {
+                log_type: "ACCESS_LOGS".into(),
+                destination_type: "CWL".into(),
+                destination: group.into(),
+            }]),
+        }),
+    );
+    app.details_focused = true;
+    app.detail_section_idx = CfDistributionDetailSection::Logging as usize;
+    let r = rows(&app);
+    let find = |k: &str| r.iter().find(|(rk, _)| rk.trim() == k).cloned().unwrap_or_else(|| panic!("{k} in {r:?}"));
+    assert_eq!(find("Status").1, "✓ enabled");
+    let dest = find("Destination");
+    assert_eq!(dest.1, "s3://acme-cf-logs/web/");
+    assert_eq!(resource_jump_target(&dest.0, &dest.1, ServiceType::CloudFront).expect("S3 jump").service, ServiceType::S3);
+    let cwl = find("ACCESS_LOGS → CloudWatch Logs");
+    assert_eq!(cwl.1, group);
+    assert_eq!(resource_jump_target(&cwl.0, &cwl.1, ServiceType::CloudFront).expect("log group jump").service, ServiceType::CloudWatch);
+    assert_eq!(find("/api/*").1, rt);
+    assert!(!r.iter().any(|(_, v)| v.contains("no access logging")));
+}
+
+#[tokio::test]
+async fn logging_says_so_when_there_is_none_and_keeps_a_denied_half_inline() {
+    let (mut app, _tx, _rx) = test_app().await;
+    let d = distribution();
+    let arn = d.arn.clone();
+    select_mock(&mut app, ServiceType::CloudFront, Box::new(d));
+    app.details_focused = true;
+    app.detail_section_idx = CfDistributionDetailSection::Logging as usize;
+
+    app.lazy.cf_logging.apply(arn.clone(), Ok(CfLogging { legacy: Ok(CfLegacyLogging::default()), deliveries: Ok(vec![]) }));
+    let r = rows(&app);
+    assert!(r.iter().any(|(_, v)| v == "· no access logging"), "{r:?}");
+
+    app.lazy.cf_logging.apply(
+        arn,
+        Ok(CfLogging { legacy: Ok(CfLegacyLogging::default()), deliveries: Err("AccessDeniedException: no".into()) }),
+    );
+    let r = rows(&app);
+    assert!(r.iter().any(|(k, v)| k.trim() == "Deliveries" && v == "⚠ AccessDeniedException: no"), "{r:?}");
+    assert!(!r.iter().any(|(_, v)| v.contains("no access logging")), "unknown isn't none: {r:?}");
 }

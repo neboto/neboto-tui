@@ -372,10 +372,22 @@ fn lb_key_setting_rows(attrs: &[(String, String)]) -> Vec<(String, String)> {
     if let Some(v) = attr(attrs, "idle_timeout.timeout_seconds") {
         rows.push(("  Idle Timeout".to_string(), secs_label(v)));
     }
-    match (attr(attrs, "access_logs.s3.enabled"), attr(attrs, "access_logs.s3.bucket")) {
-        (Some("true"), Some(b)) => rows.push(("  Access Logs".to_string(), format!("✓ s3://{b}"))),
-        (Some(v), _) => rows.push(("  Access Logs".to_string(), on_off(v))),
-        _ => {}
+    // ALBs also write connection and health-check logs, each to its own
+    // bucket/prefix (#451). The `s3://` value jumps to the bucket.
+    for (label, kind) in [
+        ("Access Logs", "access_logs"),
+        ("Connection Logs", "connection_logs"),
+        ("Health Check Logs", "health_check_logs"),
+    ] {
+        let key = |f: &str| format!("{kind}.s3.{f}");
+        match (attr(attrs, &key("enabled")), attr(attrs, &key("bucket"))) {
+            (Some("true"), Some(b)) => {
+                let prefix = attr(attrs, &key("prefix")).unwrap_or_default();
+                rows.push((format!("  {label}"), format!("✓ s3://{b}/{prefix}")));
+            }
+            (Some(v), _) => rows.push((format!("  {label}"), on_off(v))),
+            _ => {}
+        }
     }
     if rows.len() == 1 {
         return Vec::new();
@@ -758,4 +770,29 @@ pub(super) fn target_group_tags_lines(tg: &TargetGroup) -> Vec<(String, String)>
 
     rows.push(("".to_string(), "".to_string()));
     rows
+}
+
+#[cfg(test)]
+mod log_setting_tests {
+    use super::*;
+
+    fn kv(k: &str, v: &str) -> (String, String) {
+        (k.to_string(), v.to_string())
+    }
+
+    #[test]
+    fn access_connection_and_health_check_logs_read_as_s3_uris() {
+        let attrs = vec![
+            kv("access_logs.s3.enabled", "true"),
+            kv("access_logs.s3.bucket", "acme-alb-logs"),
+            kv("access_logs.s3.prefix", "web"),
+            kv("connection_logs.s3.enabled", "false"),
+            kv("health_check_logs.s3.enabled", "true"),
+            kv("health_check_logs.s3.bucket", "acme-hc"),
+        ];
+        let rows = lb_key_setting_rows(&attrs);
+        assert!(rows.contains(&kv("  Access Logs", "✓ s3://acme-alb-logs/web")), "{rows:?}");
+        assert!(rows.contains(&kv("  Connection Logs", &on_off("false"))));
+        assert!(rows.contains(&kv("  Health Check Logs", "✓ s3://acme-hc/")));
+    }
 }

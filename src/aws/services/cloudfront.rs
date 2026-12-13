@@ -408,7 +408,7 @@ pub struct CfOriginGroup {
     pub status_codes: Vec<i32>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct CfBehavior {
     pub path_pattern: String,
     pub target_origin_id: String,
@@ -783,6 +783,7 @@ crate::sections! {
         Behaviors "Behaviors",
         Errors "Errors",
         Restrictions "Restrictions",
+        Logging "Logging" => crate::app::App::trigger_cf_logging_load,
         Invalidations "Invalidations" => crate::app::App::trigger_cf_invalidations_load,
         Tenants "Tenants" => crate::app::App::trigger_cf_tenants_load,
         Tags "Tags" => crate::app::App::trigger_cf_tags_load,
@@ -1901,5 +1902,239 @@ mod metrics_lookup_tests {
         assert_eq!(waf_acl_from_arn(arn), Some(("edge-acl".to_string(), "0123abcd-4567".to_string())));
         assert_eq!(waf_acl_from_arn(""), None);
         assert_eq!(waf_acl_from_arn("a1b2c3d4-classic-id"), None, "WAF Classic ids aren't ARNs");
+    }
+}
+
+// ── Lazy: access logging (#451) ──────────────────────────────────────────────
+
+/// Legacy standard logging, from `DistributionConfig.Logging`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CfLegacyLogging {
+    pub enabled: bool,
+    /// The bucket's domain name (`logs.s3.amazonaws.com`), as the API gives it.
+    pub bucket: String,
+    pub prefix: String,
+    pub include_cookies: bool,
+}
+
+impl CfLegacyLogging {
+    /// `s3://bucket/prefix`: the bucket domain reduced to its name, so the
+    /// row jumps to the bucket.
+    pub fn s3_uri(&self) -> String {
+        // The last `.s3`: bucket names may contain dots.
+        let name = self.bucket.rfind(".s3").map_or(self.bucket.as_str(), |i| &self.bucket[..i]);
+        format!("s3://{}/{}", name, self.prefix)
+    }
+}
+
+/// One standard logging (v2) delivery: CloudWatch Logs vended-log delivery
+/// from this distribution to a log group, bucket or Firehose stream.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CfLogDelivery {
+    pub log_type: String,
+    /// `CWL`, `S3` or `FH`.
+    pub destination_type: String,
+    /// The destination resource's ARN when the destination resolved, else
+    /// the delivery destination's own ARN.
+    pub destination: String,
+}
+
+/// Each half fails on its own: a denied `GetDistributionConfig` shouldn't
+/// hide the v2 deliveries, nor the reverse.
+#[derive(Debug, Clone)]
+pub struct CfLogging {
+    pub legacy: std::result::Result<CfLegacyLogging, String>,
+    pub deliveries: std::result::Result<Vec<CfLogDelivery>, String>,
+}
+
+/// Join delivery sources → deliveries → destinations for one distribution.
+/// `sources` is (resource ARNs, source name, log type); `deliveries` is
+/// (source name, destination ARN, destination type); `destinations` maps a
+/// delivery destination's ARN to its resource ARN.
+pub fn cf_deliveries_for(
+    dist_arn: &str,
+    sources: &[(Vec<String>, String, String)],
+    deliveries: &[(String, String, String)],
+    destinations: &HashMap<String, String>,
+) -> Vec<CfLogDelivery> {
+    let mine: HashMap<&str, &str> = sources
+        .iter()
+        .filter(|(arns, _, _)| arns.iter().any(|a| a == dist_arn))
+        .map(|(_, name, log_type)| (name.as_str(), log_type.as_str()))
+        .collect();
+    deliveries
+        .iter()
+        .filter_map(|(src, dest_arn, dest_type)| {
+            let log_type = mine.get(src.as_str())?;
+            Some(CfLogDelivery {
+                log_type: log_type.to_string(),
+                destination_type: dest_type.clone(),
+                destination: destinations.get(dest_arn).cloned().unwrap_or_else(|| dest_arn.clone()),
+            })
+        })
+        .collect()
+}
+
+pub async fn fetch_distribution_logging(
+    cf: CloudFrontClient,
+    logs: aws_sdk_cloudwatchlogs::Client,
+    id: String,
+    arn: String,
+) -> Result<CfLogging> {
+    let legacy = async {
+        let resp = cf
+            .get_distribution_config()
+            .id(&id)
+            .send()
+            .await
+            .map_err(|e| crate::error::sdk_error_message(&e))?;
+        Ok::<_, String>(
+            resp.distribution_config()
+                .and_then(|c| c.logging())
+                .map(|l| CfLegacyLogging {
+                    enabled: l.enabled(),
+                    bucket: l.bucket().to_string(),
+                    prefix: l.prefix().to_string(),
+                    include_cookies: l.include_cookies(),
+                })
+                .unwrap_or_default(),
+        )
+    };
+    let (legacy, deliveries) = tokio::join!(legacy, fetch_v2_deliveries(logs, arn));
+    Ok(CfLogging { legacy, deliveries })
+}
+
+/// Standard logging v2 lives in CloudWatch Logs, not on the distribution.
+/// None of the three Describe calls filters by resource, so each is listed
+/// and joined in `cf_deliveries_for`. Stops after the sources when none
+/// names this distribution, the common case.
+async fn fetch_v2_deliveries(
+    logs: aws_sdk_cloudwatchlogs::Client,
+    arn: String,
+) -> std::result::Result<Vec<CfLogDelivery>, String> {
+    use crate::aws::pagination::next_page_token;
+    let mut sources = Vec::new();
+    let mut token: Option<String> = None;
+    loop {
+        let resp = logs
+            .describe_delivery_sources()
+            .set_next_token(token.clone())
+            .send()
+            .await
+            .map_err(|e| crate::error::sdk_error_message(&e))?;
+        for s in resp.delivery_sources() {
+            sources.push((
+                s.resource_arns().to_vec(),
+                s.name().unwrap_or_default().to_string(),
+                s.log_type().unwrap_or_default().to_string(),
+            ));
+        }
+        token = next_page_token(resp.next_token(), &token);
+        if token.is_none() {
+            break;
+        }
+    }
+    if !sources.iter().any(|(arns, _, _)| arns.contains(&arn)) {
+        return Ok(Vec::new());
+    }
+    let mut deliveries = Vec::new();
+    let mut token: Option<String> = None;
+    loop {
+        let resp = logs
+            .describe_deliveries()
+            .set_next_token(token.clone())
+            .send()
+            .await
+            .map_err(|e| crate::error::sdk_error_message(&e))?;
+        for d in resp.deliveries() {
+            deliveries.push((
+                d.delivery_source_name().unwrap_or_default().to_string(),
+                d.delivery_destination_arn().unwrap_or_default().to_string(),
+                d.delivery_destination_type().map(|t| t.as_str().to_string()).unwrap_or_default(),
+            ));
+        }
+        token = next_page_token(resp.next_token(), &token);
+        if token.is_none() {
+            break;
+        }
+    }
+    // Resolving a destination to its resource is a nicety: a failure here
+    // keeps the delivery destination's ARN rather than losing the row.
+    let mut destinations = HashMap::new();
+    let mut token: Option<String> = None;
+    loop {
+        let Ok(resp) = logs
+            .describe_delivery_destinations()
+            .set_next_token(token.clone())
+            .send()
+            .await
+        else {
+            break;
+        };
+        for d in resp.delivery_destinations() {
+            if let (Some(a), Some(c)) = (d.arn(), d.delivery_destination_configuration()) {
+                destinations.insert(a.to_string(), c.destination_resource_arn().to_string());
+            }
+        }
+        token = next_page_token(resp.next_token(), &token);
+        if token.is_none() {
+            break;
+        }
+    }
+    Ok(cf_deliveries_for(&arn, &sources, &deliveries, &destinations))
+}
+
+#[cfg(test)]
+mod logging_tests {
+    use super::*;
+
+    const DIST: &str = "arn:aws:cloudfront::111122223333:distribution/E1ABC";
+
+    #[test]
+    fn deliveries_join_through_this_distributions_sources_only() {
+        let sources = vec![
+            (vec![DIST.to_string()], "cf-src".to_string(), "ACCESS_LOGS".to_string()),
+            (vec!["arn:aws:cloudfront::111122223333:distribution/EOTHER".to_string()], "other".into(), "ACCESS_LOGS".into()),
+        ];
+        let deliveries = vec![
+            ("cf-src".to_string(), "arn:dest/cwl".to_string(), "CWL".to_string()),
+            ("cf-src".to_string(), "arn:dest/unresolved".to_string(), "S3".to_string()),
+            ("other".to_string(), "arn:dest/cwl".to_string(), "CWL".to_string()),
+        ];
+        let destinations = HashMap::from([(
+            "arn:dest/cwl".to_string(),
+            "arn:aws:logs:us-east-1:111122223333:log-group:/cf/access".to_string(),
+        )]);
+        let got = cf_deliveries_for(DIST, &sources, &deliveries, &destinations);
+        assert_eq!(
+            got,
+            vec![
+                CfLogDelivery {
+                    log_type: "ACCESS_LOGS".into(),
+                    destination_type: "CWL".into(),
+                    destination: "arn:aws:logs:us-east-1:111122223333:log-group:/cf/access".into(),
+                },
+                CfLogDelivery {
+                    log_type: "ACCESS_LOGS".into(),
+                    destination_type: "S3".into(),
+                    destination: "arn:dest/unresolved".into(),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn the_legacy_bucket_domain_becomes_an_s3_uri() {
+        let l = CfLegacyLogging {
+            enabled: true,
+            bucket: "my-logs.s3.amazonaws.com".into(),
+            prefix: "cf/".into(),
+            include_cookies: false,
+        };
+        assert_eq!(l.s3_uri(), "s3://my-logs/cf/");
+        let regional = CfLegacyLogging { bucket: "my-logs.s3.eu-west-1.amazonaws.com".into(), ..l };
+        assert_eq!(regional.s3_uri(), "s3://my-logs/cf/");
+        let dotted = CfLegacyLogging { bucket: "logs.s3archive.s3.amazonaws.com".into(), ..regional };
+        assert_eq!(dotted.s3_uri(), "s3://logs.s3archive/cf/");
     }
 }

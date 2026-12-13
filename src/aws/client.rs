@@ -763,6 +763,15 @@ impl AwsClients {
         aws_sdk_cloudfront::Client::from_conf(cfg)
     }
 
+    /// CloudWatch Logs in CloudFront's home region, where a distribution's
+    /// standard logging (v2) delivery sources live.
+    pub fn logs_client_cloudfront_home(&self) -> aws_sdk_cloudwatchlogs::Client {
+        let cfg = aws_sdk_cloudwatchlogs::config::Builder::from(&self.config)
+            .region(self.home(Home::CloudFront))
+            .build();
+        aws_sdk_cloudwatchlogs::Client::from_conf(cfg)
+    }
+
     pub fn kms_client(&self) -> aws_sdk_kms::Client {
         aws_sdk_kms::Client::new(&self.config)
     }

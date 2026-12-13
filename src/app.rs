@@ -13255,6 +13255,29 @@ impl App {
         }
     }
 
+    /// A distribution's access logging: `GetDistributionConfig` for legacy
+    /// standard logging, plus the CloudWatch Logs deliveries for v2 (#451).
+    pub(crate) fn trigger_cf_logging_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        if let Some((id, arn)) = self
+            .get_selected_resource()
+            .and_then(|r| r.as_any().downcast_ref::<crate::aws::services::cloudfront::CfDistribution>())
+            .map(|d| (d.id.clone(), d.arn.clone()))
+        {
+            let cf = self.aws_clients.cloudfront_client();
+            let logs = self.aws_clients.logs_client_cloudfront_home();
+            self.trigger_lazy(
+                |app| &mut app.lazy.cf_logging,
+                arn.clone(),
+                event_tx,
+                async move {
+                    crate::aws::services::cloudfront::fetch_distribution_logging(cf, logs, id, arn)
+                        .await
+                        .map_err(|e| format!("Logging unavailable: {}", e))
+                },
+            );
+        }
+    }
+
     /// Lazy-load the selected CloudFront function's code (`GetFunction`).
     pub(crate) fn trigger_cf_function_code_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
         if let Some(f) = self.get_selected_resource().and_then(|r| {
@@ -28698,6 +28721,7 @@ impl App {
                     tags_state,
                     self.lazy.cf_invalidations.get(&dist.id),
                     self.lazy.cf_tenants.get(&dist.id),
+                    self.lazy.cf_logging.get(&dist.arn),
                 );
             }
             if let Some(f) = resource
