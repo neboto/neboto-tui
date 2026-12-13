@@ -421,8 +421,12 @@ pub(super) fn render_ct_account_split(app: &App, a: &CtAccount, area: Rect, fram
 
     // The subtitle is the account's verdict at a glance: where it sits, then
     // whichever of enrolment / violations / drift is actually wrong.
-    let (verdict, color) = if a.status.as_deref() == Some("SUSPENDED") {
-        ("suspended".to_string(), theme::text_dim())
+    let (verdict, color) = if let Some(s) = a
+        .status
+        .as_deref()
+        .filter(|s| crate::aws::services::organizations::account_state_is_gone(s))
+    {
+        (s.to_ascii_lowercase().replace('_', " "), theme::text_dim())
     } else if a.noncompliant > 0 {
         (
             format!("{} non-compliant", a.noncompliant),

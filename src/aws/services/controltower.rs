@@ -579,7 +579,10 @@ impl ControlTowerService {
                     id: id.to_string(),
                     name,
                     email: a.email().map(|e| e.to_string()),
-                    status: a.status().map(|s| s.as_str().to_string()),
+                    status: crate::aws::services::organizations::account_state(
+                        a.state(),
+                        a.status(),
+                    ),
                     joined_method: a.joined_method().map(|m| m.as_str().to_string()),
                     joined_at: a.joined_timestamp().map(fmt_time),
                 });

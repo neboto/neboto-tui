@@ -15,6 +15,7 @@ Audit is neboto's own check of common security problems: open security groups, u
 - The checks themselves never call AWS. They are plain functions over already fetched data, which keeps the read-only guarantee and makes each one testable.
 - A missing permission or an unloaded service becomes a "not checked" note, never a clean result. An unknown setting is never reported as a finding.
 - **⏎** jumps to the resource and the section that shows the problem; **l** reads the finding.
+- A role that trusts an OIDC provider (GitHub Actions, GitLab and the like) without limiting which identity can assume it is a high finding: checking only the audience is not enough, and IfExists conditions don't count. The role's Trust Policy section summarises the provider, audience and subject conditions.
 - The headless command neboto audit runs the same checks and can fail a script at a chosen severity.
 
 ## Learn more
