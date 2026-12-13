@@ -595,6 +595,21 @@ pub fn cw_log_group_section_lines(
             ));
             rows.push(("  Retention".to_string(), lg.retention_display()));
             rows.push(("  Stored".to_string(), lg.stored_bytes_display()));
+            // Whether anything is still arriving (#450): the Streams fetch,
+            // shared through the Overview's on-enter hook.
+            rows.push((
+                "  Last Event".to_string(),
+                match streams_state {
+                    None | Some(crate::lazy::Lazy::Loading) => "Loading…".to_string(),
+                    Some(crate::lazy::Lazy::Loaded(streams)) => {
+                        crate::aws::services::cloudwatch::last_event_summary(
+                            streams,
+                            crate::aws::services::cloudwatch::now_epoch_ms(),
+                        )
+                    }
+                    Some(crate::lazy::Lazy::Error(e)) => format!("⚠ {e}"),
+                },
+            ));
             if let Some(ms) = lg.creation_time_ms {
                 rows.push((
                     "  Created".to_string(),

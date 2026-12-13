@@ -2351,7 +2351,15 @@ the service you're touching.
   stay there because that jump is the one cross-reference the grid can't
   follow, `⏎` being zoom), Metrics (key 4 —
   **lazy + grafted** onto `self.resources`, not cached), Log groups
-  (Streams/Filters lazy; `t` tails, `f` searches). Composite-alarm children and
+  (Streams/Filters lazy; `t` tails, `f` searches). The Overview's `Last
+  Event` row (#450) reads the Streams fetch (`lazy.cw_log_streams`, keyed by
+  group name), so the Overview's on-enter hook triggers it. Lambda's
+  Overview shares the same entry for its own group (`trigger_log_streams_for`).
+  `lastEventTimestamp` updates eventually (usually within an hour), so
+  `last_event_summary` takes the newest of it and `lastIngestionTime` across
+  the 50 newest streams and says `within the last hour` rather than minutes.
+  A missing group (a Lambda that never ran) is no streams, not an error.
+  Composite-alarm children and
   dashboard alarm-widget ARNs are `Enter`-jumpable.
   - **Cross-Account (key 5, OAM)** — Observability Access Manager sinks +
     links in one grouped tab (`OAM Sink|OAM Link`), because an account is

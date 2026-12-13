@@ -190,12 +190,13 @@ pub fn lambda_section_lines(
     eb_rules_state: Option<&crate::lazy::Lazy<Vec<crate::aws::services::eventbridge::EbRule>>>,
     conc_state: Option<&crate::lazy::Lazy<crate::aws::services::lambda::LambdaConcurrency>>,
     access_state: Option<&crate::lazy::Lazy<crate::aws::services::lambda::LambdaAccess>>,
+    log_streams: Option<&crate::lazy::Lazy<Vec<crate::aws::services::cloudwatch::CwLogStream>>>,
     downloading: bool,
     optimizer: Option<&Lazy<Option<crate::aws::services::computeoptimizer::OptimizerRec>>>,
     enrollment: Option<&crate::aws::services::computeoptimizer::CoEnrollment>,
 ) -> Vec<(String, String)> {
     match section {
-        LambdaDetailSection::Overview => lambda_config_lines(func, conc_state, access_state),
+        LambdaDetailSection::Overview => lambda_config_lines(func, conc_state, access_state, log_streams),
         LambdaDetailSection::Code => lambda_code_lines(code_state, downloading),
         LambdaDetailSection::Triggers => lambda_triggers_lines(esm_state, eb_rules_state),
         LambdaDetailSection::Environment => lambda_env_lines(func),
@@ -465,6 +466,7 @@ pub(super) fn lambda_config_lines(
     func: &LambdaFunction,
     conc_state: Option<&crate::lazy::Lazy<crate::aws::services::lambda::LambdaConcurrency>>,
     access_state: Option<&crate::lazy::Lazy<crate::aws::services::lambda::LambdaAccess>>,
+    log_streams: Option<&crate::lazy::Lazy<Vec<crate::aws::services::cloudwatch::CwLogStream>>>,
 ) -> Vec<(String, String)> {
     let mut rows = vec![];
 
@@ -499,6 +501,17 @@ pub(super) fn lambda_config_lines(
     if !func.log_group.is_empty() {
         rows.push(("".to_string(), "".to_string()));
         rows.push(("Log Group".to_string(), func.log_group.clone()));
+        // A failed fetch keeps to one row, with the real message: the
+        // Overview isn't the place for a full error block about one fact.
+        let last = match log_streams {
+            None | Some(crate::lazy::Lazy::Loading) => "Loading…".to_string(),
+            Some(crate::lazy::Lazy::Loaded(streams)) => crate::aws::services::cloudwatch::last_event_summary(
+                streams,
+                crate::aws::services::cloudwatch::now_epoch_ms(),
+            ),
+            Some(crate::lazy::Lazy::Error(e)) => format!("⚠ {e}"),
+        };
+        rows.push(("Last Event".to_string(), last));
         rows.push(("  ".to_string(), "press t to tail".to_string()));
     }
 
