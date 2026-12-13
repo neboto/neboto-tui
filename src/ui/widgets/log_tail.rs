@@ -753,6 +753,17 @@ fn fit(groups: Vec<Vec<Span<'static>>>, width: usize) -> Line<'static> {
     Line::from(out)
 }
 
+/// How a paused tail goes live again, for the header. Moving down onto the
+/// newest event resumes (`place`), except with a `V` range marked, where
+/// only `f` does (it drops the mark).
+fn paused_cue(st: &LogTailState) -> &'static str {
+    if st.anchor.is_some() {
+        "  · f to follow"
+    } else {
+        "  · ↓ to the end or f to follow"
+    }
+}
+
 /// Header, most important first: mode badge, title, what just happened
 /// (copied, an error, new events while paused, a marked range), then the
 /// filter, search state, window and counts.
@@ -784,6 +795,9 @@ fn render_header(app: &crate::app::App, v: &EventView, area: Rect, frame: &mut F
     }
     if !search_mode && !st.follow && st.new_while_paused > 0 {
         groups.push(one(format!("  ▼ +{} new", st.new_while_paused), warn.add_modifier(Modifier::BOLD)));
+    }
+    if !search_mode && !st.follow {
+        groups.push(one(paused_cue(st).to_string(), dim));
     }
     if let Some((lo, hi)) = st.marked(v) {
         groups.push(one(format!("  · {} selected", hi - lo + 1), accent.add_modifier(Modifier::BOLD)));
@@ -1069,6 +1083,15 @@ mod tests {
         let v = state().event_view();
         assert_eq!(v.events, vec![0..1, 1..4, 4..5]);
         assert_eq!(v.event_at(3), 1, "a stack-trace row selects its head's event");
+    }
+
+    #[test]
+    fn the_paused_header_says_how_to_go_live() {
+        let mut st = state();
+        st.move_by(-1);
+        assert_eq!(paused_cue(&st), "  · ↓ to the end or f to follow");
+        st.toggle_mark();
+        assert_eq!(paused_cue(&st), "  · f to follow", "with a mark, the bottom stays paused");
     }
 
     #[test]
