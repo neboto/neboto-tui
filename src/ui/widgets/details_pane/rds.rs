@@ -917,6 +917,64 @@ pub(super) fn rds_custom_endpoint_rows(
     rows
 }
 
+/// A cluster's Integrations section: one block per zero-ETL integration.
+/// The target row is label-keyed (`Target`) for `rds_row_jump_target`.
+pub(super) fn rds_integration_lines(
+    family: crate::aws::services::rds::RdsFamily,
+    state: Option<&crate::lazy::Lazy<Vec<crate::aws::services::rds::RdsIntegration>>>,
+) -> Vec<(String, String)> {
+    let mut rows = vec![(String::new(), String::new())];
+    if family != crate::aws::services::rds::RdsFamily::Rds {
+        rows.push(("  Zero-ETL integrations are an RDS / Aurora feature".to_string(), String::new()));
+        return rows;
+    }
+    match state {
+        None | Some(crate::lazy::Lazy::Loading) => {
+            rows.push(("Integrations".to_string(), String::new()));
+            rows.push(("  Loading…".to_string(), String::new()));
+        }
+        Some(crate::lazy::Lazy::Error(e)) => {
+            rows.push(("Integrations".to_string(), String::new()));
+            rows.extend(error_rows(e).into_iter().skip(1));
+        }
+        Some(crate::lazy::Lazy::Loaded(ints)) => {
+            rows.push((format!("Integrations ({})", ints.len()), String::new()));
+            if ints.is_empty() {
+                rows.push(("  (none)".to_string(), String::new()));
+            }
+            for i in ints {
+                rows.push((String::new(), String::new()));
+                let name = if i.name.is_empty() { "(unnamed)" } else { i.name.as_str() };
+                let mark = match i.status.as_str() {
+                    _ if i.is_active() => "✓ ",
+                    "failed" => "✗ ",
+                    // Someone has to act (AWS: "needs_attention").
+                    "needs_attention" => "⚠ ",
+                    _ => "",
+                };
+                rows.push((format!("  {}", name), format!("{}{}", mark, i.status)));
+                rows.push(("    Target".to_string(), i.target_arn.clone()));
+                if let Some(f) = &i.data_filter {
+                    rows.push(("    Data Filter".to_string(), f.clone()));
+                }
+                if let Some(k) = &i.kms_key_id {
+                    rows.push(("    KMS Key".to_string(), k.clone()));
+                }
+                if let Some(d) = &i.description {
+                    rows.push(("    Description".to_string(), d.clone()));
+                }
+                if let Some(t) = &i.create_time {
+                    rows.push(("    Created".to_string(), t.clone()));
+                }
+                for e in &i.errors {
+                    rows.extend(error_rows(e));
+                }
+            }
+        }
+    }
+    rows
+}
+
 /// The instance Backups section: automated-backup posture + sibling snapshots.
 pub(super) fn rds_instance_backups_lines(db: &RdsInstance, snapshots: &[&RdsSnapshot]) -> Vec<(String, String)> {
     let mut rows = vec![(String::new(), String::new())];
@@ -1355,6 +1413,7 @@ pub fn rds_cluster_section_lines(
     maint_state: Option<&crate::lazy::Lazy<Vec<crate::aws::services::rds::RdsPendingAction>>>,
     events_state: Option<&crate::lazy::Lazy<Vec<crate::aws::services::rds::RdsEvent>>>,
     endpoints_state: Option<&crate::lazy::Lazy<Vec<crate::aws::services::rds::RdsClusterEndpoint>>>,
+    integrations_state: Option<&crate::lazy::Lazy<Vec<crate::aws::services::rds::RdsIntegration>>>,
     today: chrono::NaiveDate,
 ) -> Vec<(String, String)> {
     let mut rows = vec![("".to_string(), "".to_string())];
@@ -1370,6 +1429,9 @@ pub fn rds_cluster_section_lines(
             );
         }
         RdsClusterDetailSection::Events => return rds_events_lines(events_state),
+        RdsClusterDetailSection::Integrations => {
+            return rds_integration_lines(c.listed_as, integrations_state);
+        }
         RdsClusterDetailSection::Overview => {
             rows.push(("Cluster ID".to_string(), c.cluster_identifier.clone()));
             rows.push(("Engine".to_string(), format!("{} {}", c.engine, c.engine_version)));
@@ -1445,6 +1507,18 @@ pub fn rds_cluster_section_lines(
                 }
                 if let Some(fw) = &c.global_write_forwarding_status {
                     rows.push(("  Write Forwarding".to_string(), fw.clone()));
+                }
+            }
+
+            // Only once the section has loaded: the Overview never fetches.
+            if let Some(crate::lazy::Lazy::Loaded(ints)) = integrations_state {
+                if !ints.is_empty() {
+                    let active = ints.iter().filter(|i| i.is_active()).count();
+                    rows.push(("".to_string(), "".to_string()));
+                    rows.push((
+                        "Integrations".to_string(),
+                        format!("{} ({} active)", ints.len(), active),
+                    ));
                 }
             }
 
@@ -1748,5 +1822,62 @@ mod custom_endpoint_tests {
     fn no_custom_endpoints_on_a_successful_call_is_a_definite_none() {
         let st = Lazy::Loaded(vec![]);
         assert!(text(&rds_custom_endpoint_rows(Some(&st), "")).contains("(none)"));
+    }
+}
+
+#[cfg(test)]
+mod integration_row_tests {
+    use super::rds_integration_lines;
+    use crate::aws::services::rds::{RdsFamily, RdsIntegration};
+    use crate::lazy::Lazy;
+
+    fn int(name: &str, status: &str) -> RdsIntegration {
+        RdsIntegration {
+            name: name.into(),
+            status: status.into(),
+            source_arn: "arn:aws:rds:us-east-1:1:cluster:c".into(),
+            target_arn: "arn:aws:redshift:us-east-1:1:cluster:wh".into(),
+            data_filter: None,
+            kms_key_id: None,
+            description: None,
+            create_time: None,
+            errors: vec![],
+        }
+    }
+
+    #[test]
+    fn all_lazy_arms_render() {
+        let f = RdsFamily::Rds;
+        let flat = |r: Vec<(String, String)>| format!("{r:?}");
+        assert!(flat(rds_integration_lines(f, None)).contains("Loading…"));
+        assert!(flat(rds_integration_lines(f, Some(&Lazy::Loading))).contains("Loading…"));
+        let err = Lazy::Error("denied".to_string());
+        assert!(flat(rds_integration_lines(f, Some(&err))).contains("⚠ denied"));
+        let none = Lazy::Loaded(vec![]);
+        assert!(flat(rds_integration_lines(f, Some(&none))).contains("(none)"));
+    }
+
+    #[test]
+    fn loaded_blocks_show_target_filter_and_errors() {
+        let mut bad = int("bad", "failed");
+        bad.data_filter = Some("include: a.*.*".into());
+        bad.kms_key_id = Some("key-1".into());
+        bad.errors = vec!["CODE: boom".into()];
+        let st = Lazy::Loaded(vec![int("good", "active"), bad, int("act", "needs_attention"), int("new", "creating")]);
+        let rows = rds_integration_lines(RdsFamily::Rds, Some(&st));
+        assert!(rows.iter().any(|(k, _)| k == "Integrations (4)"));
+        assert_eq!(rows.iter().filter(|(k, _)| k == "    Target").count(), 4);
+        assert!(rows.iter().any(|(k, v)| k == "    Data Filter" && v == "include: a.*.*"));
+        assert!(rows.iter().any(|(k, v)| k == "    KMS Key" && v == "key-1"));
+        assert!(rows.iter().any(|(k, _)| k == "  ⚠ CODE: boom"));
+        assert!(rows.iter().any(|(k, v)| k == "  bad" && v == "✗ failed"));
+        assert!(rows.iter().any(|(k, v)| k == "  act" && v == "⚠ needs_attention"));
+        assert!(rows.iter().any(|(k, v)| k == "  new" && v == "creating"));
+    }
+
+    #[test]
+    fn non_rds_family_says_so() {
+        let rows = rds_integration_lines(RdsFamily::DocDb, None);
+        assert!(rows.iter().any(|(k, _)| k.contains("RDS / Aurora")));
     }
 }

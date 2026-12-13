@@ -657,9 +657,12 @@ impl Resource for RedshiftWorkgroup {
 
     fn search_text(&self) -> String {
         format!(
-            "{} {} {} {} redshift serverless workgroup",
+            "{} {} {} {} {} redshift serverless workgroup",
             self.name,
             self.namespace_name,
+            // A zero-ETL integration targets the namespace by ARN; the jump
+            // resolves it through this word.
+            self.ns_arn.as_deref().unwrap_or(""),
             self.status,
             self.endpoint.as_ref().map(|(a, _)| a.as_str()).unwrap_or(""),
         )
