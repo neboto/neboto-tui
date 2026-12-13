@@ -2126,7 +2126,7 @@ impl CwLogGroup {
 crate::sections! {
     pub enum CwLogGroupDetailSection,
     pub static CW_LOG_GROUP_SECTIONS = [
-        Overview "Overview",
+        Overview "Overview" => crate::app::App::trigger_cw_log_streams_load,
         Streams "Streams" => crate::app::App::trigger_cw_log_streams_load,
         Filters "Filters" => crate::app::App::trigger_cw_log_group_filters_load,
     ]
@@ -2308,6 +2308,9 @@ pub async fn fetch_log_group_filters(
 pub struct CwLogStream {
     pub name: String,
     pub last_event_ms: Option<i64>,
+    /// When CloudWatch last took in an event for this stream. Read beside
+    /// `last_event_ms` for the "last event" row (#450).
+    pub last_ingestion_ms: Option<i64>,
 }
 
 /// The most-recently-active streams in a log group (the console's default
@@ -2323,8 +2326,16 @@ pub async fn fetch_log_streams(
         .descending(true)
         .limit(50)
         .send()
-        .await
-        .map_err(|e| crate::error::Error::AwsSdk(crate::error::sdk_error_message(&e)))?;
+        .await;
+    let resp = match resp {
+        Ok(r) => r,
+        // A Lambda that has never run has no log group yet: no streams, not
+        // an error.
+        Err(e) if e.as_service_error().is_some_and(|se| se.is_resource_not_found_exception()) => {
+            return Ok(Vec::new());
+        }
+        Err(e) => return Err(crate::error::Error::AwsSdk(crate::error::sdk_error_message(&e))),
+    };
 
     let streams = resp
         .log_streams()
@@ -2332,10 +2343,48 @@ pub async fn fetch_log_streams(
         .map(|s| CwLogStream {
             name: s.log_stream_name().unwrap_or("").to_string(),
             last_event_ms: s.last_event_timestamp(),
+            last_ingestion_ms: s.last_ingestion_time(),
         })
         .collect();
 
     Ok(streams)
+}
+
+/// The "Last Event" row value for a log group, from its newest streams
+/// (#450). `lastEventTimestamp` is updated eventually (usually within an
+/// hour), so the newest of it and `lastIngestionTime` across the streams is
+/// used, and anything inside the last hour reads "within the last hour"
+/// rather than a precise age that could be stale.
+pub fn last_event_summary(streams: &[CwLogStream], now_ms: i64) -> String {
+    let newest = streams
+        .iter()
+        .flat_map(|s| [s.last_event_ms, s.last_ingestion_ms])
+        .flatten()
+        .max();
+    let Some(ms) = newest else {
+        return "no events".to_string();
+    };
+    const HOUR: i64 = 3_600_000;
+    const DAY: i64 = 24 * HOUR;
+    let age = now_ms.saturating_sub(ms);
+    let ago = if age < HOUR {
+        return "within the last hour".to_string();
+    } else if age < DAY {
+        let h = age / HOUR;
+        format!("{h} hour{} ago", if h == 1 { "" } else { "s" })
+    } else {
+        let d = age / DAY;
+        format!("{d} day{} ago", if d == 1 { "" } else { "s" })
+    };
+    format!("{ago} · {}", fmt_epoch_secs(ms / 1000))
+}
+
+/// Wall-clock now in epoch milliseconds, for `last_event_summary`.
+pub fn now_epoch_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
 }
 
 pub fn fmt_epoch_secs(secs: i64) -> String {
@@ -3786,5 +3835,43 @@ mod tests {
         // An entirely empty event still yields a row rather than vanishing.
         push_log_lines(&mut out, 0, "", "");
         assert_eq!(out.len(), 2);
+    }
+}
+
+#[cfg(test)]
+mod last_event_tests {
+    use super::*;
+
+    const HOUR: i64 = 3_600_000;
+    const NOW: i64 = 1_765_000_000_000;
+
+    fn stream(event: Option<i64>, ingest: Option<i64>) -> CwLogStream {
+        CwLogStream { name: "s".into(), last_event_ms: event, last_ingestion_ms: ingest }
+    }
+
+    #[test]
+    fn no_streams_or_no_timestamps_mean_no_events() {
+        assert_eq!(last_event_summary(&[], NOW), "no events");
+        assert_eq!(last_event_summary(&[stream(None, None)], NOW), "no events");
+    }
+
+    #[test]
+    fn inside_the_last_hour_is_not_given_a_precise_age() {
+        assert_eq!(last_event_summary(&[stream(Some(NOW - 5 * 60_000), None)], NOW), "within the last hour");
+    }
+
+    #[test]
+    fn hours_then_days_with_the_timestamp() {
+        let s = last_event_summary(&[stream(Some(NOW - 3 * HOUR), None)], NOW);
+        assert!(s.starts_with("3 hours ago · "), "{s}");
+        assert!(last_event_summary(&[stream(Some(NOW - 25 * HOUR), None)], NOW).starts_with("1 day ago · "));
+        assert!(last_event_summary(&[stream(Some(NOW - 24 * 9 * HOUR), None)], NOW).starts_with("9 days ago · "));
+    }
+
+    #[test]
+    fn the_newest_of_event_and_ingestion_time_across_streams_wins() {
+        // The event timestamp lags; ingestion on another stream is newer.
+        let streams = [stream(Some(NOW - 30 * HOUR), None), stream(Some(NOW - 50 * HOUR), Some(NOW - 2 * HOUR))];
+        assert!(last_event_summary(&streams, NOW).starts_with("2 hours ago"));
     }
 }

@@ -26407,27 +26407,38 @@ impl App {
         }
     }
 
+    /// The log group's Streams section, and the Overview's `Last Event` row,
+    /// which reads the same fetch (#450).
     pub(crate) fn trigger_cw_log_streams_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
-        if crate::aws::services::cloudwatch::CwLogGroupDetailSection::from_index(self.detail_section_idx) != CwLogGroupDetailSection::Streams {
+        if !matches!(
+            CwLogGroupDetailSection::from_index(self.detail_section_idx),
+            CwLogGroupDetailSection::Streams | CwLogGroupDetailSection::Overview
+        ) {
             return;
         }
-        if let Some(lg) = self
+        if let Some(name) = self
             .get_selected_resource()
             .and_then(|r| r.as_any().downcast_ref::<crate::aws::services::cloudwatch::CwLogGroup>())
+            .map(|lg| lg.log_group_name.clone())
         {
-            let name = lg.log_group_name.clone();
-            let client = self.aws_clients.logs_client();
-            self.trigger_lazy(
-                |app| &mut app.lazy.cw_log_streams,
-                name.clone(),
-                event_tx,
-                async move {
-                    crate::aws::services::cloudwatch::fetch_log_streams(client, name)
-                        .await
-                        .map_err(|e| format!("Streams unavailable: {}", e))
-                },
-            );
+            self.trigger_log_streams_for(name, event_tx);
         }
+    }
+
+    /// Newest streams of a log group by name, into `lazy.cw_log_streams`.
+    /// Shared by the log group pane and any pane that names a group (Lambda).
+    pub(crate) fn trigger_log_streams_for(&mut self, name: String, event_tx: &mpsc::UnboundedSender<Event>) {
+        let client = self.aws_clients.logs_client();
+        self.trigger_lazy(
+            |app| &mut app.lazy.cw_log_streams,
+            name.clone(),
+            event_tx,
+            async move {
+                crate::aws::services::cloudwatch::fetch_log_streams(client, name)
+                    .await
+                    .map_err(|e| format!("Streams unavailable: {}", e))
+            },
+        );
     }
 
     /// Lazily fetch the metric-explorer metric list (ListMetrics) the first time
@@ -28207,6 +28218,7 @@ impl App {
                     self.lazy.lambda_eb_rules.get(&func.function_arn),
                     self.lazy.lambda_concurrency.get(&func.function_arn),
                     self.lazy.lambda_access.get(&func.function_arn),
+                    self.lazy.cw_log_streams.get(&func.log_group),
                     self.lambda_code_downloading.as_deref() == Some(func.function_name.as_str()),
                     self.selected_optimizer_state(),
                     self.co_enrollment.as_ref(),
@@ -32162,6 +32174,15 @@ impl App {
         self.trigger_lambda_code_load(event_tx);
         // The Overview flags a public function URL, so it needs the access fetch.
         self.trigger_lambda_access_load(event_tx);
+        // ...and says when its log group last got an event (#450).
+        if let Some(group) = self
+            .get_selected_resource()
+            .and_then(|r| r.as_any().downcast_ref::<crate::aws::services::lambda::LambdaFunction>())
+            .map(|f| f.log_group.clone())
+            .filter(|g| !g.is_empty())
+        {
+            self.trigger_log_streams_for(group, event_tx);
+        }
     }
 
     /// Access section: function URLs, resource policy, runtime / recursion /
