@@ -1056,6 +1056,21 @@ the service you're touching.
   "Cluster"/"Source Cluster"/"Replication Source" → Clusters, "Snapshot" →
   Snapshots, "Parameter Group"/"Option Group"/"Subnet Group" → their
   sub-tabs, status suffixes stripped).
+- **RDS zero-ETL integrations** (#393) — cluster pane **Integrations** section
+  (after Events; RDS/Aurora only, DocDB/Neptune say so). Lazy
+  `DescribeIntegrations` → `lazy.rds_integrations` keyed by cluster **ARN**.
+  **No server-side filter**: the operation documents no filter names (the SDK
+  lists none, unlike `DescribeExportTasks`' `source-arn`), and an unknown name is
+  `InvalidParameterValue`, so it lists the region's integrations (paginated) and
+  keeps `source_arn == cluster ARN` client-side. Not verified against a live
+  account (the emulator lacks the op, neboto/emu#149): if AWS turns out to
+  accept `integration-source`, move the filter into `fetch_rds_integrations`.
+  The `    Target` row is label-keyed (`rds_row_jump_target` → `integration_target_jump`,
+  one `match` on the ARN's service): provisioned Redshift `cluster:<id>` →
+  Clusters; Serverless `namespace/<uuid>` → Workgroups by ARN, which resolves
+  because `RedshiftWorkgroup::search_text` carries the namespace ARN (rows are
+  workgroups, not namespaces). Other targets (S3 Tables later) stay plain —
+  add an arm. Overview shows `Integrations  N (M active)` only once loaded.
 - **RDS Extended Support** (#438) — the Overview `Support` row on instances and
   clusters, and the `@audit` check `rds-extended-support`. One paginated
   `DescribeDBMajorEngineVersions` per RDS-only load (before the instances; a

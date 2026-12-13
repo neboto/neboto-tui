@@ -70,6 +70,24 @@ async fn ec2_query_xml_fixtures_deserialize() {
 }
 
 #[tokio::test]
+async fn rds_integrations_fixture_is_filtered_to_the_cluster() {
+    let rds = aws_sdk_rds::Client::new(&demo_config().await);
+    let clusters = rds.describe_db_clusters().send().await.expect("DescribeDBClusters");
+    let arn = clusters.db_clusters()[0].db_cluster_arn().unwrap().to_string();
+    let ints = crate::aws::services::rds::fetch_rds_integrations(rds, arn)
+        .await
+        .expect("DescribeIntegrations");
+    let status: Vec<(&str, &str)> =
+        ints.iter().map(|i| (i.name.as_str(), i.status.as_str())).collect();
+    assert_eq!(
+        status,
+        vec![("orders-to-legacy-cluster", "failed"), ("orders-to-warehouse", "active")]
+    );
+    assert_eq!(ints[0].errors.len(), 1);
+    assert!(ints[1].data_filter.is_some());
+}
+
+#[tokio::test]
 async fn ecs_json_fixtures_deserialize_and_match_per_request() {
     let ecs = aws_sdk_ecs::Client::new(&demo_config().await);
     let clusters = ecs.list_clusters().send().await.expect("ListClusters");
