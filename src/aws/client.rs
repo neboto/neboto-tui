@@ -91,6 +91,20 @@ pub struct AwsClients {
     /// silently showing `us-east-1` (#431). The SDK config keeps that region
     /// for its requests — only neboto's own `region` falls back.
     unsupported_region: Option<String>,
+    /// Whether the profile / environment chain chose the region (rather
+    /// than neboto's `us-east-1` fallback). An empty `AWS_REGION` or
+    /// `region =` doesn't count.
+    region_from_chain: bool,
+}
+
+/// The region the SDK chain asked for, if it named one: an empty
+/// `AWS_REGION` / `AWS_DEFAULT_REGION` / `region =` arrives as `Some("")`
+/// and means unset.
+fn chain_region(config: &aws_config::SdkConfig) -> Option<String> {
+    config
+        .region()
+        .map(|r| r.as_ref().trim().to_string())
+        .filter(|r| !r.is_empty())
 }
 
 impl AwsClients {
@@ -193,11 +207,18 @@ impl AwsClients {
             _ => None,
         };
 
-        let asked = config.region().map(|r| r.as_ref().to_string());
+        let asked = chain_region(&config);
+        let region_from_chain = region.is_none() && asked.is_some();
         let unsupported_region = match region {
             Some(_) => None,
             None => asked.clone().filter(|r| Region::from_str(r).is_none()),
         };
+        // An empty region would reach every client as-is and fail each
+        // request ("`region` - must be a valid host label"): sign for the
+        // fallback neboto shows instead.
+        if region.is_none() && asked.is_none() && config.region().is_some() {
+            config = config.into_builder().region(Region::UsEast1.to_sdk_region()).build();
+        }
         let region = region
             .or_else(|| asked.as_deref().and_then(Region::from_str))
             .unwrap_or(Region::UsEast1);
@@ -219,6 +240,7 @@ impl AwsClients {
             prompting_credentials,
             env_profile,
             unsupported_region,
+            region_from_chain,
         })
     }
 
@@ -274,6 +296,7 @@ impl AwsClients {
             prompting_credentials: false,
             env_profile: None,
             unsupported_region: None,
+            region_from_chain: false,
         }
     }
 
@@ -294,6 +317,12 @@ impl AwsClients {
     /// build fell back from (see the field).
     pub fn unsupported_region(&self) -> Option<&str> {
         self.unsupported_region.as_deref()
+    }
+
+    /// Whether the profile / environment chain chose this region and
+    /// neboto knows it (see the field).
+    pub fn region_from_chain(&self) -> bool {
+        self.region_from_chain && self.unsupported_region.is_none()
     }
 
     /// The underlying `SdkConfig`. Exposed so a service can build clients pinned
@@ -365,6 +394,7 @@ impl AwsClients {
             prompting_credentials: self.prompting_credentials,
             env_profile: self.env_profile.clone(),
             unsupported_region: None,
+            region_from_chain: false,
         }
     }
 
@@ -387,7 +417,8 @@ impl AwsClients {
             .build()
             .region()
             .await
-            .map(|r| r.to_string());
+            .map(|r| r.as_ref().trim().to_string())
+            .filter(|r| !r.is_empty());
         let (region, unsupported) = region_after_profile_switch(self.region, own.as_deref());
         let mut clients = Self::build(Some(profile), Some(region), self.endpoint_url.clone(), None).await?;
         clients.unsupported_region = unsupported;
@@ -1612,6 +1643,20 @@ mod tests {
 
     /// #431: a profile switch keeps the current region, except across a
     /// partition — China credentials only work on China endpoints.
+    #[test]
+    fn an_empty_chain_region_means_unset() {
+        let cfg = |r: &str| {
+            aws_config::SdkConfig::builder()
+                .region(aws_config::Region::new(r.to_string()))
+                .build()
+        };
+        // `AWS_REGION=` / `region =`: no region, not an unsupported "" one.
+        assert_eq!(chain_region(&cfg("")), None);
+        assert_eq!(chain_region(&cfg("  ")), None);
+        assert_eq!(chain_region(&cfg("ap-southeast-2")).as_deref(), Some("ap-southeast-2"));
+        assert_eq!(chain_region(&aws_config::SdkConfig::builder().build()), None);
+    }
+
     #[test]
     fn a_profile_switch_crosses_partitions_only_when_it_must() {
         use Region::*;

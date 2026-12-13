@@ -222,7 +222,12 @@ impl TrustedAdvisorService {
             match page {
                 Ok(p) => {
                     for a in p.accounts() {
-                        if a.status() == Some(&aws_sdk_organizations::types::AccountStatus::Active)
+                        if crate::aws::services::organizations::account_state(
+                            a.state(),
+                            a.status(),
+                        )
+                        .as_deref()
+                            == Some("ACTIVE")
                         {
                             accounts.push((
                                 a.id().unwrap_or_default().to_string(),
