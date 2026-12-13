@@ -2264,9 +2264,21 @@ the service you're touching.
   behaviors fall back to raw ids); distributions stream next, then the policy
   rows, then Functions + OACs as error-tolerant batches.
   - **Distributions** — parsed eagerly from the `DistributionSummary` (no extra
-    describe), 8-section split pane Overview / Origins / Behaviors / **Errors**
-    (custom error responses) / Restrictions / **Invalidations** / **Tenants** /
-    Tags(lazy).
+    describe), 9-section split pane Overview / Origins / Behaviors / **Errors**
+    (custom error responses) / Restrictions / **Logging** / **Invalidations** /
+    **Tenants** / Tags(lazy).
+    **Logging** (#451, `lazy.cf_logging` keyed by ARN): legacy standard
+    logging needs `GetDistributionConfig`, because the list summary doesn't
+    carry `Logging`. Its bucket domain is reduced to `s3://name/prefix` so the
+    row jumps. Standard logging v2 isn't on the distribution at all: it's
+    CloudWatch Logs vended-log delivery in CloudFront's home region
+    (`logs_client_cloudfront_home`). None of `DescribeDeliverySources` /
+    `DescribeDeliveries` / `DescribeDeliveryDestinations` filters by
+    resource, so all three are listed and joined client-side
+    (`cf_deliveries_for`), stopping after the sources when none names the
+    distribution. The two halves fail separately, and `· no access logging`
+    only shows when both succeeded and found nothing. Real-time log configs
+    come from the behaviors already loaded.
     **Tenants** (#363) is a lazy `ListDistributionTenants` filtered to the
     distribution (`lazy.cf_tenants`, capped `MAX_TENANTS=100` with a "first N"
     header): each tenant's domains (inactive ⚠), connection group and the

@@ -594,6 +594,7 @@
       "Behaviors",
       "Errors",
       "Restrictions",
+      "Logging",
       "Invalidations",
       "Tenants",
       "Tags"

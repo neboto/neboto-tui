@@ -795,6 +795,9 @@ pub struct LazyStore {
     pub acm_cert_details: LazyMap<crate::aws::services::acm::AcmCertDetails>,
     /// A distribution's tags, keyed by distribution ARN.
     pub cf_distribution_tags: LazyMap<HashMap<String, String>>,
+    /// A distribution's access logging (legacy + v2 deliveries), keyed by
+    /// distribution ARN (#451).
+    pub cf_logging: LazyMap<crate::aws::services::cloudfront::CfLogging>,
     /// A configuration set's event destinations, keyed by set name.
     pub ses_event_dests: LazyMap<Vec<crate::aws::services::ses::SesEventDest>>,
     /// A TGW route table's routes, keyed by route-table id.

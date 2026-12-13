@@ -105,6 +105,7 @@ pub fn cf_distribution_section_lines(
     tags_state: Option<&crate::lazy::Lazy<std::collections::HashMap<String, String>>>,
     invalidations_state: Option<&Lazy<CfInvalidationsData>>,
     tenants_state: Option<&Lazy<CfTenantsData>>,
+    logging_state: Option<&Lazy<crate::aws::services::cloudfront::CfLogging>>,
 ) -> Vec<(String, String)> {
     match section {
         CfDistributionDetailSection::Overview => cf_details_lines(dist),
@@ -112,12 +113,82 @@ pub fn cf_distribution_section_lines(
         CfDistributionDetailSection::Behaviors => cf_behaviors_lines(dist),
         CfDistributionDetailSection::Errors => cf_errors_lines(dist),
         CfDistributionDetailSection::Restrictions => cf_restrictions_lines(dist),
+        CfDistributionDetailSection::Logging => cf_logging_lines(dist, logging_state),
         CfDistributionDetailSection::Invalidations => {
             cf_invalidations_lines(invalidations_state)
         }
         CfDistributionDetailSection::Tenants => cf_tenants_lines(dist, tenants_state),
         CfDistributionDetailSection::Tags => cf_tags_lines(tags_state),
     }
+}
+
+/// Where the distribution's access logs go (#451): legacy standard logging
+/// to S3, standard logging v2 deliveries, and per-behavior real-time logs.
+/// The `s3://` and ARN rows jump to the bucket, log group or stream.
+pub(super) fn cf_logging_lines(
+    dist: &CfDistribution,
+    state: Option<&Lazy<crate::aws::services::cloudfront::CfLogging>>,
+) -> Vec<(String, String)> {
+    let realtime: Vec<(String, String)> = dist
+        .behaviors
+        .iter()
+        .filter(|b| !b.realtime_log_arn.is_empty())
+        .map(|b| (format!("  {}", b.path_pattern), b.realtime_log_arn.clone()))
+        .collect();
+    let logging = match state {
+        None | Some(Lazy::Loading) => return vec![("".to_string(), "Loading…".to_string())],
+        Some(Lazy::Error(e)) => return error_rows(e),
+        Some(Lazy::Loaded(l)) => l,
+    };
+    let mut rows = Vec::new();
+    let mut any = !realtime.is_empty();
+
+    rows.push(("Standard Logging (legacy)".to_string(), String::new()));
+    match &logging.legacy {
+        Err(e) => rows.push(("  Status".to_string(), format!("⚠ {e}"))),
+        Ok(l) if l.enabled => {
+            any = true;
+            rows.push(("  Status".to_string(), "✓ enabled".to_string()));
+            rows.push(("  Destination".to_string(), l.s3_uri()));
+            rows.push((
+                "  Cookies".to_string(),
+                if l.include_cookies { "included" } else { "not included" }.to_string(),
+            ));
+        }
+        Ok(_) => rows.push(("  Status".to_string(), "off".to_string())),
+    }
+    rows.push((String::new(), String::new()));
+
+    rows.push(("Standard Logging (v2)".to_string(), String::new()));
+    match &logging.deliveries {
+        Err(e) => rows.push(("  Deliveries".to_string(), format!("⚠ {e}"))),
+        Ok(list) if list.is_empty() => rows.push(("  Deliveries".to_string(), "none".to_string())),
+        Ok(list) => {
+            any = true;
+            for d in list {
+                let kind = match d.destination_type.as_str() {
+                    "CWL" => "CloudWatch Logs",
+                    "S3" => "S3",
+                    "FH" => "Firehose",
+                    other => other,
+                };
+                rows.push((format!("  {} → {}", d.log_type, kind), d.destination.clone()));
+            }
+        }
+    }
+    rows.push((String::new(), String::new()));
+
+    rows.push(("Real-time Logs".to_string(), String::new()));
+    if realtime.is_empty() {
+        rows.push(("  Behaviors".to_string(), "none".to_string()));
+    } else {
+        rows.extend(realtime);
+    }
+    if !any && logging.legacy.is_ok() && logging.deliveries.is_ok() {
+        rows.push((String::new(), String::new()));
+        rows.push(("".to_string(), "· no access logging".to_string()));
+    }
+    rows
 }
 
 /// A multi-tenant distribution's tenants: one block each with its domains
