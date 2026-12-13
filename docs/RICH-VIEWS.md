@@ -295,8 +295,11 @@ in nebaz; `i` on those types now says where the browser went.
   under the cursor. `⇥` in the `/` prompt flips **filter** (hide non-matches)
   to **find** (`LogTailState::find`): every event stays, matches are
   highlighted, `n`/`N` step the cursor between them (wrapping, pausing a
-  tail like `k`) and the header reads `match 3/17` / `0 matches`; the count
-  is recomputed from the buffer, so matches arriving while paused add to it.
+  tail like `k`) and the header reads `match 3/17` / `0 matches`.
+  **A paused live tail is frozen** (`frozen_len`): lines that arrive after
+  the pause aren't drawn, walked, counted or copied (`Y`/`e`) until `f`/`G`
+  resume; the header's `▼ +N new` and find's `· +N new` say what's waiting.
+  Search panes never freeze (their results aren't a stream).
   The mode sticks until the pane closes. `Esc` peels a find first, else a
   `V` range, then the filter, then closes.
   A buffer spanning two UTC days prefixes every time with `MM-DD`

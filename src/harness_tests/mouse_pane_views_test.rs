@@ -278,3 +278,34 @@ async fn ddb_item_view_click_drag_and_wheel() {
     assert_eq!(app.ddb_browser.selected_row, 1);
     assert_eq!(app.ddb_browser.detail_scroll, 0, "a new item starts at the top");
 }
+
+/// #387: a paused tail's screen doesn't change. With a short log the pane has
+/// room below the newest line, and new lines used to be drawn into it while
+/// the header said PAUSED and `+3 new`.
+#[tokio::test]
+async fn a_paused_log_tail_draws_no_new_lines() {
+    use crate::aws::services::cloudwatch::LogTailLine;
+    let (mut app, tx, _rx) = test_app().await;
+    select_mock(&mut app, ServiceType::EC2, instance());
+    app.log_tail = crate::ui::widgets::log_tail::LogTailState::open("tail".into());
+    let l = |m: &str| LogTailLine { ts_ms: 0, ts: "t".into(), stream: String::new(), message: m.into(), continuation: false };
+    app.log_tail.append((0..10).map(|i| l(&format!("line {i} {}", if i % 4 == 0 { "http" } else { "x" }))).collect());
+    let drawn = |app: &App| -> Vec<usize> {
+        draw(app);
+        let mut v: Vec<usize> = app.popup_hits.borrow().rows.iter().map(|(e, _)| *e).collect();
+        v.dedup();
+        v
+    };
+    assert_eq!(drawn(&app), (0..10).collect::<Vec<_>>());
+    for c in "/http".chars() {
+        app.handle_key(key(KeyCode::Char(c)), &tx).await.unwrap();
+    }
+    app.handle_key(key(KeyCode::Tab), &tx).await.unwrap();
+    app.handle_key(key(KeyCode::Enter), &tx).await.unwrap();
+    assert!(!app.log_tail.follow, "a confirmed find pauses");
+    app.log_tail.append(vec![l("new A http"), l("new B"), l("new C")]);
+    assert_eq!(drawn(&app), (0..10).collect::<Vec<_>>(), "the paused screen is unchanged");
+    assert_eq!(app.log_tail.new_while_paused, 3);
+    app.handle_key(key(KeyCode::Char('f')), &tx).await.unwrap();
+    assert_eq!(drawn(&app), (0..13).collect::<Vec<_>>(), "f shows them");
+}
