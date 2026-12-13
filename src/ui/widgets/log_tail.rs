@@ -171,6 +171,25 @@ impl LogTailState {
             .collect()
     }
 
+    /// How many events `batch` adds to what's on screen: with a `/` filter
+    /// only matching lines show, and a matching continuation row whose line
+    /// above is hidden is an event of its own (as in `event_view`). So the
+    /// paused `▼ +N new` counts what going live would actually show.
+    fn shown_events_in(&self, batch: &[LogTailLine]) -> usize {
+        let needle = (!self.filter.is_empty() && !self.find).then(|| self.filter.to_lowercase());
+        let shown = |l: &LogTailLine| needle.as_deref().is_none_or(|n| Self::line_matches(l, n));
+        let mut prev_shown = self.lines.last().is_some_and(shown);
+        let mut n = 0;
+        for l in batch {
+            let s = shown(l);
+            if s && (!l.continuation || !prev_shown) {
+                n += 1;
+            }
+            prev_shown = s;
+        }
+        n
+    }
+
     fn line_matches(l: &LogTailLine, needle: &str) -> bool {
         l.message.to_lowercase().contains(needle) || l.stream.to_lowercase().contains(needle)
     }
@@ -269,7 +288,7 @@ impl LogTailState {
             return;
         }
         if !self.follow {
-            self.new_while_paused += batch.iter().filter(|l| !l.continuation).count();
+            self.new_while_paused += self.shown_events_in(&batch);
         }
         self.lines.append(&mut batch);
         if self.lines.len() > MAX_LINES {
@@ -1067,6 +1086,22 @@ mod tests {
         let v = st.event_view();
         assert_eq!(st.match_position(&v), (Some(1), 4));
         assert_eq!(st.selected_event(&v), Some(0), "cursor stays put");
+    }
+
+    #[test]
+    fn new_while_paused_counts_only_what_the_filter_shows() {
+        let mut st = state();
+        st.filter = "http".into();
+        st.move_by(-1);
+        st.append(vec![line("4", "GET /x HTTP/1.1"), line("5", "debug"), line("6", "HTTP 500"), cont("  at handler")]);
+        assert_eq!(st.new_while_paused, 2, "the two HTTP lines; the hidden debug line and the trace row don't count");
+        // A matching trace row under a hidden head is its own event on screen.
+        st.append(vec![line("7", "boom"), cont("  http client error")]);
+        assert_eq!(st.new_while_paused, 3);
+        // Find hides nothing, so everything counts.
+        st.find = true;
+        st.append(vec![line("8", "debug"), cont("  more")]);
+        assert_eq!(st.new_while_paused, 4);
     }
 
     #[test]
