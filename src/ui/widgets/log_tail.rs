@@ -224,6 +224,25 @@ impl LogTailState {
         true
     }
 
+    /// `⏎` on a find (#387): reading matches, so stop the view moving. A
+    /// live tail pauses on the newest match; a paused one moves to the first
+    /// match at or after the cursor (wrapping), like `/` in an editor. With
+    /// no matches nothing changes — a live tail keeps tailing until one
+    /// arrives. Returns false when there is no match.
+    pub fn settle_on_match(&mut self) -> bool {
+        let v = self.event_view();
+        let m = self.match_events(&v);
+        let Some(&newest) = m.last() else {
+            return false;
+        };
+        let target = match (self.follow, self.selected_event(&v)) {
+            (false, Some(cur)) => m.iter().copied().find(|&e| e >= cur).unwrap_or(m[0]),
+            _ => newest,
+        };
+        self.place(&v, target);
+        true
+    }
+
     /// `(position, total)` of find matches; position is the 1-based rank of
     /// the selected event when it is itself a match.
     pub fn match_position(&self, v: &EventView) -> (Option<usize>, usize) {
@@ -1105,6 +1124,33 @@ mod tests {
         st.find = true;
         st.append(vec![line("8", "debug"), cont("  more")]);
         assert_eq!(st.new_while_paused, 4);
+    }
+
+    #[test]
+    fn confirming_a_find_pauses_on_a_match() {
+        // Live: the newest match, paused. Newest event `err c` is a match.
+        let mut st = finder();
+        assert!(st.settle_on_match());
+        let v = st.event_view();
+        assert!(!st.follow, "a confirmed find stops the view moving");
+        assert_eq!(st.match_position(&v), (Some(3), 3));
+        // Live, newest event not a match: still the newest match.
+        let mut st = finder();
+        st.append(vec![line("6", "ok")]);
+        st.settle_on_match();
+        let v = st.event_view();
+        assert_eq!(st.match_position(&v), (Some(3), 3));
+        // Paused on a non-match: the next match at or after the cursor.
+        let mut st = finder();
+        st.move_by(-3); // event 1, "ok"
+        st.settle_on_match();
+        let v = st.event_view();
+        assert_eq!(st.match_position(&v), (Some(2), 3));
+        // No matches: a live tail keeps tailing.
+        let mut st = finder();
+        st.filter = "zzz".into();
+        assert!(!st.settle_on_match());
+        assert!(st.follow);
     }
 
     #[test]

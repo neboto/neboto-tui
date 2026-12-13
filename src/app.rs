@@ -20519,7 +20519,13 @@ impl App {
                     self.log_tail.filter_active = false;
                     self.log_tail.filter.clear();
                 }
-                KeyCode::Enter => self.log_tail.filter_active = false,
+                KeyCode::Enter => {
+                    self.log_tail.filter_active = false;
+                    // A confirmed find is for reading matches: pause on one.
+                    if self.log_tail.find && !self.log_tail.filter.is_empty() {
+                        self.log_tail.settle_on_match();
+                    }
+                }
                 // Filter hides non-matches; find keeps them and highlights.
                 KeyCode::Tab => self.log_tail.find = !self.log_tail.find,
                 KeyCode::Backspace => {

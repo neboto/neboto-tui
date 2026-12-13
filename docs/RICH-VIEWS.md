@@ -283,6 +283,8 @@ in nebaz; `i` on those types now says where the browser went.
   click, `f`, `n`/`N` or `V` pause, and only `f` or `G` resume (#387):
   `j`/paging down to the newest event stays paused, so reading the last
   line doesn't set the view moving (down while following is a no-op).
+  `⏎` on a find with matches pauses on one (`settle_on_match`): the newest
+  match from a live tail, else the first match at or after the cursor.
   Paging counts **wrapped rows** of the
   body's real height (`view_rows`, recorded by the renderer). `⏎` opens the
   event in full (JSON laid out), `y` copies the event or `V` range, `Y` the
