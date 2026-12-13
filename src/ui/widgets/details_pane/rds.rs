@@ -657,9 +657,11 @@ pub fn rds_instance_section_lines(
     logs_state: Option<
         &crate::lazy::Lazy<(Vec<crate::aws::services::rds::RdsLogFile>, usize)>,
     >,
+    today: chrono::NaiveDate,
+    cluster_setting: Option<&str>,
 ) -> Vec<(String, String)> {
     match section {
-        RdsInstanceDetailSection::Overview => rds_config_lines(db),
+        RdsInstanceDetailSection::Overview => rds_config_lines(db, today, cluster_setting),
         RdsInstanceDetailSection::Storage => rds_storage_lines(db),
         RdsInstanceDetailSection::Network => rds_network_lines(db),
         RdsInstanceDetailSection::PerfInsights => rds_pi_lines(db, pi_state),
@@ -1042,7 +1044,27 @@ fn rds_blue_green_rows(bg: Option<&crate::aws::services::rds::RdsBlueGreen>) -> 
     rows
 }
 
-pub(super) fn rds_config_lines(db: &RdsInstance) -> Vec<(String, String)> {
+/// The Overview "Support" row (#438): nothing for engines without a
+/// lifecycle; charged Extended Support reads in the warning colour (`⚠`).
+fn rds_support_rows(
+    dates: Option<&crate::aws::services::rds::EngineSupportDates>,
+    setting: Option<&str>,
+    today: chrono::NaiveDate,
+) -> Vec<(String, String)> {
+    match crate::aws::services::rds::support_row(dates, setting, today) {
+        Some((text, true)) => vec![("Support".to_string(), format!("⚠ {text}"))],
+        Some((text, false)) => vec![("Support".to_string(), text)],
+        None => vec![],
+    }
+}
+
+/// `cluster_setting` is the owning cluster's `EngineLifecycleSupport`: an
+/// Aurora instance doesn't carry the setting itself.
+pub(super) fn rds_config_lines(
+    db: &RdsInstance,
+    today: chrono::NaiveDate,
+    cluster_setting: Option<&str>,
+) -> Vec<(String, String)> {
     let mut rows = vec![];
 
     rows.push(("Identifier".to_string(), db.db_identifier.clone()));
@@ -1050,6 +1072,8 @@ pub(super) fn rds_config_lines(db: &RdsInstance) -> Vec<(String, String)> {
         "Engine".to_string(),
         format!("{} {}", db.engine, db.engine_version),
     ));
+    let setting = db.lifecycle_setting.as_deref().or(cluster_setting);
+    rows.extend(rds_support_rows(db.support.as_ref(), setting, today));
     rows.push(("Instance Class".to_string(), db.db_instance_class.clone()));
     rows.push(("Status".to_string(), db.status.clone()));
     rows.push(("".to_string(), "".to_string()));
@@ -1331,6 +1355,7 @@ pub fn rds_cluster_section_lines(
     maint_state: Option<&crate::lazy::Lazy<Vec<crate::aws::services::rds::RdsPendingAction>>>,
     events_state: Option<&crate::lazy::Lazy<Vec<crate::aws::services::rds::RdsEvent>>>,
     endpoints_state: Option<&crate::lazy::Lazy<Vec<crate::aws::services::rds::RdsClusterEndpoint>>>,
+    today: chrono::NaiveDate,
 ) -> Vec<(String, String)> {
     let mut rows = vec![("".to_string(), "".to_string())];
     match section {
@@ -1348,6 +1373,7 @@ pub fn rds_cluster_section_lines(
         RdsClusterDetailSection::Overview => {
             rows.push(("Cluster ID".to_string(), c.cluster_identifier.clone()));
             rows.push(("Engine".to_string(), format!("{} {}", c.engine, c.engine_version)));
+            rows.extend(rds_support_rows(c.support.as_ref(), c.lifecycle_setting.as_deref(), today));
             rows.push(("Mode".to_string(), c.engine_mode.clone()));
             rows.push(("Status".to_string(), c.status.clone()));
             rows.push(("Master User".to_string(), c.master_username.clone()));

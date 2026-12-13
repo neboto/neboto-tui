@@ -331,6 +331,10 @@ pub static FIXTURES: &[Fixture] = &[
     fx!("autoscaling", "DescribeInstanceRefreshes", "DescribeInstanceRefreshes.xml"),
     fx!("autoscaling", "DescribeNotificationConfigurations", "DescribeNotificationConfigurations.xml"),
     fx!("rds", "DescribeEvents", "DescribeEvents.xml"),
+    // #438: orders-db is on paid Extended Support (MySQL 8.0), analytics-pg's
+    // standard support ends in ~45 days (the `@audit` low-severity case).
+    fx!("rds", "DescribeDBInstances", "DescribeDBInstances.xml"),
+    fx!("rds", "DescribeDBMajorEngineVersions", "DescribeDBMajorEngineVersions.xml"),
     // ── Elastic Beanstalk (awsQuery) ─────────────────────────────────────────
     // One app, two environments: `portal-legacy` (Standard, Red — its ALB is
     // the target-less `legacy-admin-alb`) and `portal-next` (Cluster Mode, on
