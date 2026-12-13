@@ -1,0 +1,38 @@
+<DescribeIntegrationsResponse xmlns="http://rds.amazonaws.com/doc/2014-10-31/">
+  <DescribeIntegrationsResult>
+    <Integrations>
+      <Integration>
+        <IntegrationName>orders-to-warehouse</IntegrationName>
+        <IntegrationArn>arn:aws:rds:{{region}}:{{account}}:integration:11111111-2222-3333-4444-555555555555</IntegrationArn>
+        <SourceArn>arn:aws:rds:{{region}}:{{account}}:cluster:orders-aurora</SourceArn>
+        <TargetArn>arn:aws:redshift-serverless:{{region}}:{{account}}:namespace/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee</TargetArn>
+        <Status>active</Status>
+        <DataFilter>include: orders.*.*, exclude: orders.audit.*</DataFilter>
+        <KMSKeyId>arn:aws:kms:{{region}}:{{account}}:key/1234abcd-12ab-34cd-56ef-1234567890ab</KMSKeyId>
+        <CreateTime>{{iso:now-90d}}</CreateTime>
+        <Errors/>
+      </Integration>
+      <Integration>
+        <IntegrationName>orders-to-legacy-cluster</IntegrationName>
+        <IntegrationArn>arn:aws:rds:{{region}}:{{account}}:integration:66666666-7777-8888-9999-000000000000</IntegrationArn>
+        <SourceArn>arn:aws:rds:{{region}}:{{account}}:cluster:orders-aurora</SourceArn>
+        <TargetArn>arn:aws:redshift:{{region}}:{{account}}:cluster:legacy-warehouse</TargetArn>
+        <Status>failed</Status>
+        <CreateTime>{{iso:now-3d}}</CreateTime>
+        <Errors>
+          <IntegrationError>
+            <ErrorCode>REDSHIFT_CASE_SENSITIVITY_DISABLED</ErrorCode>
+            <ErrorMessage>The target data warehouse does not have case sensitivity enabled.</ErrorMessage>
+          </IntegrationError>
+        </Errors>
+      </Integration>
+      <Integration>
+        <IntegrationName>analytics-pg-to-warehouse</IntegrationName>
+        <IntegrationArn>arn:aws:rds:{{region}}:{{account}}:integration:aaaaaaaa-0000-1111-2222-333333333333</IntegrationArn>
+        <SourceArn>arn:aws:rds:{{region}}:{{account}}:cluster:some-other-cluster</SourceArn>
+        <TargetArn>arn:aws:redshift-serverless:{{region}}:{{account}}:namespace/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee</TargetArn>
+        <Status>active</Status>
+      </Integration>
+    </Integrations>
+  </DescribeIntegrationsResult>
+</DescribeIntegrationsResponse>
