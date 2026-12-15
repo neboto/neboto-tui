@@ -1026,10 +1026,24 @@ the service you're touching.
   Snapshots unify `DescribeDBSnapshots` + `DescribeDBClusterSnapshots`
   (self-owned) into one `RdsSnapshot` (**automated/awsbackup snapshots are
   `is_noise()`** so `a` hides the daily churn). The instance pane is Overview /
-  Storage / Network / **Perf Insights** (key 4, lazy `pi:GetResourceMetrics` —
-  `db.load.avg` grouped by `db.wait_event`, only when PI is enabled; uses
-  `dbi_resource_id`, not the DB id; PI has its own regional client
-  `AwsClients::pi_client`) / **Backups** (eager — retention/window/latest
+  Storage / Network / **Perf Insights** (key 4, lazy, only when PI is
+  enabled; uses `dbi_resource_id`, not the DB id; PI has its own regional
+  client `AwsClients::pi_client`. One `GetResourceMetrics` call for the last
+  hour's `db.load.avg`, ungrouped (average, peak, sparkline) and by
+  `db.wait_event`, is the one whose failure fails the section;
+  `os.general.numVCPUs` is a **separate** silent call because the OS
+  counters aren't on every engine and an unknown metric would fail the load
+  query. Top SQL / users / hosts are `DescribeDimensionKeys`, each failing
+  on its own; SQL is grouped by **`db.sql_tokenized`** (DocumentDB:
+  `db.query_tokenized`) and partitioned by wait for the "mostly X" line.
+  **Digests only in rows**: a concrete statement carries literal values, so
+  `e` on a `#n` row resolves the digest's top `db.sql.id` in the window and
+  `GetDimensionKeyDetails` returns its text into `$EDITOR` — PI details
+  concrete statements, not digests. `ListPerformanceAnalysisReports` lists
+  existing reports and is silent unless denied, since engines without
+  on-demand analysis reject it. The PI console is retired in favour of
+  CloudWatch Database Insights (mid-2026); the `pi` API stays, billed via
+  CloudWatch, so this is one fetch per section open) / **Backups** (eager — retention/window/latest
   restorable + the DB's snapshots **filtered from sibling `RdsSnapshot` rows**,
   no fetch) / **Maintenance** (eager `PendingModifiedValues` pre-flattened in
   `from_sdk`, CA cert expiry, + lazy `DescribePendingMaintenanceActions`
