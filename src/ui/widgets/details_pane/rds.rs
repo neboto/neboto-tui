@@ -1012,48 +1012,167 @@ pub(super) fn rds_pi_lines(
     db: &RdsInstance,
     pi_state: Option<&crate::lazy::Lazy<crate::aws::services::rds::RdsPiData>>,
 ) -> Vec<(String, String)> {
-    let mut rows = vec![("".to_string(), "".to_string())];
+    let mut rows = vec![(String::new(), String::new())];
 
     if !db.performance_insights_enabled {
-        rows.push(("  Performance Insights is not enabled".to_string(), "".to_string()));
-        rows.push(("".to_string(), "".to_string()));
+        rows.push(("  Performance Insights is not enabled".to_string(), String::new()));
+        rows.push((String::new(), String::new()));
         rows.push((
-            "  Enable it on the instance to see the average active-session".to_string(),
-            "".to_string(),
+            "  Enable Database Insights on the instance to see its load, the".to_string(),
+            String::new(),
         ));
-        rows.push((
-            "  load broken down by wait event.".to_string(),
-            "".to_string(),
-        ));
+        rows.push(("  waits behind it and the top SQL.".to_string(), String::new()));
         return rows;
     }
 
     match pi_state {
         None | Some(crate::lazy::Lazy::Loading) => {
-            rows.push(("  Loading Performance Insights…".to_string(), "".to_string()));
+            rows.push(("  Loading…".to_string(), String::new()));
         }
-        Some(crate::lazy::Lazy::Error(e)) => {
-            rows.extend(error_rows(e));
-        }
-        Some(crate::lazy::Lazy::Loaded(data)) => {
+        Some(crate::lazy::Lazy::Error(e)) => rows.extend(error_rows(e)),
+        Some(crate::lazy::Lazy::Loaded(data)) => rows.extend(rds_pi_loaded_rows(db, data)),
+    }
+    rows
+}
+
+/// "15 months" for PI's month-multiple retentions (31 days each), else days.
+fn pi_retention(days: i32) -> String {
+    if days > 7 && days % 31 == 0 {
+        let m = days / 31;
+        format!("{m} month{}", if m == 1 { "" } else { "s" })
+    } else {
+        format!("{days} days")
+    }
+}
+
+/// A SQL digest on one line, capped (the full text is behind `e`).
+fn pi_one_line(sql: &str, max: usize) -> String {
+    let flat = sql.split_whitespace().collect::<Vec<_>>().join(" ");
+    if flat.chars().count() > max {
+        format!("{}…", flat.chars().take(max).collect::<String>())
+    } else {
+        flat
+    }
+}
+
+fn pi_bar(share: f64) -> String {
+    "█".repeat((share * 10.0).round().clamp(0.0, 10.0) as usize)
+}
+
+/// Average the series into at most `width` buckets for a one-row sparkline.
+fn pi_buckets(series: &[f64], width: usize) -> Vec<f64> {
+    if series.len() <= width || width == 0 {
+        return series.to_vec();
+    }
+    let per = series.len().div_ceil(width);
+    series.chunks(per).map(|c| c.iter().sum::<f64>() / c.len() as f64).collect()
+}
+
+pub(super) fn rds_pi_loaded_rows(db: &RdsInstance, data: &crate::aws::services::rds::RdsPiData) -> Vec<(String, String)> {
+    let mut rows = Vec::new();
+    let share = |v: f64| if data.total_load > 0.0 { v / data.total_load } else { 0.0 };
+
+    rows.push(("DB Load (last hour)".to_string(), String::new()));
+    let mut avg = format!("{:.2} active sessions", data.total_load);
+    if let Some(v) = data.vcpus {
+        avg.push_str(&format!(" · {} vCPUs", v.round()));
+    }
+    rows.push(("Average".to_string(), avg));
+    if let Some((peak, at)) = &data.peak {
+        rows.push(("Peak".to_string(), format!("{peak:.2} at {at}")));
+    }
+    if data.series.iter().any(|v| *v > 0.0) {
+        rows.push((
+            "Over Time".to_string(),
+            crate::aws::services::cost::sparkline(&pi_buckets(&data.series, 40)),
+        ));
+    }
+    if let (Some(v), Some((peak, _))) = (data.vcpus, &data.peak) {
+        if *peak > v {
             rows.push((
-                "DB Load — avg active sessions (last 1h)".to_string(),
-                "".to_string(),
-            )); // group header
-            rows.push(("Total Load".to_string(), format!("{:.2}", data.total_load)));
-            rows.push(("".to_string(), "".to_string()));
-            if data.waits.is_empty() {
-                rows.push(("  No wait-event activity in the window".to_string(), "".to_string()));
-            } else {
-                rows.push(("Top Wait Events".to_string(), "".to_string())); // group header
-                for (name, load) in &data.waits {
-                    rows.push((format!("  {}", name), format!("{:.3}", load)));
+                String::new(),
+                format!("· peaked above the {} vCPUs: some sessions were waiting, not running", v.round()),
+            ));
+        }
+    }
+    let mut mode = Vec::new();
+    if let Some(m) = &db.database_insights_mode {
+        mode.push(format!("Database Insights {m}"));
+    }
+    if let Some(d) = db.pi_retention_days {
+        mode.push(format!("{} retention", pi_retention(d)));
+    }
+    if !mode.is_empty() {
+        rows.push(("Mode".to_string(), mode.join(" · ")));
+    }
+
+    rows.push((String::new(), String::new()));
+    rows.push(("Top Waits".to_string(), String::new()));
+    if data.waits.is_empty() {
+        rows.push((String::new(), "· no wait-event activity in the window".to_string()));
+    }
+    for (name, load) in &data.waits {
+        let s = share(*load);
+        rows.push((name.clone(), format!("{load:.3} · {:>3.0}% {}", s * 100.0, pi_bar(s))));
+    }
+
+    rows.push((String::new(), String::new()));
+    rows.push(("Top SQL (by load, literals normalised)".to_string(), String::new()));
+    match &data.top_sql {
+        Err(e) => rows.extend(error_rows(e)),
+        Ok(keys) if keys.is_empty() => {
+            rows.push((String::new(), "· no statements in the window".to_string()));
+        }
+        Ok(keys) => {
+            rows.push((
+                String::new(),
+                "· e on a statement opens one recent execution, with its values, in $EDITOR".to_string(),
+            ));
+            for (i, k) in keys.iter().enumerate() {
+                rows.push((
+                    format!("#{}", i + 1),
+                    format!("{:.2} · {:>3.0}% · {}", k.load, share(k.load) * 100.0, pi_one_line(&k.label, 200)),
+                ));
+                if let Some((wait, ws)) = &k.top_wait {
+                    rows.push((format!("    · mostly {wait} ({:.0}%)", ws * 100.0), String::new()));
                 }
             }
         }
     }
 
-    rows.push(("".to_string(), "".to_string()));
+    for (title, keys) in [("Top Users", &data.top_users), ("Top Hosts", &data.top_hosts)] {
+        rows.push((String::new(), String::new()));
+        rows.push((title.to_string(), String::new()));
+        match keys {
+            Err(e) => rows.extend(error_rows(e)),
+            Ok(keys) if keys.is_empty() => rows.push((String::new(), "· none in the window".to_string())),
+            Ok(keys) => {
+                for k in keys {
+                    rows.push((k.label.clone(), format!("{:.2} · {:>3.0}%", k.load, share(k.load) * 100.0)));
+                }
+            }
+        }
+    }
+
+    match &data.reports {
+        None => {}
+        Some(Err(e)) => {
+            rows.push((String::new(), String::new()));
+            rows.push(("Analysis Reports".to_string(), String::new()));
+            rows.extend(error_rows(e));
+        }
+        Some(Ok(reports)) if reports.is_empty() => {}
+        Some(Ok(reports)) => {
+            rows.push((String::new(), String::new()));
+            rows.push((format!("Analysis Reports ({})", reports.len()), String::new()));
+            for r in reports.iter().take(8) {
+                rows.push((r.start.clone(), format!("→ {} · {} · {}", r.end, r.status, r.id)));
+            }
+            if reports.len() > 8 {
+                rows.push((String::new(), format!("· {} more in the console", reports.len() - 8)));
+            }
+        }
+    }
     rows
 }
 
@@ -1879,5 +1998,32 @@ mod integration_row_tests {
     fn non_rds_family_says_so() {
         let rows = rds_integration_lines(RdsFamily::DocDb, None);
         assert!(rows.iter().any(|(k, _)| k.contains("RDS / Aurora")));
+    }
+}
+
+#[cfg(test)]
+mod pi_render_tests {
+    use super::*;
+
+    #[test]
+    fn retention_reads_in_months_when_it_is_a_month_multiple() {
+        assert_eq!(pi_retention(7), "7 days");
+        assert_eq!(pi_retention(31), "1 month");
+        assert_eq!(pi_retention(465), "15 months");
+        assert_eq!(pi_retention(731), "731 days");
+    }
+
+    #[test]
+    fn the_sparkline_series_is_averaged_down_to_the_width() {
+        let s: Vec<f64> = (0..60).map(|i| i as f64).collect();
+        let b = pi_buckets(&s, 40);
+        assert!(b.len() <= 40 && b.len() >= 20, "{}", b.len());
+        assert_eq!(pi_buckets(&[1.0, 2.0], 40), vec![1.0, 2.0]);
+    }
+
+    #[test]
+    fn a_digest_is_one_capped_line() {
+        assert_eq!(pi_one_line("SELECT a,\n   b FROM t", 200), "SELECT a, b FROM t");
+        assert_eq!(pi_one_line("SELECT abcdef", 6), "SELECT…");
     }
 }

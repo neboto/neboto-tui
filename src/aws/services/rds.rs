@@ -989,6 +989,8 @@ pub struct RdsInstance {
     /// postgresql); each maps to `/aws/rds/instance/<id>/<type>`.
     pub enabled_log_exports: Vec<String>,
     pub performance_insights_enabled: bool,
+    /// `standard` / `advanced` (CloudWatch Database Insights), when reported.
+    pub database_insights_mode: Option<String>,
     /// The Performance Insights resource identifier (`db-XXXX…`) — the
     /// `identifier` arg for `pi:GetResourceMetrics`, distinct from the DB id.
     pub dbi_resource_id: Option<String>,
@@ -1320,6 +1322,7 @@ impl RdsInstance {
                 .map(|s| s.to_string())
                 .collect(),
             performance_insights_enabled: db.performance_insights_enabled().unwrap_or(false),
+            database_insights_mode: db.database_insights_mode().map(|m| m.as_str().to_string()),
             dbi_resource_id: db.dbi_resource_id().map(|s| s.to_string()),
             create_time: db.instance_create_time().map(fmt_dt).unwrap_or_default(),
             tags,
@@ -2032,13 +2035,43 @@ impl Resource for RdsSnapshot {
     }
 }
 
-// ── Performance Insights (lazy, `pi:GetResourceMetrics`) ──────────────────────
+// ── Performance Insights (lazy, `pi:*`) ──────────────────────────────────────
 //
-// `db.load.avg` (average active sessions) grouped by `db.wait_event` is the
-// single best "what is my DB doing / waiting on" signal. We aggregate each wait
-// event's datapoints to a mean over the window and rank them; the total load is
-// the ungrouped series. Only meaningful when Performance Insights is enabled on
-// the instance (`RdsInstance::performance_insights_enabled`).
+// The Perf Insights section is the console's dashboard in rows: DB load over
+// the last hour (`db.load.avg`, average active sessions) against the vCPU
+// count, the waits behind it, and the top SQL / users / hosts by load
+// (`DescribeDimensionKeys`). Only meaningful when Performance Insights (now
+// CloudWatch Database Insights) is enabled on the instance. PI calls take the
+// instance's `DbiResourceId`, not its identifier.
+//
+// Top SQL is listed **tokenized** (literals replaced by `?`): a concrete
+// statement can carry values (emails, a `PASSWORD '…'`), so the full text of
+// one recent execution is fetched only on `e` (`fetch_rds_pi_sql_text`) and
+// goes to `$EDITOR`, never into a row.
+
+/// One ranked key from `DescribeDimensionKeys`: a SQL digest, user or host.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PiKey {
+    /// The dimension's id (`db.sql_tokenized.id`) — what `e` resolves to the
+    /// full text. `None` for users and hosts.
+    pub id: Option<String>,
+    pub label: String,
+    /// Average active sessions over the window.
+    pub load: f64,
+    /// The wait this key spent most of its load on, and that wait's share
+    /// of the key's load (0–1). Only for SQL.
+    pub top_wait: Option<(String, f64)>,
+}
+
+/// An existing on-demand analysis report (`ListPerformanceAnalysisReports`).
+/// neboto lists them; it never creates one.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PiReport {
+    pub id: String,
+    pub status: String,
+    pub start: String,
+    pub end: String,
+}
 
 #[derive(Debug, Clone)]
 pub struct RdsPiData {
@@ -2046,59 +2079,273 @@ pub struct RdsPiData {
     pub waits: Vec<(String, f64)>,
     /// Average total DB load (active sessions) over the window.
     pub total_load: f64,
+    /// Total DB load per period, oldest first (gaps as 0).
+    pub series: Vec<f64>,
+    /// The highest period's load and when it was ("HH:MM UTC").
+    pub peak: Option<(f64, String)>,
+    /// `os.general.numVCPUs` — the console's "Max vCPU" line. `None` when
+    /// PI didn't report it (it comes from the OS counters).
+    pub vcpus: Option<f64>,
+    pub top_sql: std::result::Result<Vec<PiKey>, String>,
+    pub top_users: std::result::Result<Vec<PiKey>, String>,
+    pub top_hosts: std::result::Result<Vec<PiKey>, String>,
+    /// `None` when the engine doesn't offer on-demand analysis (the call
+    /// fails for a whole class of instance, so that stays silent); an
+    /// `Err` only for a denial.
+    pub reports: Option<std::result::Result<Vec<PiReport>, String>>,
 }
 
-/// Fetch the last hour of `db.load.avg` grouped by wait event for one instance.
-pub async fn fetch_rds_pi(
-    pi: aws_sdk_pi::Client,
-    dbi_resource_id: String,
-) -> Result<RdsPiData> {
-    use aws_sdk_pi::types::{DimensionGroup, MetricQuery, ServiceType as PiServiceType};
+/// The PI dimension groups for an engine's statements: `(tokenized,
+/// concrete)`. DocumentDB reports queries, not SQL.
+pub fn pi_statement_groups(engine: &str) -> (&'static str, &'static str) {
+    if engine.starts_with("docdb") {
+        ("db.query_tokenized", "db.query")
+    } else {
+        ("db.sql_tokenized", "db.sql")
+    }
+}
 
+const PI_WINDOW_SECS: u64 = 3600;
+const PI_PERIOD_SECS: i32 = 60;
+const PI_TOP_SQL: i32 = 10;
+const PI_TOP_OTHER: i32 = 5;
+
+fn pi_window() -> (aws_sdk_pi::primitives::DateTime, aws_sdk_pi::primitives::DateTime) {
     let now = std::time::SystemTime::now();
-    let start = now - std::time::Duration::from_secs(3600);
-    let start_dt = aws_sdk_pi::primitives::DateTime::from(start);
-    let end_dt = aws_sdk_pi::primitives::DateTime::from(now);
+    let start = now - std::time::Duration::from_secs(PI_WINDOW_SECS);
+    (
+        aws_sdk_pi::primitives::DateTime::from(start),
+        aws_sdk_pi::primitives::DateTime::from(now),
+    )
+}
 
-    let group = DimensionGroup::builder()
-        .group("db.wait_event")
-        .limit(10)
+fn pi_err<E>(e: aws_sdk_pi::error::SdkError<E>) -> String
+where
+    E: aws_sdk_pi::error::ProvideErrorMetadata + std::error::Error + Send + Sync + 'static,
+{
+    crate::error::sdk_error_message(&e)
+}
+
+fn pi_group(
+    group: &str,
+    limit: i32,
+) -> std::result::Result<aws_sdk_pi::types::DimensionGroup, String> {
+    aws_sdk_pi::types::DimensionGroup::builder()
+        .group(group)
+        .limit(limit)
         .build()
-        .map_err(|e| crate::error::Error::AwsSdk(e.to_string()))?;
-    let query = MetricQuery::builder()
+        .map_err(|e| e.to_string())
+}
+
+/// Mean of a series, skipping PI's NaN gaps.
+fn pi_mean(dps: &[aws_sdk_pi::types::DataPoint]) -> f64 {
+    let vals: Vec<f64> = dps.iter().map(|d| d.value()).filter(|v| !v.is_nan()).collect();
+    if vals.is_empty() {
+        0.0
+    } else {
+        vals.iter().sum::<f64>() / vals.len() as f64
+    }
+}
+
+fn pi_hhmm(t: &aws_sdk_pi::primitives::DateTime) -> String {
+    chrono::DateTime::from_timestamp(t.secs(), 0)
+        .map(|d| d.format("%H:%M UTC").to_string())
+        .unwrap_or_default()
+}
+
+/// The ungrouped `db.load.avg` series as (values oldest first, peak).
+pub fn pi_load_series(points: &[(f64, String)]) -> (Vec<f64>, Option<(f64, String)>) {
+    let series: Vec<f64> = points.iter().map(|(v, _)| if v.is_nan() { 0.0 } else { *v }).collect();
+    let peak = points
+        .iter()
+        .filter(|(v, _)| !v.is_nan())
+        .max_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal))
+        .filter(|(v, _)| *v > 0.0)
+        .cloned();
+    (series, peak)
+}
+
+/// The wait a key spent most of its load on: the largest partition, named
+/// by the response's `PartitionKeys` at the same index.
+pub fn pi_top_partition(names: &[String], partitions: &[f64], total: f64) -> Option<(String, f64)> {
+    let (i, v) = partitions
+        .iter()
+        .enumerate()
+        .filter(|(_, v)| !v.is_nan() && **v > 0.0)
+        .max_by(|a, b| a.1.partial_cmp(b.1).unwrap_or(std::cmp::Ordering::Equal))?;
+    let name = names.get(i)?.clone();
+    let share = if total > 0.0 { (v / total).min(1.0) } else { 0.0 };
+    Some((name, share))
+}
+
+/// Top keys of one dimension group by load over the window. `label_dim` is
+/// the dimension that names a row (`db.user.name`); `id_dim` the one `e`
+/// resolves (`db.sql_tokenized.id`). With `by_wait`, each key also gets the
+/// wait it spent most of its load on.
+async fn pi_top_keys(
+    pi: &aws_sdk_pi::Client,
+    resource_id: &str,
+    group: &str,
+    limit: i32,
+    by_wait: bool,
+) -> std::result::Result<Vec<PiKey>, String> {
+    let (start, end) = pi_window();
+    let mut req = pi
+        .describe_dimension_keys()
+        .service_type(aws_sdk_pi::types::ServiceType::Rds)
+        .identifier(resource_id)
+        .start_time(start)
+        .end_time(end)
         .metric("db.load.avg")
-        .group_by(group)
-        .build()
-        .map_err(|e| crate::error::Error::AwsSdk(e.to_string()))?;
+        .group_by(pi_group(group, limit)?);
+    if by_wait {
+        req = req.partition_by(pi_group("db.wait_event", 10)?);
+    }
+    let resp = req.send().await.map_err(pi_err)?;
+    let wait_names: Vec<String> = resp
+        .partition_keys()
+        .iter()
+        .map(|k| {
+            k.dimensions()
+                .get("db.wait_event.name")
+                .cloned()
+                .unwrap_or_else(|| "unknown".to_string())
+        })
+        .collect();
+    let label_dim = match group {
+        "db.user" => "db.user.name".to_string(),
+        "db.host" => "db.host.name".to_string(),
+        g => format!("{g}.statement"),
+    };
+    let id_dim = format!("{group}.id");
+    let mut keys: Vec<PiKey> = resp
+        .keys()
+        .iter()
+        .map(|k| {
+            let dims = k.dimensions();
+            let load = k.total().filter(|v| !v.is_nan()).unwrap_or(0.0);
+            PiKey {
+                id: dims.and_then(|d| d.get(&id_dim)).cloned(),
+                label: dims
+                    .and_then(|d| d.get(&label_dim).or_else(|| d.values().next()))
+                    .cloned()
+                    .unwrap_or_else(|| "unknown".to_string()),
+                load,
+                top_wait: if by_wait {
+                    pi_top_partition(&wait_names, k.partitions(), load)
+                } else {
+                    None
+                },
+            }
+        })
+        .collect();
+    keys.sort_by(|a, b| b.load.partial_cmp(&a.load).unwrap_or(std::cmp::Ordering::Equal));
+    Ok(keys)
+}
 
+async fn pi_reports(pi: &aws_sdk_pi::Client, resource_id: &str) -> Option<std::result::Result<Vec<PiReport>, String>> {
     let resp = pi
+        .list_performance_analysis_reports()
+        .service_type(aws_sdk_pi::types::ServiceType::Rds)
+        .identifier(resource_id)
+        .max_results(25)
+        .send()
+        .await;
+    let resp = match resp {
+        Ok(r) => r,
+        Err(e) => {
+            let msg = pi_err(e);
+            // Engines without on-demand analysis reject the call; only a
+            // denial is worth a row.
+            let denied = msg.contains("AccessDenied") || msg.contains("not authorized");
+            return denied.then_some(Err(msg));
+        }
+    };
+    let mut reports: Vec<(i64, PiReport)> = resp
+        .analysis_reports()
+        .iter()
+        .map(|r| {
+            let fmt = |t: Option<&aws_sdk_pi::primitives::DateTime>| t.map(fmt_dt).unwrap_or_default();
+            (
+                r.create_time().map(|t| t.secs()).unwrap_or(0),
+                PiReport {
+                    id: r.analysis_report_id().unwrap_or_default().to_string(),
+                    status: r.status().map(|s| s.as_str().to_string()).unwrap_or_default(),
+                    start: fmt(r.start_time()),
+                    end: fmt(r.end_time()),
+                },
+            )
+        })
+        .collect();
+    reports.sort_by_key(|r| std::cmp::Reverse(r.0));
+    Some(Ok(reports.into_iter().map(|(_, r)| r).collect()))
+}
+
+/// The last hour of Performance Insights for one instance: load over time
+/// and by wait (the one call whose failure fails the section), plus vCPUs,
+/// top SQL / users / hosts and analysis reports, each failing on its own.
+pub async fn fetch_rds_pi(pi: aws_sdk_pi::Client, dbi_resource_id: String, engine: String) -> Result<RdsPiData> {
+    use aws_sdk_pi::types::{MetricQuery, ServiceType as PiServiceType};
+    let to_err = |e: String| crate::error::Error::AwsSdk(e);
+
+    let (start, end) = pi_window();
+    let total_q = MetricQuery::builder()
+        .metric("db.load.avg")
+        .build()
+        .map_err(|e| to_err(e.to_string()))?;
+    let waits_q = MetricQuery::builder()
+        .metric("db.load.avg")
+        .group_by(pi_group("db.wait_event", 10).map_err(to_err)?)
+        .build()
+        .map_err(|e| to_err(e.to_string()))?;
+    let load = pi
         .get_resource_metrics()
         .service_type(PiServiceType::Rds)
         .identifier(&dbi_resource_id)
-        .metric_queries(query)
-        .start_time(start_dt)
-        .end_time(end_dt)
-        .period_in_seconds(60)
-        .send()
-        .await
-        .map_err(|e| crate::error::Error::AwsSdk(crate::error::sdk_error_message(&e)))?;
+        .metric_queries(total_q)
+        .metric_queries(waits_q)
+        .start_time(start)
+        .end_time(end)
+        .period_in_seconds(PI_PERIOD_SECS)
+        .send();
 
-    let mean = |dps: &[aws_sdk_pi::types::DataPoint]| -> f64 {
-        // DataPoint::value() is f64; PI uses NaN for gaps, so filter those out.
-        let vals: Vec<f64> = dps.iter().map(|d| d.value()).filter(|v| !v.is_nan()).collect();
-        if vals.is_empty() {
-            0.0
-        } else {
-            vals.iter().sum::<f64>() / vals.len() as f64
-        }
+    // A separate call: the OS counters aren't there on every engine, and an
+    // unknown metric must not fail the load query.
+    let vcpus = async {
+        let q = MetricQuery::builder().metric("os.general.numVCPUs.avg").build().ok()?;
+        let (start, end) = pi_window();
+        let resp = pi
+            .get_resource_metrics()
+            .service_type(PiServiceType::Rds)
+            .identifier(&dbi_resource_id)
+            .metric_queries(q)
+            .start_time(start)
+            .end_time(end)
+            .period_in_seconds(PI_PERIOD_SECS)
+            .send()
+            .await
+            .ok()?;
+        let v = pi_mean(resp.metric_list().first()?.data_points());
+        (v > 0.0).then_some(v)
     };
+
+    let (sql_group, _) = pi_statement_groups(&engine);
+    let (load, vcpus, top_sql, top_users, top_hosts, reports) = tokio::join!(
+        load,
+        vcpus,
+        pi_top_keys(&pi, &dbi_resource_id, sql_group, PI_TOP_SQL, true),
+        pi_top_keys(&pi, &dbi_resource_id, "db.user", PI_TOP_OTHER, false),
+        pi_top_keys(&pi, &dbi_resource_id, "db.host", PI_TOP_OTHER, false),
+        pi_reports(&pi, &dbi_resource_id),
+    );
+    let load = load.map_err(|e| to_err(pi_err(e)))?;
 
     let mut waits: Vec<(String, f64)> = Vec::new();
     let mut total_load = 0.0;
-    for series in resp.metric_list() {
-        let avg = mean(series.data_points());
-        let dims = series.key().and_then(|k| k.dimensions());
-        match dims {
+    let mut series = Vec::new();
+    let mut peak = None;
+    for metric in load.metric_list() {
+        match metric.key().and_then(|k| k.dimensions()) {
             // Grouped series carry the wait-event name in the dimension map.
             Some(m) if !m.is_empty() => {
                 let name = m
@@ -2106,15 +2353,97 @@ pub async fn fetch_rds_pi(
                     .or_else(|| m.values().next())
                     .cloned()
                     .unwrap_or_else(|| "unknown".to_string());
-                waits.push((name, avg));
+                waits.push((name, pi_mean(metric.data_points())));
             }
-            // The ungrouped series (no dimensions) is the total DB load.
-            _ => total_load = avg,
+            // The ungrouped series is the total DB load.
+            _ => {
+                total_load = pi_mean(metric.data_points());
+                let points: Vec<(f64, String)> = metric
+                    .data_points()
+                    .iter()
+                    .map(|d| (d.value(), pi_hhmm(d.timestamp())))
+                    .collect();
+                (series, peak) = pi_load_series(&points);
+            }
         }
     }
     waits.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
 
-    Ok(RdsPiData { waits, total_load })
+    Ok(RdsPiData {
+        waits,
+        total_load,
+        series,
+        peak,
+        vcpus,
+        top_sql,
+        top_users,
+        top_hosts,
+        reports,
+    })
+}
+
+/// `e` on a Top SQL row: the full text of one recent execution of the
+/// digest, for `$EDITOR`. PI only details concrete statements, so this
+/// finds the digest's top `db.sql.id` in the window and asks for its
+/// statement. The text can contain literal values, which is why it's never
+/// fetched until asked for and never put in a row.
+pub async fn fetch_rds_pi_sql_text(
+    pi: aws_sdk_pi::Client,
+    dbi_resource_id: String,
+    engine: String,
+    digest_id: String,
+    digest: String,
+) -> Result<String> {
+    let to_err = |e: String| crate::error::Error::AwsSdk(e);
+    let (tokenized, concrete) = pi_statement_groups(&engine);
+    let (start, end) = pi_window();
+    let resp = pi
+        .describe_dimension_keys()
+        .service_type(aws_sdk_pi::types::ServiceType::Rds)
+        .identifier(&dbi_resource_id)
+        .start_time(start)
+        .end_time(end)
+        .metric("db.load.avg")
+        .group_by(pi_group(concrete, 1).map_err(to_err)?)
+        .filter(format!("{tokenized}.id"), &digest_id)
+        .send()
+        .await
+        .map_err(|e| to_err(pi_err(e)))?;
+    let concrete_id = resp
+        .keys()
+        .first()
+        .and_then(|k| k.dimensions())
+        .and_then(|d| d.get(&format!("{concrete}.id")))
+        .cloned();
+
+    let mut out = format!(
+        "-- Performance Insights · top statement digest (literals normalised)\n-- digest id {digest_id}\n\n{digest}\n"
+    );
+    let Some(concrete_id) = concrete_id else {
+        out.push_str("\n-- No execution of this digest in the last hour to show in full.\n");
+        return Ok(out);
+    };
+    let details = pi
+        .get_dimension_key_details()
+        .service_type(aws_sdk_pi::types::ServiceType::Rds)
+        .identifier(&dbi_resource_id)
+        .group(concrete)
+        .group_identifier(&concrete_id)
+        .requested_dimensions("statement")
+        .send()
+        .await
+        .map_err(|e| to_err(pi_err(e)))?;
+    let detail = details
+        .dimensions()
+        .iter()
+        .find(|d| d.dimension().is_some_and(|n| n.ends_with(".statement")));
+    match detail.and_then(|d| d.value()) {
+        Some(text) => {
+            out.push_str(&format!("\n-- One recent execution, with its literal values\n\n{text}\n"));
+        }
+        None => out.push_str("\n-- The full text isn't available for this statement.\n"),
+    }
+    Ok(out)
 }
 
 // ── RdsParamGroup / RdsOptionGroup / RdsSubnetGroup ──────────────────────────
@@ -3826,5 +4155,41 @@ mod integration_target_tests {
         assert_eq!(r.status, "failed");
         assert_eq!(r.errors, vec!["C: m"]);
         assert!(!r.is_active());
+    }
+}
+
+#[cfg(test)]
+mod pi_tests {
+    use super::*;
+
+    #[test]
+    fn the_load_series_keeps_gaps_as_zero_and_finds_the_peak() {
+        let pts = vec![
+            (1.0, "14:30 UTC".to_string()),
+            (f64::NAN, "14:31 UTC".to_string()),
+            (3.5, "14:32 UTC".to_string()),
+        ];
+        let (series, peak) = pi_load_series(&pts);
+        assert_eq!(series, vec![1.0, 0.0, 3.5]);
+        assert_eq!(peak, Some((3.5, "14:32 UTC".to_string())));
+        assert_eq!(pi_load_series(&[(0.0, "x".into())]).1, None, "an idle hour has no peak");
+    }
+
+    #[test]
+    fn a_keys_top_wait_is_its_largest_partition_by_index() {
+        let names = vec!["CPU".to_string(), "IO:DataFileRead".to_string(), "Lock:tuple".to_string()];
+        assert_eq!(
+            pi_top_partition(&names, &[0.2, 0.6, f64::NAN], 1.0),
+            Some(("IO:DataFileRead".to_string(), 0.6))
+        );
+        assert_eq!(pi_top_partition(&names, &[0.0, 0.0, 0.0], 0.0), None);
+        assert_eq!(pi_top_partition(&names, &[], 1.0), None);
+    }
+
+    #[test]
+    fn documentdb_reports_queries_not_sql() {
+        assert_eq!(pi_statement_groups("postgres"), ("db.sql_tokenized", "db.sql"));
+        assert_eq!(pi_statement_groups("aurora-mysql"), ("db.sql_tokenized", "db.sql"));
+        assert_eq!(pi_statement_groups("docdb"), ("db.query_tokenized", "db.query"));
     }
 }

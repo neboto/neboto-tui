@@ -5769,6 +5769,7 @@ impl App {
                         && !self.trigger_ecs_task_logs_fetch(event_tx)
                         && !self.trigger_waf_sampled_requests_fetch(event_tx)
                         && !self.trigger_rds_log_file_fetch(event_tx)
+                        && !self.trigger_rds_pi_sql_fetch(event_tx)
                         && !self.trigger_sc_template_fetch(event_tx)
                         && !self.trigger_s3_bucket_policy_open()
                         && !self.trigger_cc_pr_patch_open(event_tx)
@@ -32578,13 +32579,14 @@ impl App {
             return;
         };
         let db_id = inst.db_identifier.clone();
+        let engine = inst.engine.clone();
         let pi = self.aws_clients.pi_client();
         self.trigger_lazy(
             |app| &mut app.lazy.rds_pi,
             db_id,
             event_tx,
             async move {
-                crate::aws::services::rds::fetch_rds_pi(pi, resource_id)
+                crate::aws::services::rds::fetch_rds_pi(pi, resource_id, engine)
                     .await
                     .map_err(crate::error::Error::message)
             },
@@ -32783,6 +32785,75 @@ impl App {
                     let _ = tx.send(Event::ResourceLoadError {
                         service: crate::aws::service::ServiceType::RDS,
                         error: format!("Failed to download log file: {}", e),
+                    });
+                }
+            }
+        });
+        true
+    }
+
+    /// The Top SQL entry the detail cursor is on, in the Perf Insights
+    /// section: `(digest id, digest text)`. The cursor may be on the `#n`
+    /// row or its `·` wait annotation below it.
+    pub(crate) fn rds_pi_sql_at_cursor(&self) -> Option<(String, String)> {
+        let db = self
+            .get_selected_resource()?
+            .as_any()
+            .downcast_ref::<crate::aws::services::rds::RdsInstance>()?;
+        if crate::aws::services::rds::RdsInstanceDetailSection::from_index(self.detail_section_idx)
+            != crate::aws::services::rds::RdsInstanceDetailSection::PerfInsights
+        {
+            return None;
+        }
+        let idx = self.details_selected_index?;
+        let rows = self.get_detail_lines_filtered();
+        let rank = |(key, _): &(String, String)| -> Option<usize> {
+            key.trim_start().strip_prefix('#')?.parse::<usize>().ok()
+        };
+        let row = rows.get(idx)?;
+        let n = rank(row).or_else(|| {
+            (row.0.trim_start().starts_with('·') && row.1.is_empty())
+                .then(|| rows[..idx].iter().rev().find_map(rank))
+                .flatten()
+        })?;
+        let Some(crate::lazy::Lazy::Loaded(data)) = self.lazy.rds_pi.get(&db.db_identifier) else {
+            return None;
+        };
+        let key = data.top_sql.as_ref().ok()?.get(n.checked_sub(1)?)?;
+        Some((key.id.clone()?, key.label.clone()))
+    }
+
+    /// `e` on a Top SQL row: fetch one recent execution's full text into
+    /// `$EDITOR` (`fetch_rds_pi_sql_text`). Only on the key press — the text
+    /// can carry literal values. False when the cursor isn't on one, so `e`
+    /// falls through.
+    fn trigger_rds_pi_sql_fetch(&mut self, event_tx: &mpsc::UnboundedSender<Event>) -> bool {
+        if !self.details_focused {
+            return false;
+        }
+        let Some((digest_id, digest)) = self.rds_pi_sql_at_cursor() else {
+            return false;
+        };
+        let Some((resource_id, engine)) = self
+            .get_selected_resource()
+            .and_then(|r| r.as_any().downcast_ref::<crate::aws::services::rds::RdsInstance>())
+            .and_then(|db| Some((db.dbi_resource_id.clone()?, db.engine.clone())))
+        else {
+            return false;
+        };
+        self.success_message = Some("Fetching the statement's full text…".to_string());
+        self.success_message_time = Some(Instant::now());
+        let pi = self.aws_clients.pi_client();
+        let tx = event_tx.clone();
+        tokio::spawn(async move {
+            match crate::aws::services::rds::fetch_rds_pi_sql_text(pi, resource_id, engine, digest_id, digest).await {
+                Ok(content) => {
+                    let _ = tx.send(Event::CwLogInsightsLoaded { content });
+                }
+                Err(e) => {
+                    let _ = tx.send(Event::ResourceLoadError {
+                        service: crate::aws::service::ServiceType::RDS,
+                        error: format!("Failed to fetch the statement: {}", e),
                     });
                 }
             }
