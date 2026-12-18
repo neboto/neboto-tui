@@ -299,6 +299,9 @@ in nebaz; `i` on those types now says where the browser went.
   **A paused live tail is frozen** (`frozen_len`): lines that arrive after
   the pause aren't drawn, walked, counted or copied (`Y`/`e`) until `f`/`G`
   resume; the header's `▼ +N new` and find's `· +N new` say what's waiting.
+  The 10k trim never touches the frozen lines (a busy group, like VPC flow
+  logs, once emptied a paused find under the reader): what waits is capped
+  at 10k on its own, and resuming trims back to the newest 10k.
   Search panes never freeze (their results aren't a stream).
   The mode sticks until the pane closes. `Esc` peels a find first, else a
   `V` range, then the filter, then closes.
