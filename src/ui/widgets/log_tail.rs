@@ -355,13 +355,29 @@ impl LogTailState {
             self.new_while_paused += self.shown_events_in(&batch);
         }
         self.lines.append(&mut batch);
+        match self.frozen_len {
+            // Paused: what's on screen stays put. A busy group would
+            // otherwise trim the frozen lines away under the reader, one per
+            // arrival. What waits is capped on its own, dropping its oldest;
+            // resuming trims the rest (`resume`), so no gap survives.
+            Some(f) => {
+                let waiting = self.lines.len() - f;
+                if waiting > MAX_LINES {
+                    self.lines.drain(f..f + waiting - MAX_LINES);
+                }
+            }
+            None => self.trim(),
+        }
+    }
+
+    /// Keep the newest `MAX_LINES`. Everything that points into the buffer
+    /// shifts with it.
+    fn trim(&mut self) {
         if self.lines.len() > MAX_LINES {
-            // Everything that points into the buffer shifts with it.
             let drop = self.lines.len() - MAX_LINES;
             self.lines.drain(0..drop);
             self.cursor = self.cursor.saturating_sub(drop);
             self.anchor = self.anchor.map(|a| a.saturating_sub(drop));
-            self.frozen_len = self.frozen_len.map(|f| f.saturating_sub(drop));
             self.top.set(self.top.get().saturating_sub(drop));
         }
     }
@@ -372,6 +388,7 @@ impl LogTailState {
         self.anchor = None;
         self.new_while_paused = 0;
         self.frozen_len = None;
+        self.trim();
     }
 
     /// Stop following, the cursor staying on the event it's on.
@@ -1321,6 +1338,28 @@ mod tests {
         let v = st.event_view();
         let e = st.selected_event(&v).unwrap();
         assert_eq!(st.lines[v.head(e)].message, "500");
+    }
+
+    #[test]
+    fn a_paused_full_buffer_keeps_what_it_shows() {
+        // A busy group (VPC flow logs) fills the buffer; pausing on a find
+        // must not let new arrivals trim the frozen lines away.
+        let mut st = LogTailState::open("t".into());
+        st.append((0..MAX_LINES).map(|i| line("t", &format!("{i} {}", if i % 1000 == 0 { "dpt=3389" } else { "ok" }))).collect());
+        st.filter = "dpt=3389".into();
+        st.find = true;
+        st.select_event(0);
+        st.append((0..2 * MAX_LINES).map(|i| line("t", &format!("new {i}"))).collect());
+        let v = st.event_view();
+        assert_eq!(v.events.len(), MAX_LINES, "the paused screen is unchanged");
+        assert_eq!(st.match_position(&v), (Some(1), 10), "and so are its matches");
+        assert_eq!(st.lines[v.head(st.selected_event(&v).unwrap())].message, "0 dpt=3389");
+        assert_eq!(st.new_while_paused, 2 * MAX_LINES);
+        assert!(st.lines.len() <= 2 * MAX_LINES, "what waits is capped too");
+        st.resume();
+        assert_eq!(st.lines.len(), MAX_LINES, "going live keeps the newest");
+        assert_eq!(st.lines.last().unwrap().message, format!("new {}", 2 * MAX_LINES - 1));
+        assert_eq!(st.lines[0].message, format!("new {MAX_LINES}"), "no gap left behind");
     }
 
     #[test]
