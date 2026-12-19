@@ -1419,6 +1419,10 @@ pub struct CfnParameter {
 pub struct CfnStack {
     pub stack_id: String,
     pub stack_name: String,
+    /// A second name for the stack (Dec 2026), usable wherever `StackName`
+    /// is. It can change at any time, so `C` and lazy fetches keep using
+    /// the stack ID / name.
+    pub alias: Option<String>,
     pub description: Option<String>,
     pub status: String,
     pub status_reason: Option<String>,
@@ -1505,6 +1509,7 @@ impl CfnStack {
         Self {
             stack_id: stack.stack_id().unwrap_or_default().to_string(),
             stack_name: stack.stack_name().unwrap_or_default().to_string(),
+            alias: stack.alias_name().filter(|a| !a.is_empty()).map(str::to_string),
             description: stack.description().map(|s| s.to_string()),
             status: stack
                 .stack_status()
@@ -1545,6 +1550,7 @@ impl CfnStack {
         Self {
             stack_id: s.stack_id().unwrap_or_default().to_string(),
             stack_name: s.stack_name().unwrap_or_default().to_string(),
+            alias: None,
             description: s.template_description().map(|d| d.to_string()),
             status: s
                 .stack_status()
@@ -1697,6 +1703,9 @@ impl Resource for CfnStack {
             self.stack_name.clone(),
             self.status.clone(),
         ];
+        if let Some(alias) = &self.alias {
+            parts.push(alias.clone());
+        }
         if let Some(desc) = &self.description {
             parts.push(desc.clone());
         }
@@ -1713,6 +1722,9 @@ impl Resource for CfnStack {
             ("Status".to_string(), self.status.clone()),
             ("Created".to_string(), self.creation_time.clone()),
         ];
+        if let Some(alias) = &self.alias {
+            d.insert(1, ("Alias".to_string(), alias.clone()));
+        }
         if let Some(updated) = &self.last_updated {
             d.push(("Last Updated".to_string(), updated.clone()));
         }

@@ -2508,6 +2508,11 @@ the service you're touching.
     `DescribeAlarms` grouped by the ARN's region (unresolved alarms still list
     by name). Logs Insights and `explorer`/`custom` widgets keep their box and
     say what they are.
+- **CloudFormation stack aliases** (#462) — `Stack.AliasName` comes free on
+  `DescribeStacks`: shown in the header and Overview, and searchable. It's
+  a second name that can change, so `C` and every lazy fetch keep the
+  stack ID / name; `SetAlias` / `RemoveAlias` are writes and never called.
+  Jumps and `neboto get` still match the real name only.
 - **CloudFormation Exports** (key 3) — Imports lazy; AWS *errors* (not empty)
   when nothing imports, mapped to a clean "not imported".
 - **CloudFormation Deleted stacks** (Deleted sub-tab, key 4) —

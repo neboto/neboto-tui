@@ -94,6 +94,9 @@ pub(super) fn build_cfn_stack_header_lines(stack: &CfnStack) -> Vec<Line<'static
     ]));
 
     lines.push(Line::raw(""));
+    if let Some(alias) = &stack.alias {
+        lines.push(header_kv("Alias", alias));
+    }
     lines.push(header_kv("Created", &stack.creation_time));
     if let Some(updated) = &stack.last_updated {
         lines.push(header_kv("Updated", updated));
@@ -237,6 +240,9 @@ pub fn cfn_deleted_stack_section_lines(
 pub(super) fn cfn_overview_lines(stack: &CfnStack) -> Vec<(String, String)> {
     let mut rows = vec![];
     rows.push(("Stack Name".to_string(), stack.stack_name.clone()));
+    if let Some(alias) = &stack.alias {
+        rows.push(("Alias".to_string(), alias.clone()));
+    }
     rows.push(("Status".to_string(), stack.status.clone()));
     if let Some(reason) = &stack.status_reason {
         rows.push(("Status Reason".to_string(), reason.clone()));
