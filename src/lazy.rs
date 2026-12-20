@@ -804,6 +804,8 @@ pub struct LazyStore {
     pub tgw_routes: LazyMap<crate::aws::services::transit_gateway::TgwRoutes>,
     /// Keyed by route-table id.
     pub tgw_route_table_propagations: LazyMap<Vec<crate::aws::services::transit_gateway::TgwPropagation>>,
+    /// A TGW policy table's rules, keyed by policy-table id (#461).
+    pub tgw_policy_rules: LazyMap<Vec<crate::aws::services::transit_gateway::TgwPolicyRule>>,
     /// Keyed by attachment id.
     pub tgw_attachment_detail: LazyMap<crate::aws::services::transit_gateway::TgwAttachmentDetail>,
 

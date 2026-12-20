@@ -1510,6 +1510,13 @@ fn render_details_pane_inner(app: &App, area: Rect, frame: &mut Frame) {
         render_tgw_route_table_split(app, rt, area, frame);
         return;
     }
+    if let Some(pt) = resource.and_then(|r| {
+        r.as_any()
+            .downcast_ref::<crate::aws::services::transit_gateway::TgwPolicyTable>()
+    }) {
+        render_tgw_policy_table_split(app, pt, area, frame);
+        return;
+    }
     if let Some(ep) = resource.and_then(|r| r.as_any().downcast_ref::<VpcEndpoint>()) {
         render_vpc_endpoint_split(app, ep, area, frame);
         return;
@@ -3371,7 +3378,7 @@ pub fn resource_jump_target(
             if after("fs-") && current == ServiceType::Fsx {
                 return mk(ServiceType::Fsx, JumpView::Fsx(FsxView::FileSystems), tok);
             }
-            // Transit Gateway ids — longest-first so tgw-attach-/tgw-rtb- don't
+            // Transit Gateway ids — longest-first so tgw-attach-/tgw-rtb-/tgw-ptb- don't
             // fall through to the bare tgw- gateway rule.
             if after("tgw-attach-") {
                 return mk(
@@ -3384,6 +3391,13 @@ pub fn resource_jump_target(
                 return mk(
                     ServiceType::TransitGateway,
                     JumpView::Tgw(TgwView::RouteTables),
+                    tok,
+                );
+            }
+            if after("tgw-ptb-") {
+                return mk(
+                    ServiceType::TransitGateway,
+                    JumpView::Tgw(TgwView::PolicyTables),
                     tok,
                 );
             }

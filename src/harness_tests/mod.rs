@@ -47,6 +47,7 @@ mod apiportal_test;
 mod docdb_neptune_test;
 mod rds_pi_test;
 mod cfn_alias_test;
+mod tgw_policy_table_test;
 mod rds_proxy_test;
 mod privatelink_test;
 mod dms_test;

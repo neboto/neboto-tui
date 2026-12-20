@@ -503,9 +503,15 @@ pub fn tgw_attachment_section_lines(
     att: &crate::aws::services::transit_gateway::TgwAttachment,
     section: TgwAttachmentDetailSection,
     detail: Option<&Lazy<TgwAttachmentDetail>>,
+    policy_table: Option<&str>,
     account_id: Option<&str>,
     region: &str,
 ) -> Vec<(String, String)> {
+    // A policy table's rules pick the route table before the association's
+    // own does (policy-based routing, #461).
+    let policy_row = || {
+        policy_table.map(|pt| ("Policy Table".to_string(), format!("{pt} — its rules pick the route table first")))
+    };
     match section {
         TgwAttachmentDetailSection::Overview => {
             let mut rows = vec![
@@ -531,6 +537,7 @@ pub fn tgw_attachment_section_lines(
                     .clone()
                     .unwrap_or_else(|| "none — traffic from it matches no table".to_string()),
             ));
+            rows.extend(policy_row());
             match detail {
                 None | Some(Lazy::Loading) => rows.push(("Propagates To".to_string(), "Loading…".to_string())),
                 Some(Lazy::Error(e)) => rows.extend(error_rows(e)),
@@ -574,6 +581,7 @@ pub fn tgw_attachment_section_lines(
                     "Not associated with a route table".to_string(),
                 )),
             }
+            rows.extend(policy_row());
             rows.push((String::new(), String::new()));
             match detail {
                 None | Some(Lazy::Loading) => rows.push(("Propagates To".to_string(), "Loading…".to_string())),
@@ -721,6 +729,217 @@ fn kind_rows(
                         }
                     }
                 }
+            }
+        }
+    }
+    rows
+}
+
+// ── Policy tables (policy-based routing, #461) ─────────────────────────────────
+
+pub(super) fn render_tgw_policy_table_split(
+    app: &App,
+    pt: &crate::aws::services::transit_gateway::TgwPolicyTable,
+    area: Rect,
+    frame: &mut Frame,
+) {
+    render_simple_split(
+        app,
+        area,
+        frame,
+        "TGW Policy Table",
+        pt.name(),
+        &pt.tgw_id,
+        &descriptor_tabs(app, &crate::aws::services::transit_gateway::TGW_POLICY_TABLE_SECTIONS),
+    );
+}
+
+/// Rules and associations the Overview lists before pointing at their tabs.
+const TGW_POLICY_OVERVIEW_ROWS: usize = 8;
+
+/// The protocols people know by name; the number otherwise.
+fn protocol_label(p: &str) -> String {
+    match p {
+        "" | "-1" => "any",
+        "1" => "icmp",
+        "6" => "tcp",
+        "17" => "udp",
+        "58" => "icmpv6",
+        _ => p,
+    }
+    .to_string()
+}
+
+/// One side of a match: `10.0.0.0/16:443`, `*` for any address, no port
+/// when any port matches.
+fn policy_side(cidr: &str, ports: &str) -> String {
+    let cidr = if cidr.is_empty() { "*" } else { cidr };
+    if ports.is_empty() { cidr.to_string() } else { format!("{cidr}:{ports}") }
+}
+
+const POLICY_MATCH_W: usize = 38;
+
+fn policy_rules_header() -> (String, String) {
+    (
+        format!("  {:<5}  {:<POLICY_MATCH_W$}  {:<6}  {}", "Rule", "Match", "Proto", "Route Table"),
+        String::new(),
+    )
+}
+
+/// One rule as a fixed-width table line, shared by the Rules tab and the
+/// Overview: what it matches, then the route table matching traffic is
+/// looked up in. A metadata match goes after the target, which keeps the
+/// route table the line's first jumpable id.
+fn policy_rule_line(r: &crate::aws::services::transit_gateway::TgwPolicyRule) -> (String, String) {
+    let target = if r.target_route_table_id.is_empty() { "—".to_string() } else { r.target_route_table_id.clone() };
+    let matches = format!(
+        "{} to {}",
+        policy_side(&r.source_cidr, &r.source_ports),
+        policy_side(&r.destination_cidr, &r.destination_ports)
+    );
+    let mut line = format!(
+        "  {:<5}  {:<POLICY_MATCH_W$}  {:<6}  {target}",
+        if r.number.is_empty() { "*" } else { &r.number },
+        matches,
+        protocol_label(&r.protocol),
+    );
+    if let Some(m) = &r.meta {
+        line.push_str(&format!("  · meta {m}"));
+    }
+    if !r.state.is_empty() && r.state != "active" {
+        line.push_str(&format!("  · {}", r.state));
+    }
+    (line, String::new())
+}
+
+fn policy_assoc_header() -> (String, String) {
+    (format!("  {:<28}  {:<12}  {:<24}  {}", "Attachment", "Type", "Resource", "State"), String::new())
+}
+
+fn policy_assoc_line(a: &crate::aws::services::transit_gateway::TgwPolicyAssociation) -> (String, String) {
+    (
+        format!("  {:<28}  {:<12}  {:<24}  {}", a.attachment_id, a.resource_type, a.resource_id, a.state),
+        String::new(),
+    )
+}
+
+pub fn tgw_policy_table_section_lines(
+    pt: &crate::aws::services::transit_gateway::TgwPolicyTable,
+    section: crate::aws::services::transit_gateway::TgwPolicyTableDetailSection,
+    rules: Option<&Lazy<Vec<crate::aws::services::transit_gateway::TgwPolicyRule>>>,
+) -> Vec<(String, String)> {
+    use crate::aws::services::transit_gateway::TgwPolicyTableDetailSection as S;
+    match section {
+        S::Overview => tgw_policy_overview_rows(pt, rules),
+        S::Rules => match rules {
+            None | Some(Lazy::Loading) => vec![(String::new(), "Loading…".to_string())],
+            Some(Lazy::Error(e)) => error_rows(e),
+            Some(Lazy::Loaded(rules)) => {
+                let mut rows = vec![(format!("Rules ({})", rules.len()), String::new())];
+                rows.push((String::new(), "· lowest number first; the first match picks the route table".to_string()));
+                if rules.is_empty() {
+                    rows.push((String::new(), "No rules — traffic from associated attachments matches none".to_string()));
+                } else {
+                    rows.push(policy_rules_header());
+                    rows.extend(rules.iter().map(policy_rule_line));
+                }
+                rows
+            }
+        },
+        S::Associations => match &pt.associations {
+            Err(e) => error_rows(e),
+            Ok(a) => {
+                let mut rows = vec![(format!("Associations ({})", a.len()), String::new())];
+                if a.is_empty() {
+                    rows.push((String::new(), "No attachment uses this policy table".to_string()));
+                } else {
+                    rows.push(policy_assoc_header());
+                    rows.extend(a.iter().map(policy_assoc_line));
+                }
+                rows
+            }
+        },
+        S::Tags => tag_rows(&pt.tags),
+    }
+}
+
+fn tgw_policy_overview_rows(
+    pt: &crate::aws::services::transit_gateway::TgwPolicyTable,
+    rules: Option<&Lazy<Vec<crate::aws::services::transit_gateway::TgwPolicyRule>>>,
+) -> Vec<(String, String)> {
+    let or_dash = |s: &str| if s.is_empty() { "—".to_string() } else { s.to_string() };
+    let mut rows = vec![("Policy Table ID".to_string(), pt.id.clone())];
+    if let Some(name) = pt.tags.get("Name").filter(|n| !n.is_empty()) {
+        rows.push(("Name".to_string(), name.clone()));
+    }
+    rows.push(("Transit Gateway".to_string(), or_dash(&pt.tgw_id)));
+    rows.push(("State".to_string(), or_dash(&pt.state)));
+    if let Some(ct) = &pt.creation_time {
+        rows.push(("Created".to_string(), ct.clone()));
+    }
+
+    rows.push((String::new(), String::new()));
+    rows.push(("Routing".to_string(), String::new()));
+    match &pt.associations {
+        Err(e) => rows.extend(error_rows(e)),
+        Ok(a) if a.is_empty() => rows.push((
+            "Associations".to_string(),
+            "none — no attachment's traffic is steered by it".to_string(),
+        )),
+        Ok(a) => rows.push((
+            "Associations".to_string(),
+            format!(
+                "{} attachment{} ({}) — its rules pick their route table",
+                a.len(),
+                plural(a.len()),
+                kind_breakdown(a.iter().map(|a| a.resource_type.as_str()))
+            ),
+        )),
+    }
+    let rules = match rules {
+        None | Some(Lazy::Loading) => {
+            rows.push(("Rules".to_string(), "Loading…".to_string()));
+            None
+        }
+        Some(Lazy::Error(e)) => {
+            rows.extend(error_rows(e));
+            None
+        }
+        Some(Lazy::Loaded(r)) => Some(r),
+    };
+    if let Some(rules) = rules {
+        let mut targets: Vec<&str> = rules.iter().map(|r| r.target_route_table_id.as_str()).filter(|t| !t.is_empty()).collect();
+        targets.sort_unstable();
+        targets.dedup();
+        rows.push((
+            "Rules".to_string(),
+            if rules.is_empty() {
+                "none".to_string()
+            } else {
+                format!("{} → {} route table{}", rules.len(), targets.len(), plural(targets.len()))
+            },
+        ));
+        rows.push((String::new(), String::new()));
+        rows.push((format!("Rules ({})", rules.len()), String::new()));
+        if rules.is_empty() {
+            rows.push((String::new(), "No rules".to_string()));
+        } else {
+            rows.push(policy_rules_header());
+            rows.extend(rules.iter().take(TGW_POLICY_OVERVIEW_ROWS).map(policy_rule_line));
+            if rules.len() > TGW_POLICY_OVERVIEW_ROWS {
+                rows.push((String::new(), format!("· {} more — 2 Rules", rules.len() - TGW_POLICY_OVERVIEW_ROWS)));
+            }
+        }
+    }
+
+    if let Ok(a) = &pt.associations {
+        if !a.is_empty() {
+            rows.push((String::new(), String::new()));
+            rows.push((format!("Associations ({})", a.len()), String::new()));
+            rows.push(policy_assoc_header());
+            rows.extend(a.iter().take(TGW_POLICY_OVERVIEW_ROWS).map(policy_assoc_line));
+            if a.len() > TGW_POLICY_OVERVIEW_ROWS {
+                rows.push((String::new(), format!("· {} more — 3 Associations", a.len() - TGW_POLICY_OVERVIEW_ROWS)));
             }
         }
     }

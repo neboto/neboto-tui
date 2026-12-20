@@ -10,9 +10,9 @@ use std::collections::HashMap;
 use tokio::sync::mpsc;
 
 /// Transit Gateway service — reuses the EC2 client (TGW lives in the EC2 API).
-/// Three resource types over one heterogeneous list: gateways, attachments, and
-/// route tables. Tags come inline from each describe; only route-table *routes*
-/// need a lazy `SearchTransitGatewayRoutes` call.
+/// Four resource types over one heterogeneous list: gateways, attachments,
+/// route tables and policy tables. Tags come inline from each describe;
+/// route-table routes and policy-table rules are lazy.
 pub struct TransitGatewayService {
     client: Ec2Client,
 }
@@ -160,6 +160,55 @@ impl AwsService for TransitGatewayService {
                     let _ = event_tx.send(Event::ResourceLoadWarning {
                         service: service_type,
                         warning: format!("TGW route tables: {}", crate::error::sdk_error_message(&e)),
+                    });
+                    break;
+                }
+            }
+        }
+
+        // Phase 4: Policy tables (policy-based routing, #461). Each table's
+        // associations come with it — a handful of tables per gateway — so
+        // an attachment's pane can say a policy table steers it.
+        let mut next: Option<String> = None;
+        loop {
+            let mut req = self.client.describe_transit_gateway_policy_tables();
+            if let Some(t) = &next {
+                req = req.next_token(t);
+            }
+            match req.send().await {
+                Ok(resp) => {
+                    let tables = resp.transit_gateway_policy_tables();
+                    let assocs = futures::future::join_all(tables.iter().map(|t| {
+                        fetch_policy_table_associations(
+                            &self.client,
+                            t.transit_gateway_policy_table_id().unwrap_or_default(),
+                        )
+                    }))
+                    .await;
+                    let batch: Vec<Box<dyn Resource>> = tables
+                        .iter()
+                        .zip(assocs)
+                        .map(|(t, a)| Box::new(TgwPolicyTable::from_sdk(t, a)) as Box<dyn Resource>)
+                        .collect();
+                    total += batch.len();
+                    let _ = event_tx.send(Event::ResourcesPartiallyLoaded {
+                        service: service_type,
+                        resources: batch,
+                        progress: LoadProgress {
+                            loaded_count: total,
+                            total_count: None,
+                            status_message: Some("Loading policy tables…".to_string()),
+                        },
+                    });
+                    next = crate::aws::pagination::next_page_token(resp.next_token(), &next);
+                    if next.is_none() {
+                        break;
+                    }
+                }
+                Err(e) => {
+                    let _ = event_tx.send(Event::ResourceLoadWarning {
+                        service: service_type,
+                        warning: format!("TGW policy tables: {}", crate::error::sdk_error_message(&e)),
                     });
                     break;
                 }
@@ -694,6 +743,242 @@ impl Resource for TgwRouteTable {
     fn as_any(&self) -> &dyn Any {
         self
     }
+}
+
+// ── TgwPolicyTable (policy-based routing, #461) ───────────────────────────────
+
+/// An attachment associated with a policy table: traffic from it is matched
+/// against the table's rules, which pick the route table it's looked up in.
+#[derive(Debug, Clone)]
+pub struct TgwPolicyAssociation {
+    pub attachment_id: String,
+    pub resource_id: String,
+    pub resource_type: String,
+    pub state: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct TgwPolicyTable {
+    pub id: String,
+    pub tgw_id: String,
+    pub state: String,
+    pub creation_time: Option<String>,
+    pub tags: HashMap<String, String>,
+    /// Fetched with the list (`GetTransitGatewayPolicyTableAssociations`);
+    /// a failure stays on the table and renders inline.
+    pub associations: std::result::Result<Vec<TgwPolicyAssociation>, String>,
+}
+
+impl TgwPolicyTable {
+    pub fn from_sdk(
+        t: &aws_sdk_ec2::types::TransitGatewayPolicyTable,
+        associations: std::result::Result<Vec<TgwPolicyAssociation>, String>,
+    ) -> Self {
+        Self {
+            id: t.transit_gateway_policy_table_id().unwrap_or_default().to_string(),
+            tgw_id: t.transit_gateway_id().unwrap_or_default().to_string(),
+            state: t.state().map(|s| s.as_str().to_string()).unwrap_or_default(),
+            creation_time: t.creation_time().map(|dt| fmt_epoch_secs(dt.secs())),
+            tags: tags_of(t.tags()),
+            associations,
+        }
+    }
+
+    /// The associated attachments, or none when the fetch failed.
+    pub fn associated(&self) -> &[TgwPolicyAssociation] {
+        self.associations.as_deref().unwrap_or_default()
+    }
+}
+
+async fn fetch_policy_table_associations(
+    client: &Ec2Client,
+    table_id: &str,
+) -> std::result::Result<Vec<TgwPolicyAssociation>, String> {
+    let mut out = Vec::new();
+    let mut next: Option<String> = None;
+    loop {
+        let mut req = client
+            .get_transit_gateway_policy_table_associations()
+            .transit_gateway_policy_table_id(table_id);
+        if let Some(t) = &next {
+            req = req.next_token(t);
+        }
+        let resp = req.send().await.map_err(|e| crate::error::sdk_error_message(&e))?;
+        out.extend(resp.associations().iter().map(|a| TgwPolicyAssociation {
+            attachment_id: a.transit_gateway_attachment_id().unwrap_or_default().to_string(),
+            resource_id: a.resource_id().unwrap_or_default().to_string(),
+            resource_type: a.resource_type().map(|t| t.as_str().to_string()).unwrap_or_default(),
+            state: a.state().map(|s| s.as_str().to_string()).unwrap_or_default(),
+        }));
+        next = crate::aws::pagination::next_page_token(resp.next_token(), &next);
+        if next.is_none() {
+            return Ok(out);
+        }
+    }
+}
+
+crate::sections! {
+    pub enum TgwPolicyTableDetailSection,
+    pub static TGW_POLICY_TABLE_SECTIONS = [
+        Overview "Overview" => crate::app::App::trigger_tgw_policy_rules_load,
+        Rules "Rules" => crate::app::App::trigger_tgw_policy_rules_load,
+        Associations "Associations",
+        Tags "Tags",
+    ]
+}
+
+impl Resource for TgwPolicyTable {
+    fn detail_sections(&self) -> Option<&'static crate::sections::SectionDescriptor> {
+        Some(&TGW_POLICY_TABLE_SECTIONS)
+    }
+    fn id(&self) -> &str {
+        &self.id
+    }
+    fn name(&self) -> &str {
+        self.tags
+            .get("Name")
+            .filter(|n| !n.is_empty())
+            .map(|s| s.as_str())
+            .unwrap_or(&self.id)
+    }
+    fn resource_type(&self) -> &str {
+        "TGW Policy Table"
+    }
+    /// Its gateway, and how many attachments it steers.
+    fn list_summary(&self) -> Option<String> {
+        let n = self.associated().len();
+        Some(match n {
+            0 => self.tgw_id.clone(),
+            n => format!("{} · {n} attachment{}", self.tgw_id, if n == 1 { "" } else { "s" }),
+        })
+    }
+    fn cli_command(&self) -> Option<String> {
+        Some(format!(
+            "aws ec2 describe-transit-gateway-policy-tables --transit-gateway-policy-table-ids {}",
+            crate::aws::resource::shell_quote(self.id())
+        ))
+    }
+    fn cli_actions(&self) -> Vec<crate::aws::cli_actions::CliAction> {
+        use crate::aws::cli_actions::{CliAction, CliTier};
+        vec![CliAction::new(
+            CliTier::Inspect,
+            "get-transit-gateway-policy-table-entries",
+            format!(
+                "aws ec2 get-transit-gateway-policy-table-entries --transit-gateway-policy-table-id {}",
+                crate::aws::resource::shell_quote(self.id())
+            ),
+        )]
+    }
+    fn console_url(&self, region: &str) -> Option<String> {
+        Some(format!(
+            "https://{region}.console.aws.amazon.com/vpc/home?region={region}#TransitGatewayPolicyTables:"
+        ))
+    }
+    fn state(&self) -> ResourceState {
+        state_from(&self.state)
+    }
+    fn state_label(&self) -> String {
+        native_state_label(&self.state, || self.state())
+    }
+    fn tags(&self) -> &HashMap<String, String> {
+        &self.tags
+    }
+    fn search_text(&self) -> String {
+        let mut s = format!("{} {}", self.id, self.tgw_id);
+        for a in self.associated() {
+            s.push(' ');
+            s.push_str(&a.attachment_id);
+            s.push(' ');
+            s.push_str(&a.resource_id);
+        }
+        append_tags(s, &self.tags)
+    }
+    fn details(&self) -> Vec<(String, String)> {
+        let mut d = vec![
+            ("ID".to_string(), self.id.clone()),
+            ("Transit Gateway".to_string(), self.tgw_id.clone()),
+            ("State".to_string(), self.state.clone()),
+        ];
+        if let Some(ct) = &self.creation_time {
+            d.push(("Created".to_string(), ct.clone()));
+        }
+        d
+    }
+    fn clone_box(&self) -> Box<dyn Resource> {
+        Box::new(self.clone())
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+/// One policy rule: what it matches, and the route table matching traffic
+/// is looked up in.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TgwPolicyRule {
+    pub number: String,
+    pub source_cidr: String,
+    pub source_ports: String,
+    pub destination_cidr: String,
+    pub destination_ports: String,
+    pub protocol: String,
+    /// A rule can match on metadata (`key=value`) instead of the packet.
+    pub meta: Option<String>,
+    pub target_route_table_id: String,
+    pub state: String,
+}
+
+impl TgwPolicyRule {
+    pub fn from_sdk(e: &aws_sdk_ec2::types::TransitGatewayPolicyTableEntry) -> Self {
+        let r = e.policy_rule();
+        let s = |v: Option<&str>| v.unwrap_or_default().to_string();
+        Self {
+            number: s(e.policy_rule_number()),
+            source_cidr: s(r.and_then(|r| r.source_cidr_block())),
+            source_ports: s(r.and_then(|r| r.source_port_range())),
+            destination_cidr: s(r.and_then(|r| r.destination_cidr_block())),
+            destination_ports: s(r.and_then(|r| r.destination_port_range())),
+            protocol: s(r.and_then(|r| r.protocol())),
+            meta: r.and_then(|r| r.meta_data()).and_then(|m| {
+                let k = m.meta_data_key().unwrap_or_default();
+                (!k.is_empty()).then(|| format!("{k}={}", m.meta_data_value().unwrap_or_default()))
+            }),
+            target_route_table_id: s(e.target_route_table_id()),
+            state: s(e.state().map(|st| st.as_str())),
+        }
+    }
+}
+
+/// A policy table's rules, in evaluation order (lowest number first; the
+/// API doesn't promise an order).
+pub async fn fetch_tgw_policy_rules(client: Ec2Client, table_id: String) -> Result<Vec<TgwPolicyRule>> {
+    let mut out = Vec::new();
+    let mut next: Option<String> = None;
+    loop {
+        let mut req = client
+            .get_transit_gateway_policy_table_entries()
+            .transit_gateway_policy_table_id(&table_id);
+        if let Some(t) = &next {
+            req = req.next_token(t);
+        }
+        let resp = req
+            .send()
+            .await
+            .map_err(|e| crate::error::Error::AwsSdk(crate::error::sdk_error_message(&e)))?;
+        out.extend(resp.transit_gateway_policy_table_entries().iter().map(TgwPolicyRule::from_sdk));
+        next = crate::aws::pagination::next_page_token(resp.next_token(), &next);
+        if next.is_none() {
+            break;
+        }
+    }
+    sort_policy_rules(&mut out);
+    Ok(out)
+}
+
+/// Rule numbers arrive as strings; order them numerically, any that don't
+/// parse last.
+pub fn sort_policy_rules(rules: &mut [TgwPolicyRule]) {
+    rules.sort_by_key(|r| r.number.parse::<u64>().unwrap_or(u64::MAX));
 }
 
 // ── Lazy routes (SearchTransitGatewayRoutes) ──────────────────────────────────
