@@ -114,12 +114,23 @@ async fn an_attachment_says_a_policy_table_steers_it() {
     app.resources.push(Box::new(table(Ok(vec![assoc()]))));
     app.details_focused = true;
     app.reset_detail_section_to_default(&tx);
-    let row = ("Policy Table".to_string(), format!("{PTB} — its rules pick the route table first"));
-    assert!(app.get_detail_lines().contains(&row), "{:#?}", app.get_detail_lines());
+    let row = ("Policy Table".to_string(), format!("{PTB} — its rules pick the route table"));
+    let body = app.get_detail_lines();
+    assert!(body.contains(&row), "{body:#?}");
+    // It has a policy table instead of a route table, so it doesn't claim
+    // its traffic matches no table.
+    assert!(!body.iter().any(|(k, _)| k == "Route Table"), "{body:#?}");
+    app.set_detail_section(TgwAttachmentDetailSection::Association as usize, &tx);
+    let body = app.get_detail_lines();
+    assert!(body.contains(&row), "{body:#?}");
+    assert!(!body.iter().any(|(_, v)| v.contains("Not associated")), "{body:#?}");
 
-    // Not associated: no row.
+    // Not associated with either: no Policy Table row, and the no-table note.
     app.resources[1] = Box::new(table(Ok(Vec::new())));
-    assert!(!app.get_detail_lines().iter().any(|(k, _)| k == "Policy Table"));
+    app.set_detail_section(TgwAttachmentDetailSection::Overview as usize, &tx);
+    let body = app.get_detail_lines();
+    assert!(!body.iter().any(|(k, _)| k == "Policy Table"), "{body:#?}");
+    assert!(has(&body, "Route Table", "none — traffic from it matches no table"), "{body:#?}");
 }
 
 #[tokio::test]

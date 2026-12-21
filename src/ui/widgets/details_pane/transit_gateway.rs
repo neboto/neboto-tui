@@ -507,10 +507,10 @@ pub fn tgw_attachment_section_lines(
     account_id: Option<&str>,
     region: &str,
 ) -> Vec<(String, String)> {
-    // A policy table's rules pick the route table before the association's
-    // own does (policy-based routing, #461).
+    // A policy table's rules pick the route table its traffic is looked up
+    // in (policy-based routing, #461).
     let policy_row = || {
-        policy_table.map(|pt| ("Policy Table".to_string(), format!("{pt} — its rules pick the route table first")))
+        policy_table.map(|pt| ("Policy Table".to_string(), format!("{pt} — its rules pick the route table")))
     };
     match section {
         TgwAttachmentDetailSection::Overview => {
@@ -531,12 +531,17 @@ pub fn tgw_attachment_section_lines(
             // Routing: the question an attachment is usually opened for.
             rows.push((String::new(), String::new()));
             rows.push(("Routing".to_string(), String::new()));
-            rows.push((
-                "Route Table".to_string(),
-                att.association_route_table_id
-                    .clone()
-                    .unwrap_or_else(|| "none — traffic from it matches no table".to_string()),
-            ));
+            // An attachment has a route table or a policy table, not both: one
+            // steered by a policy table has no route table of its own, and
+            // "matches no table" would say the opposite of what happens.
+            match (&att.association_route_table_id, policy_table) {
+                (Some(rt), _) => rows.push(("Route Table".to_string(), rt.clone())),
+                (None, None) => rows.push((
+                    "Route Table".to_string(),
+                    "none — traffic from it matches no table".to_string(),
+                )),
+                (None, Some(_)) => {}
+            }
             rows.extend(policy_row());
             match detail {
                 None | Some(Lazy::Loading) => rows.push(("Propagates To".to_string(), "Loading…".to_string())),
@@ -576,10 +581,11 @@ pub fn tgw_attachment_section_lines(
                         rows.push(("Association State".to_string(), s.clone()));
                     }
                 }
-                None => rows.push((
+                None if policy_table.is_none() => rows.push((
                     "".to_string(),
                     "Not associated with a route table".to_string(),
                 )),
+                None => {}
             }
             rows.extend(policy_row());
             rows.push((String::new(), String::new()));
