@@ -173,6 +173,8 @@ pub struct LazyStore {
     // ── WAF ──────────────────────────────────────────────────────────────
     /// A Web ACL's aggregated sampled-request insights, keyed by ACL name.
     pub waf_insights: LazyMap<Box<crate::aws::services::waf::WafInsights>>,
+    /// A Web ACL's Bots section (top paths bots hit, last 7 days), keyed by ACL id.
+    pub waf_bot_traffic: LazyMap<crate::aws::services::waf::WafBotTraffic>,
     /// A Web ACL's rules / associated resources / logging, keyed by ACL id.
     pub waf_web_acl_details: LazyMap<Box<crate::aws::services::waf::WafWebAclDetail>>,
     /// A web ACL's Traffic section: the last 24 hours' totals, keyed by ACL id.

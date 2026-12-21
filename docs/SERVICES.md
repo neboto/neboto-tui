@@ -2269,7 +2269,18 @@ the service you're touching.
   `GetLoggingConfiguration`; S3/Firehose-only destinations explain instead) —
   a CLOUDFRONT-scope group lives in **us-east-1**, honoured by the
   `log_tail_region` override that `tail_logs_client()` applies to the tail,
-  reseed, and search paths.
+  reseed, and search paths. The **Bots** section (key 7, #352,
+  `lazy.waf_bot_traffic` keyed by ACL id) is one
+  `GetTopPathStatisticsByTraffic` over the last 7 days (the console's AI
+  traffic dashboard reaches back 14): top 25 paths with their top 3 bots,
+  and `TopCategories` grouped by `Source.BotCategory`, each category's top
+  paths as a share of *all* bot requests — the API gives no per-category
+  total, so don't sum them into one. One page: it's a top-N, and a
+  `NextMarker` only adds a "the console has the rest" note. It's free
+  outside CloudFront flat-rate plans; a plan without it answers
+  `WAFFeatureNotIncludedInPricingPlanException`, which renders as an
+  explanation (`WafBotTraffic::NotInPlan`), not an error. Whether it needs
+  Bot Control on the ACL is unverified: AWS's docs don't say.
 - **CloudFront** (`@cloudfront`) — four sub-tabs: **Distributions / Functions /
   Policies / OACs** (`CloudFrontView`, `JumpView::Cf`). Phase 0 fetches all
   cache / origin-request / response-headers policies (managed + custom) — they

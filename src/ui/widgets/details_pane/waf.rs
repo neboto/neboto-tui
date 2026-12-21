@@ -67,8 +67,10 @@ pub fn waf_web_acl_section_lines(
     traffic: Option<&Lazy<Box<WafTraffic>>>,
     detail: Option<&crate::lazy::Lazy<Box<crate::aws::services::waf::WafWebAclDetail>>>,
     insights: Option<&Lazy<Box<WafInsights>>>,
+    bots: Option<&Lazy<crate::aws::services::waf::WafBotTraffic>>,
 ) -> Vec<(String, String)> {
     match section {
+        WafWebAclDetailSection::Bots => waf_bot_traffic_lines(bots),
         WafWebAclDetailSection::Overview => waf_details_lines(acl),
         WafWebAclDetailSection::Traffic => waf_traffic_lines(traffic),
         WafWebAclDetailSection::Insights => waf_insights_lines(insights),
@@ -434,6 +436,90 @@ pub(super) fn waf_traffic_lines(traffic: Option<&Lazy<Box<WafTraffic>>>) -> Vec<
 
 pub(super) fn format_count(v: f64) -> String {
     crate::aws::metrics::fmt_count(v)
+}
+
+/// Paths this long or longer are cut, so the request and bot columns line up.
+const BOT_PATH_W: usize = 24;
+
+fn bot_path_cell(path: &str) -> String {
+    if path.chars().count() > BOT_PATH_W {
+        format!("{}…", path.chars().take(BOT_PATH_W - 1).collect::<String>())
+    } else {
+        path.to_string()
+    }
+}
+
+/// The Bots section (#352): which paths bots hit, which bots, and each bot
+/// category's top paths, over the last week.
+pub(super) fn waf_bot_traffic_lines(
+    state: Option<&Lazy<crate::aws::services::waf::WafBotTraffic>>,
+) -> Vec<(String, String)> {
+    use crate::aws::services::waf::{WafBotTraffic, BOT_TOP_PATHS, BOT_WINDOW_DAYS};
+    let mut rows = Vec::new();
+    let (total, paths, categories, more) = match state {
+        None | Some(Lazy::Loading) => return vec![("Bots".to_string(), "Loading…".to_string())],
+        Some(Lazy::Error(e)) => return error_rows(e),
+        Some(Lazy::Loaded(WafBotTraffic::NotInPlan)) => {
+            return vec![(
+                String::new(),
+                "AI traffic analysis isn't in this web ACL's CloudFront pricing plan".to_string(),
+            )];
+        }
+        Some(Lazy::Loaded(WafBotTraffic::Loaded { total, paths, categories, more })) => (total, paths, categories, more),
+    };
+    rows.push((format!("Bot Traffic — last {BOT_WINDOW_DAYS} days"), String::new()));
+    if *total <= 0 {
+        rows.push((String::new(), format!("No bot traffic in the last {BOT_WINDOW_DAYS} days")));
+        return rows;
+    }
+    rows.push(("Requests".to_string(), format!("{} from bots", format_count(*total as f64))));
+
+    if !categories.is_empty() {
+        rows.push((String::new(), String::new()));
+        rows.push(("By Category".to_string(), String::new()));
+        rows.push(("  · each category's top paths, as a share of all bot requests".to_string(), String::new()));
+        for (cat, top) in categories {
+            let v = top
+                .iter()
+                .map(|p| format!("{} {:.1}%", p.name, p.percentage))
+                .collect::<Vec<_>>()
+                .join(" · ");
+            rows.push((cat.clone(), v));
+        }
+    }
+
+    rows.push((String::new(), String::new()));
+    rows.push((format!("Top Paths ({})", paths.len()), String::new()));
+    rows.push((
+        format!("  {:<w$}  {:>8}  {:>6}  Top bots", "Path", "Requests", "Share", w = BOT_PATH_W),
+        String::new(),
+    ));
+    for p in paths {
+        let bots = p
+            .top_bots
+            .iter()
+            .map(|b| format!("{} {:.0}%", b.name, b.percentage))
+            .collect::<Vec<_>>()
+            .join(" · ");
+        rows.push((
+            format!(
+                "  {:<w$}  {:>8}  {:>5.1}%  {}",
+                bot_path_cell(&p.path),
+                format_count(p.requests as f64),
+                p.percentage,
+                bots,
+                w = BOT_PATH_W
+            ),
+            String::new(),
+        ));
+    }
+    if *more {
+        rows.push((
+            format!("  · the top {BOT_TOP_PATHS}; the console's AI traffic dashboard has the rest"),
+            String::new(),
+        ));
+    }
+    rows
 }
 
 pub(super) fn waf_insights_lines(

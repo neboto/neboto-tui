@@ -209,6 +209,7 @@ crate::sections! {
         Logging "Logging" => crate::app::App::trigger_waf_web_acl_detail_load,
         Traffic "Traffic" => crate::app::App::hook_waf_web_acl_traffic,
         Insights "Insights" => crate::app::App::hook_waf_web_acl_insights,
+        Bots "Bots" => crate::app::App::trigger_waf_bot_traffic_load,
     ]
 }
 
@@ -1005,6 +1006,116 @@ pub struct WafInsights {
     pub top_labels: Vec<WafInsightRow>,
 }
 
+
+// ── Bot traffic (AI traffic analysis, #352) ───────────────────────────────────
+
+/// How far back the Bots section looks. The console's AI traffic dashboard
+/// goes back 14 days; a week keeps the window inside it with room to spare.
+pub const BOT_WINDOW_DAYS: i64 = 7;
+/// Top paths asked for (the API allows 1–100) and bots per path (1–10).
+pub const BOT_TOP_PATHS: i32 = 25;
+const BOT_TOP_BOTS: i32 = 3;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct WafBotShare {
+    pub name: String,
+    pub requests: i64,
+    pub percentage: f64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct WafBotPath {
+    pub path: String,
+    pub requests: i64,
+    /// Of all bot requests in the window.
+    pub percentage: f64,
+    /// Of this path's requests, most first.
+    pub top_bots: Vec<WafBotShare>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum WafBotTraffic {
+    Loaded {
+        total: i64,
+        paths: Vec<WafBotPath>,
+        /// Category → its top paths (`name` is the path), in the API's order.
+        categories: Vec<(String, Vec<WafBotShare>)>,
+        /// More paths than [`BOT_TOP_PATHS`].
+        more: bool,
+    },
+    /// The web ACL's CloudFront flat-rate plan doesn't include it: expected
+    /// for a whole class of ACL, so it's an explanation, not an error.
+    NotInPlan,
+}
+
+impl WafBotTraffic {
+    pub fn from_sdk(
+        out: &aws_sdk_wafv2::operation::get_top_path_statistics_by_traffic::GetTopPathStatisticsByTrafficOutput,
+    ) -> Self {
+        let share = |name: &str, requests: i64, percentage: f64| WafBotShare { name: name.to_string(), requests, percentage };
+        let paths = out
+            .path_statistics()
+            .iter()
+            .map(|p| WafBotPath {
+                path: p.path().to_string(),
+                requests: p.request_count(),
+                percentage: p.percentage(),
+                top_bots: p.top_bots().iter().map(|b| share(b.bot_name(), b.request_count(), b.percentage())).collect(),
+            })
+            .collect();
+        let mut categories: Vec<(String, Vec<WafBotShare>)> = Vec::new();
+        for c in out.top_categories() {
+            let cat = c.source().and_then(|s| s.bot_category()).filter(|s| !s.is_empty()).unwrap_or("other");
+            let entry = share(c.path(), c.request_count(), c.percentage());
+            match categories.iter_mut().find(|(k, _)| k == cat) {
+                Some((_, v)) => v.push(entry),
+                None => categories.push((cat.to_string(), vec![entry])),
+            }
+        }
+        WafBotTraffic::Loaded {
+            total: out.total_request_count(),
+            paths,
+            categories,
+            more: out.next_marker().is_some_and(|m| !m.is_empty()),
+        }
+    }
+}
+
+/// `GetTopPathStatisticsByTraffic` over the last [`BOT_WINDOW_DAYS`]: the
+/// top paths bots hit, each with its top bots, and each bot category's top
+/// paths. One page — it's a top-N, not a list to walk.
+pub async fn fetch_bot_traffic(
+    client: WafClient,
+    web_acl_arn: String,
+    scope: WafScope,
+) -> std::result::Result<WafBotTraffic, String> {
+    use aws_sdk_wafv2::primitives::DateTime as WafDateTime;
+    let end = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let window = aws_sdk_wafv2::types::TimeWindow::builder()
+        .start_time(WafDateTime::from_secs(end - BOT_WINDOW_DAYS * 86_400))
+        .end_time(WafDateTime::from_secs(end))
+        .build()
+        .map_err(|e| e.to_string())?;
+    match client
+        .get_top_path_statistics_by_traffic()
+        .web_acl_arn(web_acl_arn)
+        .scope(scope.sdk_scope())
+        .time_window(window)
+        .limit(BOT_TOP_PATHS)
+        .number_of_top_traffic_bots_per_path(BOT_TOP_BOTS)
+        .send()
+        .await
+    {
+        Ok(out) => Ok(WafBotTraffic::from_sdk(&out)),
+        Err(e) if e.as_service_error().is_some_and(|s| s.is_waf_feature_not_included_in_pricing_plan_exception()) => {
+            Ok(WafBotTraffic::NotInPlan)
+        }
+        Err(e) => Err(crate::error::sdk_error_message(&e)),
+    }
+}
 
 #[derive(Default)]
 struct InsightAgg(HashMap<String, (u64, u64)>);
