@@ -346,7 +346,7 @@ macro_rules! sub_tab_table {
             ECS => ecs_view: EcsView [Clusters, Services, TaskDefinitions, Tasks],
             IdentityCenter => ic_view: IcView [Instance, PermissionSets, Users, Groups, Applications],
             VPC => vpc_view: VpcView [Vpcs, Subnets, Routing, Gateways, Peering, SecurityGroups, NetworkAcls, Endpoints, VpnConnections, DhcpOptions],
-            TransitGateway => tgw_view: TgwView [TransitGateways, Attachments, RouteTables],
+            TransitGateway => tgw_view: TgwView [TransitGateways, Attachments, RouteTables, PolicyTables],
             Route53Resolver => resolver_view: ResolverView [Endpoints, Rules],
             DirectConnect => dx_view: DxView [Connections, VirtualInterfaces, Lags, Gateways],
             ApiGateway => apigw_view: ApiGatewayView [RestApis, HttpApis, CustomDomains, UsagePlans, VpcLinks],
@@ -452,14 +452,16 @@ impl DxView {
 pub enum TgwView {
     TransitGateways,
     Attachments,
-    RouteTables}
+    RouteTables,
+    PolicyTables}
 
 impl TgwView {
     pub fn resource_type_filter(&self) -> &'static str {
         match self {
             TgwView::TransitGateways => "Transit Gateway",
             TgwView::Attachments => "TGW Attachment",
-            TgwView::RouteTables => "TGW Route Table"}
+            TgwView::RouteTables => "TGW Route Table",
+            TgwView::PolicyTables => "TGW Policy Table"}
     }
 }
 
@@ -6171,19 +6173,26 @@ impl App {
                     self.update_search();
                     return Ok(());
                 }
+                KeyCode::Char('4') => {
+                    self.tgw_view = TgwView::PolicyTables;
+                    self.update_search();
+                    return Ok(());
+                }
                 KeyCode::Tab => {
                     self.tgw_view = match self.tgw_view {
                         TgwView::TransitGateways => TgwView::Attachments,
                         TgwView::Attachments => TgwView::RouteTables,
-                        TgwView::RouteTables => TgwView::TransitGateways};
+                        TgwView::RouteTables => TgwView::PolicyTables,
+                        TgwView::PolicyTables => TgwView::TransitGateways};
                     self.update_search();
                     return Ok(());
                 }
                 KeyCode::BackTab => {
                     self.tgw_view = match self.tgw_view {
-                        TgwView::TransitGateways => TgwView::RouteTables,
+                        TgwView::TransitGateways => TgwView::PolicyTables,
                         TgwView::Attachments => TgwView::TransitGateways,
-                        TgwView::RouteTables => TgwView::Attachments};
+                        TgwView::RouteTables => TgwView::Attachments,
+                        TgwView::PolicyTables => TgwView::RouteTables};
                     self.update_search();
                     return Ok(());
                 }
@@ -13209,6 +13218,27 @@ impl App {
                     crate::aws::services::transit_gateway::fetch_tgw_route_table_propagations(client, id)
                         .await
                         .map_err(|e| format!("Propagations unavailable: {}", e))
+                },
+            );
+        }
+    }
+
+    /// The selected TGW policy table's rules (#461).
+    pub(crate) fn trigger_tgw_policy_rules_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        if let Some(pt) = self.get_selected_resource().and_then(|r| {
+            r.as_any()
+                .downcast_ref::<crate::aws::services::transit_gateway::TgwPolicyTable>()
+        }) {
+            let id = pt.id.clone();
+            let client = self.aws_clients.ec2_client();
+            self.trigger_lazy(
+                |app| &mut app.lazy.tgw_policy_rules,
+                id.clone(),
+                event_tx,
+                async move {
+                    crate::aws::services::transit_gateway::fetch_tgw_policy_rules(client, id)
+                        .await
+                        .map_err(|e| format!("Rules unavailable: {}", e))
                 },
             );
         }
@@ -28611,10 +28641,19 @@ impl App {
                 .as_any()
                 .downcast_ref::<crate::aws::services::transit_gateway::TgwAttachment>()
             {
+                // A policy table associated with it, from the loaded list —
+                // associations come with the tables, so no extra fetch.
+                let policy_table = self
+                    .resources
+                    .iter()
+                    .filter_map(|r| r.as_any().downcast_ref::<crate::aws::services::transit_gateway::TgwPolicyTable>())
+                    .find(|pt| pt.associated().iter().any(|a| a.attachment_id == att.id))
+                    .map(|pt| pt.id.as_str());
                 return crate::ui::widgets::details_pane::tgw_attachment_section_lines(
                     att,
                     crate::aws::services::transit_gateway::TgwAttachmentDetailSection::from_index(self.detail_section_idx),
                     self.lazy.tgw_attachment_detail.get(&att.id),
+                    policy_table,
                     self.account_id.as_deref(),
                     self.current_region.as_str(),
                 );
@@ -30151,6 +30190,16 @@ impl App {
                     self.lazy.tgw_routes.get(&rt.id),
                     self.lazy.tgw_route_table_propagations.get(&rt.id),
                     &associated,
+                );
+            }
+            if let Some(pt) = resource
+                .as_any()
+                .downcast_ref::<crate::aws::services::transit_gateway::TgwPolicyTable>()
+            {
+                return crate::ui::widgets::details_pane::tgw_policy_table_section_lines(
+                    pt,
+                    crate::aws::services::transit_gateway::TgwPolicyTableDetailSection::from_index(self.detail_section_idx),
+                    self.lazy.tgw_policy_rules.get(&pt.id),
                 );
             }
             if let Some(ep) = resource

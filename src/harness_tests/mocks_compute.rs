@@ -280,6 +280,17 @@ pub(super) fn mocks() -> Vec<Mock> {
         ),
         (
             ServiceType::TransitGateway,
+            "TgwPolicyTable",
+            Box::new(svc::transit_gateway::TgwPolicyTable::from_sdk(
+                &aws_sdk_ec2::types::TransitGatewayPolicyTable::builder()
+                    .transit_gateway_policy_table_id("tgw-ptb-0123456789abcdef0")
+                    .transit_gateway_id("tgw-0123456789abcdef0")
+                    .build(),
+                Ok(Vec::new()),
+            )),
+        ),
+        (
+            ServiceType::TransitGateway,
             "TransitGateway",
             Box::new(svc::transit_gateway::TransitGateway::from_sdk(
                 &aws_sdk_ec2::types::TransitGateway::builder()

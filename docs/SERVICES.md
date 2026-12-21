@@ -3692,7 +3692,8 @@ the service you're touching.
   (`JumpView::Dx`/`JumpView::Tgw`). Gateways have **no CloudWatch metrics** —
   traffic lives on the VIFs (`m` on a VIF) and the physical connection.
 - **Transit Gateway** (`@tgw`, `transit_gateway.rs`) — reuses the EC2 client;
-  gateways, attachments and route tables are one list across three sub-tabs,
+  gateways, attachments, route tables and policy tables are one list across
+  four sub-tabs,
   tags inline. Route-table **routes** are lazy `SearchTransitGatewayRoutes`,
   which can't list without a filter (we filter `state=active,blackhole`) and
   **can't page**: one call returns at most `TGW_ROUTES_MAX` (1000) and only
@@ -3727,6 +3728,19 @@ the service you're touching.
   one line what's missing (no note on the Overview — the tabs carry it), and
   auto-accept reads as the owner's setting, not a ⚠. Naming the RAM share
   would cost a `ram:ListResources` call and isn't done.
+  **Policy tables** (tab 4, #461) are policy-based routing: an associated
+  attachment's traffic is matched against the table's rules (source /
+  destination CIDR and port, protocol, or metadata), and the first match
+  picks the route table it's looked up in. The SDK has had these calls
+  since the Cloud WAN peering launch; PBR's GA added none (checked through
+  `aws-sdk-ec2` 1.291.0). Associations are fetched **with the list**, one
+  `GetTransitGatewayPolicyTableAssociations` per table (a handful per
+  gateway), so an attachment's pane can say a policy table steers it
+  without a fetch of its own; a failed one stays on the table and renders
+  inline. Rules are lazy and sorted by rule number numerically (they're
+  strings, and the API promises no order). A rule line keeps the target
+  route table its **first** id token, so ⏎ jumps there, not elsewhere.
+  `tgw-ptb-` ids need their classifier arm before the bare `tgw-` one.
 
 - **Cost drill-down & periods** (`@cost`, `cost.rs`; moved from CLAUDE.md) — the
   drill-down (Breakdown/Regions/Forecast) is fetched over the **active period's

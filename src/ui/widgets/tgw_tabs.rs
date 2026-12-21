@@ -8,6 +8,7 @@ pub fn render_tgw_tabs(app: &App, area: Rect, frame: &mut Frame) {
         ('1', "Transit Gateways", v == TgwView::TransitGateways),
         ('2', "Attachments", v == TgwView::Attachments),
         ('3', "Route Tables", v == TgwView::RouteTables),
+        ('4', "Policy Tables", v == TgwView::PolicyTables),
     ];
     render_subtab_bar(app, area, frame, &tabs);
 }
