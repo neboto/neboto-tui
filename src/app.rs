@@ -30271,6 +30271,7 @@ impl App {
                     self.lazy.waf_traffic.get(&acl.id),
                     self.lazy.waf_web_acl_details.get(&acl.id),
                     self.lazy.waf_insights.get(&acl.name),
+                    self.lazy.waf_bot_traffic.get(&acl.id),
                 );
             }
             if let Some(s) = resource
@@ -34636,6 +34637,26 @@ impl App {
             return true;
         }
         false
+    }
+
+    /// The Web ACL Bots section (`GetTopPathStatisticsByTraffic`, #352), keyed
+    /// by ACL id, with the scope's client like Insights.
+    pub(crate) fn trigger_waf_bot_traffic_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        let Some(acl) = self
+            .get_selected_resource()
+            .and_then(|r| r.as_any().downcast_ref::<crate::aws::services::waf::WafWebAcl>())
+        else {
+            return;
+        };
+        let (arn, id) = (acl.arn.clone(), acl.id.clone());
+        let scope = self.waf_scope;
+        let client = match scope {
+            WafScope::CloudFront => self.aws_clients.wafv2_cloudfront_client(),
+            WafScope::Regional => self.aws_clients.wafv2_client(),
+        };
+        self.trigger_lazy(|app| &mut app.lazy.waf_bot_traffic, id, event_tx, async move {
+            crate::aws::services::waf::fetch_bot_traffic(client, arn, scope).await
+        });
     }
 
     /// Lazy-load the Web ACL Insights section (aggregated sampled requests) on
