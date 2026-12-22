@@ -17830,6 +17830,36 @@ impl App {
         }
     }
 
+    pub(crate) fn trigger_ddb_kinesis_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        if let Some(t) = self.selected_ddb_table() {
+            let table = t.name.clone();
+            let client = self.aws_clients.dynamodb_client();
+            self.trigger_lazy(|app| &mut app.lazy.ddb_kinesis, table.clone(), event_tx, async move {
+                crate::aws::services::dynamodb::fetch_ddb_kinesis(client, table).await
+            });
+        }
+    }
+
+    pub(crate) fn trigger_ddb_insights_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        if let Some(t) = self.selected_ddb_table() {
+            let table = t.name.clone();
+            let client = self.aws_clients.dynamodb_client();
+            self.trigger_lazy(|app| &mut app.lazy.ddb_insights, table.clone(), event_tx, async move {
+                crate::aws::services::dynamodb::fetch_ddb_insights(client, table).await
+            });
+        }
+    }
+
+    pub(crate) fn trigger_ddb_policy_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        if let Some(t) = self.selected_ddb_table() {
+            let (table, arn) = (t.name.clone(), t.arn.clone());
+            let client = self.aws_clients.dynamodb_client();
+            self.trigger_lazy(|app| &mut app.lazy.ddb_policy, table, event_tx, async move {
+                crate::aws::services::dynamodb::fetch_ddb_policy(client, arn).await
+            });
+        }
+    }
+
     pub(crate) fn trigger_ddb_tags_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
         if let Some(t) = self.selected_ddb_table() {
             let (table, arn) = (t.name.clone(), t.arn.clone());
@@ -28888,13 +28918,19 @@ impl App {
                 .as_any()
                 .downcast_ref::<crate::aws::services::dynamodb::DdbTable>()
             {
+                let n = &table.name;
                 return crate::ui::widgets::details_pane::ddb_table_section_lines(
                     table,
                     crate::aws::services::dynamodb::DdbTableDetailSection::from_index(self.detail_section_idx),
-                    self.lazy.ddb_ttl.get(&table.name),
-                    self.lazy.ddb_pitr.get(&table.name),
-                    self.lazy.ddb_backups.get(&table.name),
-                    self.lazy.ddb_tags.get(&table.name),
+                    &crate::ui::widgets::details_pane::DdbLazy {
+                        ttl: self.lazy.ddb_ttl.get(n),
+                        pitr: self.lazy.ddb_pitr.get(n),
+                        backups: self.lazy.ddb_backups.get(n),
+                        tags: self.lazy.ddb_tags.get(n),
+                        kinesis: self.lazy.ddb_kinesis.get(n),
+                        insights: self.lazy.ddb_insights.get(n),
+                        policy: self.lazy.ddb_policy.get(n),
+                    },
                 );
             }
             if let Some(conn) = resource

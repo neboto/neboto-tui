@@ -49,6 +49,7 @@ mod rds_pi_test;
 mod cfn_alias_test;
 mod tgw_policy_table_test;
 mod waf_bot_traffic_test;
+mod ddb_depth_test;
 mod rds_proxy_test;
 mod privatelink_test;
 mod dms_test;

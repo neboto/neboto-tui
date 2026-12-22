@@ -3864,6 +3864,14 @@ fn arn_jump_target(arn: &str) -> Option<crate::app::JumpTarget> {
                 )
             })
         }
+        // `stream/<name>`: stream rows are keyed by name. A consumer ARN
+        // (`stream/<name>/consumer/…`) isn't a stream.
+        "kinesis" => match resource.strip_prefix("stream/") {
+            Some(name) if !name.contains('/') => {
+                mk(ServiceType::Kinesis, JumpView::Kinesis(crate::app::KinesisView::Streams), name)
+            }
+            _ => None,
+        },
         "sqs" => mk(ServiceType::Messaging, JumpView::Msg(MsgView::Queues), resource),
         "sns" => mk(ServiceType::Messaging, JumpView::Msg(MsgView::Topics), resource),
         "cloudfront" => {
