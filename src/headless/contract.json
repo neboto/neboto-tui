@@ -789,6 +789,9 @@
       "Indexes",
       "Capacity",
       "Backups",
+      "Streams",
+      "Insights",
+      "Policy",
       "Tags"
     ],
     "EBS Snapshot": [

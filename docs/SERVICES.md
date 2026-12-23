@@ -909,6 +909,16 @@ the service you're touching.
   Backups section adds `ListBackups` (newest 50, `LastEvaluatedBackupArn`
   paging). `ListGlobalTables` is skipped: it is the legacy 2017 API and
   v2 tables show up in `Replicas` anyway.
+  The replicas group opens with **Consistency** from `MultiRegionConsistency`
+  (no call): unset reads EVENTUAL, which is the API's documented default,
+  and an MRSC table's `GlobalTableWitnesses` list as `witness` rows. Three
+  lazy sections, one call each: **Streams** (the table's own stream, then
+  `DescribeKinesisStreamingDestination`; a stream ARN jumps to `@kinesis`),
+  **Insights** (`ListContributorInsights` with the table name: the table and
+  every GSI get a row, and one with no entry reads DISABLED, since an index
+  that never had it gets no entry) and **Policy** (`GetResourcePolicy`;
+  `PolicyNotFoundException` is the normal case and reads "No resource-based
+  policy", not an error).
 - **DynamoDB item browser** (`o`, `i` until v0.15; `ddb_item_browser.rs`; the language is
   `dynamodb/query.rs`) — one query line, compiled per keystroke into a Query
   or a Scan; the plan line under it shows which and why. Things the API

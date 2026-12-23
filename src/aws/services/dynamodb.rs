@@ -214,6 +214,10 @@ pub struct DdbTable {
     pub stream_view_type: Option<String>,
     pub created: Option<String>,
     pub replicas: Vec<DdbReplica>,
+    /// `MultiRegionConsistency` (EVENTUAL / STRONG) for a global table.
+    pub consistency: Option<String>,
+    /// An MRSC global table's witness Regions: (region, status).
+    pub witnesses: Vec<(String, String)>,
     pub tags: HashMap<String, String>,
 }
 
@@ -346,6 +350,17 @@ impl DdbTable {
                         .unwrap_or_default(),
                 })
                 .collect(),
+            consistency: t.multi_region_consistency().map(|c| c.as_str().to_string()),
+            witnesses: t
+                .global_table_witnesses()
+                .iter()
+                .map(|w| {
+                    (
+                        w.region_name().unwrap_or_default().to_string(),
+                        w.witness_status().map(|s| s.as_str().to_string()).unwrap_or_default(),
+                    )
+                })
+                .collect(),
             tags: HashMap::new(),
         }
     }
@@ -378,6 +393,9 @@ crate::sections! {
         Indexes "Indexes",
         Capacity "Capacity",
         Backups "Backups" => crate::app::App::trigger_ddb_backups_load,
+        Streams "Streams" => crate::app::App::trigger_ddb_kinesis_load,
+        Insights "Insights" => crate::app::App::trigger_ddb_insights_load,
+        Policy "Policy" => crate::app::App::trigger_ddb_policy_load,
         Tags "Tags" => crate::app::App::trigger_ddb_tags_load,
     ]
 }
@@ -447,6 +465,87 @@ impl Resource for DdbTable {
     }
     fn as_any(&self) -> &dyn Any {
         self
+    }
+}
+
+// ── Streams, Contributor Insights, resource policy (#403) ─────────────────────
+
+/// One Kinesis Data Streams destination (change data capture).
+#[derive(Debug, Clone, PartialEq)]
+pub struct DdbKinesisDestination {
+    pub stream_arn: String,
+    pub status: String,
+    /// Why a destination isn't active, when AWS says.
+    pub detail: String,
+    /// `MILLISECOND` / `MICROSECOND`.
+    pub precision: String,
+}
+
+pub async fn fetch_ddb_kinesis(client: DdbClient, table: String) -> std::result::Result<Vec<DdbKinesisDestination>, String> {
+    let out = client
+        .describe_kinesis_streaming_destination()
+        .table_name(&table)
+        .send()
+        .await
+        .map_err(|e| crate::error::sdk_error_message(&e))?;
+    Ok(out
+        .kinesis_data_stream_destinations()
+        .iter()
+        .map(|d| DdbKinesisDestination {
+            stream_arn: d.stream_arn().unwrap_or_default().to_string(),
+            status: d.destination_status().map(|s| s.as_str().to_string()).unwrap_or_default(),
+            detail: d.destination_status_description().unwrap_or_default().to_string(),
+            precision: d
+                .approximate_creation_date_time_precision()
+                .map(|p| p.as_str().to_string())
+                .unwrap_or_default(),
+        })
+        .collect())
+}
+
+/// Contributor Insights on the table (`index: None`) or one of its indexes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DdbInsights {
+    pub index: Option<String>,
+    /// ENABLED / DISABLED / ENABLING / DISABLING / FAILED.
+    pub status: String,
+    /// `ACCESSED_AND_THROTTLED_KEYS` / `THROTTLED_KEYS`.
+    pub mode: String,
+}
+
+/// `ListContributorInsights` for one table: an entry for the table and each
+/// index it has been set on. An index with no entry has never had it.
+pub async fn fetch_ddb_insights(client: DdbClient, table: String) -> std::result::Result<Vec<DdbInsights>, String> {
+    let mut out = Vec::new();
+    let mut token: Option<String> = None;
+    loop {
+        let resp = client
+            .list_contributor_insights()
+            .table_name(&table)
+            .set_next_token(token.clone())
+            .send()
+            .await
+            .map_err(|e| crate::error::sdk_error_message(&e))?;
+        out.extend(resp.contributor_insights_summaries().iter().map(|c| DdbInsights {
+            index: c.index_name().filter(|i| !i.is_empty()).map(str::to_string),
+            status: c.contributor_insights_status().map(|s| s.as_str().to_string()).unwrap_or_default(),
+            mode: c.contributor_insights_mode().map(|m| m.as_str().to_string()).unwrap_or_default(),
+        }));
+        token = crate::aws::pagination::next_page_token(resp.next_token(), &token);
+        if token.is_none() {
+            break;
+        }
+    }
+    Ok(out)
+}
+
+/// The table's resource-based policy; `None` when it has none
+/// (`PolicyNotFoundException`, the normal case).
+pub async fn fetch_ddb_policy(client: DdbClient, arn: String) -> std::result::Result<Option<String>, String> {
+    match client.get_resource_policy().resource_arn(arn).send().await {
+        Ok(out) => Ok(out.policy().filter(|p| !p.is_empty()).map(str::to_string)),
+        Err(e) if e.as_service_error().is_some_and(|s| s.is_policy_not_found_exception()) => Ok(None),
+        Err(e) => Err(crate::error::sdk_error_message(&e)),
     }
 }
 
@@ -608,6 +707,8 @@ impl DdbTable {
             stream_view_type: None,
             created: None,
             replicas: Vec::new(),
+            consistency: None,
+            witnesses: Vec::new(),
             tags: HashMap::new(),
         }
     }

@@ -772,6 +772,12 @@ pub struct LazyStore {
     pub ddb_pitr: LazyMap<crate::aws::services::dynamodb::DdbPitr>,
     /// A table's backups, newest first, keyed by table name.
     pub ddb_backups: LazyMap<Vec<crate::aws::services::dynamodb::DdbBackup>>,
+    /// A table's Kinesis Data Streams destinations (Streams section), keyed by table name.
+    pub ddb_kinesis: LazyMap<Vec<crate::aws::services::dynamodb::DdbKinesisDestination>>,
+    /// A table's Contributor Insights per table / index, keyed by table name.
+    pub ddb_insights: LazyMap<Vec<crate::aws::services::dynamodb::DdbInsights>>,
+    /// A table's resource-based policy (`None`: it has none), keyed by table name.
+    pub ddb_policy: LazyMap<Option<String>>,
     /// A table's tags, keyed by table name.
     pub ddb_tags: LazyMap<HashMap<String, String>>,
 

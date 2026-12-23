@@ -62,15 +62,24 @@ pub(super) fn render_ddb_table_split(app: &App, table: &DdbTable, area: Rect, fr
     render_split_section_body(app, chunks[4], frame);
 }
 
-pub fn ddb_table_section_lines(
-    table: &DdbTable,
-    section: DdbTableDetailSection,
-    ttl: Option<&crate::lazy::Lazy<(bool, Option<String>)>>,
-    pitr: Option<&crate::lazy::Lazy<crate::aws::services::dynamodb::DdbPitr>>,
-    backups: Option<&crate::lazy::Lazy<Vec<crate::aws::services::dynamodb::DdbBackup>>>,
-    tags: Option<&crate::lazy::Lazy<std::collections::HashMap<String, String>>>,
-) -> Vec<(String, String)> {
+/// A table's lazy results, one per section that fetches.
+#[derive(Default)]
+pub struct DdbLazy<'a> {
+    pub ttl: Option<&'a crate::lazy::Lazy<(bool, Option<String>)>>,
+    pub pitr: Option<&'a crate::lazy::Lazy<crate::aws::services::dynamodb::DdbPitr>>,
+    pub backups: Option<&'a crate::lazy::Lazy<Vec<crate::aws::services::dynamodb::DdbBackup>>>,
+    pub tags: Option<&'a crate::lazy::Lazy<std::collections::HashMap<String, String>>>,
+    pub kinesis: Option<&'a crate::lazy::Lazy<Vec<crate::aws::services::dynamodb::DdbKinesisDestination>>>,
+    pub insights: Option<&'a crate::lazy::Lazy<Vec<crate::aws::services::dynamodb::DdbInsights>>>,
+    pub policy: Option<&'a crate::lazy::Lazy<Option<String>>>,
+}
+
+pub fn ddb_table_section_lines(table: &DdbTable, section: DdbTableDetailSection, lz: &DdbLazy) -> Vec<(String, String)> {
+    let DdbLazy { ttl, pitr, backups, tags, .. } = *lz;
     match section {
+        DdbTableDetailSection::Streams => ddb_streams_lines(table, lz.kinesis),
+        DdbTableDetailSection::Insights => ddb_insights_lines(table, lz.insights),
+        DdbTableDetailSection::Policy => ddb_policy_lines(lz.policy),
         DdbTableDetailSection::Overview => {
             let mut rows = vec![
                 ("Name".to_string(), table.name.clone()),
@@ -120,8 +129,13 @@ pub fn ddb_table_section_lines(
             if !table.replicas.is_empty() {
                 rows.push((String::new(), String::new()));
                 rows.push((format!("Global table replicas ({})", table.replicas.len()), String::new()));
+                rows.push(("Consistency".to_string(), consistency_summary(table.consistency.as_deref())));
                 for r in &table.replicas {
                     rows.push((format!("  {}", r.region), replica_summary(r)));
+                }
+                for (region, status) in &table.witnesses {
+                    let status = if status.is_empty() { "—" } else { status };
+                    rows.push((format!("  {region}"), format!("witness  ·  {status}")));
                 }
                 rows.push((String::new(), String::new()));
             }
@@ -289,6 +303,125 @@ pub fn ddb_table_section_lines(
     }
 }
 
+/// What a global table's consistency mode means for a write (#403). An
+/// unset mode is EVENTUAL, per the API.
+fn consistency_summary(mode: Option<&str>) -> String {
+    match mode {
+        Some("STRONG") => "STRONG — a write is in another Region before it returns (RPO zero)".to_string(),
+        Some("EVENTUAL") | None => {
+            "EVENTUAL — replicas catch up asynchronously, so a Region outage can lose the latest writes".to_string()
+        }
+        Some(other) => other.to_string(),
+    }
+}
+
+/// Streams: the table's own DynamoDB stream, then its Kinesis Data Streams
+/// destinations (change data capture).
+fn ddb_streams_lines(
+    table: &DdbTable,
+    kinesis: Option<&crate::lazy::Lazy<Vec<crate::aws::services::dynamodb::DdbKinesisDestination>>>,
+) -> Vec<(String, String)> {
+    let mut rows = vec![("DynamoDB Stream".to_string(), String::new())];
+    rows.push((
+        "Status".to_string(),
+        if table.stream_enabled { "enabled".to_string() } else { "disabled".to_string() },
+    ));
+    if table.stream_enabled {
+        rows.push(("View Type".to_string(), table.stream_view_type.clone().unwrap_or_else(|| "—".to_string())));
+    }
+    rows.push((String::new(), String::new()));
+    match kinesis {
+        None | Some(crate::lazy::Lazy::Loading) => {
+            rows.push(("Kinesis Data Streams".to_string(), String::new()));
+            rows.push((String::new(), "Loading…".to_string()));
+        }
+        Some(crate::lazy::Lazy::Error(e)) => {
+            rows.push(("Kinesis Data Streams".to_string(), String::new()));
+            rows.extend(error_rows(e));
+        }
+        Some(crate::lazy::Lazy::Loaded(list)) => {
+            rows.push((format!("Kinesis Data Streams ({})", list.len()), String::new()));
+            if list.is_empty() {
+                rows.push((String::new(), "None — changes go to no Kinesis stream".to_string()));
+            }
+            for d in list {
+                rows.push((String::new(), String::new()));
+                rows.push(("Stream".to_string(), d.stream_arn.clone()));
+                rows.push(("Status".to_string(), if d.status.is_empty() { "—".to_string() } else { d.status.clone() }));
+                if !d.detail.is_empty() {
+                    rows.push(("Detail".to_string(), d.detail.clone()));
+                }
+                if !d.precision.is_empty() {
+                    rows.push(("Timestamps".to_string(), d.precision.to_lowercase()));
+                }
+            }
+        }
+    }
+    rows
+}
+
+fn insights_mode(mode: &str) -> &str {
+    match mode {
+        "ACCESSED_AND_THROTTLED_KEYS" => "most-accessed and throttled keys",
+        "THROTTLED_KEYS" => "throttled keys only",
+        other => other,
+    }
+}
+
+/// Contributor Insights on the table and each index. One with no entry has
+/// never had it turned on, which reads the same as DISABLED.
+fn ddb_insights_lines(
+    table: &DdbTable,
+    state: Option<&crate::lazy::Lazy<Vec<crate::aws::services::dynamodb::DdbInsights>>>,
+) -> Vec<(String, String)> {
+    let list = match state {
+        None | Some(crate::lazy::Lazy::Loading) => return vec![("Contributor Insights".to_string(), "Loading…".to_string())],
+        Some(crate::lazy::Lazy::Error(e)) => return error_rows(e),
+        Some(crate::lazy::Lazy::Loaded(l)) => l,
+    };
+    let mut rows = vec![("Contributor Insights".to_string(), String::new())];
+    rows.push(("  · a CloudWatch rule per table or index: its most-used keys".to_string(), String::new()));
+    let line = |index: Option<&str>| -> String {
+        match list.iter().find(|c| c.index.as_deref() == index) {
+            Some(c) if c.status == "ENABLED" && !c.mode.is_empty() => format!("ENABLED  ·  {}", insights_mode(&c.mode)),
+            Some(c) if !c.status.is_empty() => c.status.clone(),
+            _ => "DISABLED".to_string(),
+        }
+    };
+    rows.push(("Table".to_string(), line(None)));
+    let names: Vec<&str> = table.gsis.iter().map(|g| g.name.as_str()).collect();
+    for name in &names {
+        rows.push((format!("  {name}"), line(Some(name))));
+    }
+    // Entries for indexes DescribeTable no longer lists (dropped since).
+    for c in list {
+        if let Some(i) = &c.index {
+            if !names.contains(&i.as_str()) {
+                rows.push((format!("  {i}"), line(Some(i))));
+            }
+        }
+    }
+    rows
+}
+
+/// The table's resource-based policy, pretty-printed (rendered as JSON).
+fn ddb_policy_lines(state: Option<&crate::lazy::Lazy<Option<String>>>) -> Vec<(String, String)> {
+    match state {
+        None | Some(crate::lazy::Lazy::Loading) => vec![("Policy".to_string(), "Loading…".to_string())],
+        Some(crate::lazy::Lazy::Error(e)) => error_rows(e),
+        Some(crate::lazy::Lazy::Loaded(None)) => {
+            vec![(String::new(), "No resource-based policy — IAM policies alone decide access".to_string())]
+        }
+        Some(crate::lazy::Lazy::Loaded(Some(p))) => serde_json::from_str::<serde_json::Value>(p)
+            .ok()
+            .and_then(|v| serde_json::to_string_pretty(&v).ok())
+            .unwrap_or_else(|| p.clone())
+            .lines()
+            .map(|l| (format!(" {l}"), String::new()))
+            .collect(),
+    }
+}
+
 /// One line for the Overview's PITR row.
 fn pitr_summary(p: &crate::aws::services::dynamodb::DdbPitr) -> String {
     if !p.enabled {
@@ -333,7 +466,7 @@ mod ddb_pitr_tests {
         p: Option<&Lazy<DdbPitr>>,
         b: Option<&Lazy<Vec<DdbBackup>>>,
     ) -> Vec<(String, String)> {
-        ddb_table_section_lines(t, s, None, p, b, None)
+        ddb_table_section_lines(t, s, &DdbLazy { pitr: p, backups: b, ..Default::default() })
     }
 
     fn val<'a>(r: &'a [(String, String)], k: &str) -> Option<&'a str> {
