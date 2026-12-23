@@ -305,5 +305,57 @@ pub(super) fn mocks() -> Vec<Mock> {
                 &HashMap::new(),
             )),
         ),
+        (
+            ServiceType::Workspaces,
+            "WorkSpaces Directory",
+            Box::new(svc::workspaces::WorkspaceDirectory::from_sdk(
+                &aws_sdk_workspaces::types::WorkspaceDirectory::builder().directory_id("d-mock012345").build(),
+            )),
+        ),
+        (
+            ServiceType::Workspaces,
+            "WorkSpaces Pool",
+            Box::new(svc::workspaces::WorkspacesPool::from_sdk(
+                &aws_sdk_workspaces::types::WorkspacesPool::builder()
+                    .pool_id("wspool-mock0123")
+                    .pool_arn("arn:aws:workspaces:us-east-1:123456789012:workspacespool/wspool-mock0123")
+                    .pool_name("mock-pool")
+                    .state(aws_sdk_workspaces::types::WorkspacesPoolState::Running)
+                    .created_at(aws_smithy_types::DateTime::from_secs(0))
+                    .bundle_id("wsb-mock0123")
+                    .directory_id("d-mock012345")
+                    .running_mode(aws_sdk_workspaces::types::PoolsRunningMode::AutoStop)
+                    .build()
+                    .unwrap(),
+            )),
+        ),
+        (
+            ServiceType::Workspaces,
+            "WorkSpaces Image",
+            Box::new(svc::workspaces::WorkspaceImage::from_sdk(
+                &aws_sdk_workspaces::types::WorkspaceImage::builder().image_id("wsi-mock0123").build(),
+            )),
+        ),
+        (
+            ServiceType::Workspaces,
+            "WorkSpaces Bundle",
+            Box::new(svc::workspaces::WorkspaceBundle::from_sdk(
+                &aws_sdk_workspaces::types::WorkspaceBundle::builder().bundle_id("wsb-mock0123").build(),
+            )),
+        ),
+        (
+            ServiceType::Workspaces,
+            "WorkSpaces IP Group",
+            Box::new(svc::workspaces::WorkspacesIpGroup::from_sdk(
+                &aws_sdk_workspaces::types::WorkspacesIpGroup::builder().group_id("wsipg-mock0123").build(),
+            )),
+        ),
+        (
+            ServiceType::Workspaces,
+            "WorkSpaces Connection Alias",
+            Box::new(svc::workspaces::ConnectionAlias::from_sdk(
+                &aws_sdk_workspaces::types::ConnectionAlias::builder().alias_id("wsca-mock0123").build(),
+            )),
+        ),
     ]
 }

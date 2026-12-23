@@ -63,6 +63,7 @@ use ui::widgets::{
     xray_tabs, changes_tabs,
     datasync_tabs,
     mq_tabs,
+    workspaces_tabs,
     apiportal_tabs,
     dms_tabs,
     docdb_tabs,
@@ -480,6 +481,9 @@ fn render_app(app: &App, frame: &mut ratatui::Frame) {
             }
             Some(ServiceType::Mq) => {
                 mq_tabs::render_mq_tabs(app, sub_tabs_area, frame);
+            }
+            Some(ServiceType::Workspaces) => {
+                workspaces_tabs::render_workspaces_tabs(app, sub_tabs_area, frame);
             }
             Some(ServiceType::ApiPortal) => {
                 apiportal_tabs::render_apiportal_tabs(app, sub_tabs_area, frame);

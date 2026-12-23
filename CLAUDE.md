@@ -153,11 +153,11 @@ badges), `ram_tabs.rs` (pure `t` toggle), `s3_tabs.rs` (passive Bucket chip +
 
 Variations on the pattern:
 - **Single-list services** (no view enum, one resource type, split detail pane):
-  KMS, RAM, WorkSpaces, Trusted Advisor, Global Accelerator,
+  KMS, RAM, Trusted Advisor, Global Accelerator,
   Resource Explorer, DynamoDB, EKS, EFS, Transfer Family,
   ElastiCache, OpenSearch, Route53 Profiles, Budgets, Invoices. Several resolve id→name maps up front so
-  rows read by name (the "KMS-alias pattern" — e.g. WorkSpaces resolves bundle
-  and directory maps before `DescribeWorkspaces`).
+  rows read by name (the "KMS-alias pattern" — e.g. WorkSpaces, now tabbed,
+  still resolves bundle and directory maps before `DescribeWorkspaces`).
 - **Toggle rows** (rebuild + variant-cache the service, not resource filters):
   Cost (`cost_group_by` keys 1–6 — 5/6 are tag/cost-category, keyed — and
   key `7` the Anomalies view, `cost_anomalies`, its own cache variant;
