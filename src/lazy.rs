@@ -407,8 +407,19 @@ pub struct LazyStore {
     // ── WorkSpaces ───────────────────────────────────────────────────────
     /// A WorkSpace's connection status, keyed by workspace id.
     pub workspace_connections: LazyMap<crate::aws::services::workspaces::WorkspaceConnection>,
-    /// A WorkSpace's tags, keyed by workspace id.
+    /// Any WorkSpaces resource's tags, keyed by its id (`DescribeTags` takes
+    /// the id of a WorkSpace, directory, pool, image, bundle, IP group or alias).
     pub workspace_tags: LazyMap<HashMap<String, String>>,
+    /// A WorkSpace's rebuild / restore snapshots, keyed by workspace id.
+    pub workspace_snapshots: LazyMap<crate::aws::services::workspaces::WorkspaceSnapshots>,
+    /// A directory's client properties, keyed by directory id.
+    pub ws_client_properties: LazyMap<Option<crate::aws::services::workspaces::WsClientProperties>>,
+    /// A pool's live sessions, keyed by pool id.
+    pub ws_pool_sessions: LazyMap<Vec<crate::aws::services::workspaces::WsPoolSession>>,
+    /// The accounts an image is shared with, keyed by image id.
+    pub ws_image_permissions: LazyMap<Vec<String>>,
+    /// The accounts an alias is shared with, keyed by alias id.
+    pub ws_alias_permissions: LazyMap<Vec<(String, bool)>>,
 
     // ── Resource Groups ──────────────────────────────────────────────────
     /// A group's tag/CFN query, keyed by group name.

@@ -121,6 +121,7 @@ pub fn has_sub_tabs(service: ServiceType) -> bool {
             | ServiceType::Ses
             | ServiceType::Fms
             | ServiceType::ElastiCache
+            | ServiceType::Workspaces
             | ServiceType::CloudFront
             | ServiceType::CloudTrail
             | ServiceType::ControlTower
@@ -388,6 +389,7 @@ macro_rules! sub_tab_table {
             Dms => dms_view: DmsView [Tasks, Instances, Endpoints, Serverless],
             DataSync => datasync_view: DataSyncView [Tasks, Locations, Agents],
             Mq => mq_view: MqView [Brokers, Configurations],
+            Workspaces => workspaces_view: WorkspacesView [Workspaces, Directories, Pools, Images, IpGroups, Aliases],
             ApiPortal => apiportal_view: ApiPortalView [Inventory, ManagedApis, Portals, Products, Discovery],
             Beanstalk => beanstalk_view: BeanstalkView [Environments, Applications, Versions],
             ControlTower => controltower_view: ControlTowerView [LandingZone, Controls, Baselines, Operations, Catalog, Compliance, Accounts],
@@ -1169,6 +1171,43 @@ impl FmsView {
     }
 }
 
+/// Sub-tab view for WorkSpaces.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum WorkspacesView {
+    Workspaces,
+    Directories,
+    Pools,
+    /// Custom images + the account's own bundles (grouped tab).
+    Images,
+    IpGroups,
+    Aliases}
+
+impl WorkspacesView {
+    pub fn resource_type_filter(&self) -> &'static str {
+        match self {
+            WorkspacesView::Workspaces => "WorkSpace",
+            WorkspacesView::Directories => "WorkSpaces Directory",
+            WorkspacesView::Pools => "WorkSpaces Pool",
+            WorkspacesView::Images => "WorkSpaces Image|WorkSpaces Bundle",
+            WorkspacesView::IpGroups => "WorkSpaces IP Group",
+            WorkspacesView::Aliases => "WorkSpaces Connection Alias"}
+    }
+
+    /// The tab a WorkSpaces resource type lists on.
+    pub fn for_type(rtype: &str) -> Option<Self> {
+        [
+            WorkspacesView::Workspaces,
+            WorkspacesView::Directories,
+            WorkspacesView::Pools,
+            WorkspacesView::Images,
+            WorkspacesView::IpGroups,
+            WorkspacesView::Aliases,
+        ]
+        .into_iter()
+        .find(|v| type_filter_matches(v.resource_type_filter(), rtype))
+    }
+}
+
 /// Sub-tab view for ElastiCache.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum ElastiCacheView {
@@ -1415,6 +1454,7 @@ pub enum JumpView {
     Ses(SesView),
     Fms(FmsView),
     ElastiCache(ElastiCacheView),
+    Workspaces(WorkspacesView),
     Redshift(RedshiftView),
     Changes(ChangesView),
     ControlTower(ControlTowerView),
@@ -2984,6 +3024,7 @@ pub struct App {
     // admin posture (folded into policy Overviews + the non-admin empty state).
     pub fms_view: FmsView,
     pub elasticache_view: ElastiCacheView,
+    pub workspaces_view: WorkspacesView,
     pub fms_admin: Option<crate::aws::services::fms::FmsAdminInfo>,
 
     // Glue sub-tab view + per-type detail sections (all sub-tabs load eagerly;
@@ -3814,6 +3855,7 @@ impl App {
             athena_view: AthenaView::Workgroups,
             fms_view: FmsView::Policies,
             elasticache_view: ElastiCacheView::Caches,
+            workspaces_view: WorkspacesView::Workspaces,
             fms_admin: None,
             glue_view: GlueView::Databases,
 
@@ -7000,6 +7042,38 @@ impl App {
             }
         }
 
+        // WorkSpaces (WorkSpaces / Directories / Pools / Images / IP Groups /
+        // Aliases) sub-tab switching
+        if !self.search_active && self.current_service == Some(ServiceType::Workspaces) {
+            let views = [
+                WorkspacesView::Workspaces,
+                WorkspacesView::Directories,
+                WorkspacesView::Pools,
+                WorkspacesView::Images,
+                WorkspacesView::IpGroups,
+                WorkspacesView::Aliases,
+            ];
+            match key.code {
+                KeyCode::Char(c @ '1'..='6') => {
+                    self.workspaces_view = views[c as usize - '1' as usize];
+                    self.update_search();
+                    return Ok(());
+                }
+                KeyCode::Tab | KeyCode::BackTab => {
+                    let cur = views.iter().position(|v| *v == self.workspaces_view).unwrap_or(0);
+                    let next = if key.code == KeyCode::Tab {
+                        (cur + 1) % views.len()
+                    } else {
+                        (cur + views.len() - 1) % views.len()
+                    };
+                    self.workspaces_view = views[next];
+                    self.update_search();
+                    return Ok(());
+                }
+                _ => {}
+            }
+        }
+
         // ElastiCache (Caches / Backups / Users / Subnet Groups / Parameter Groups /
         // Global Datastores) sub-tab switching
         if !self.search_active && self.current_service == Some(ServiceType::ElastiCache) {
@@ -9329,6 +9403,7 @@ impl App {
             Some(ServiceType::CloudTrail) => Some(self.cloudtrail_view.resource_type_filter()),
             Some(ServiceType::Fms) => Some(self.fms_view.resource_type_filter()),
             Some(ServiceType::ElastiCache) => Some(self.elasticache_view.resource_type_filter()),
+            Some(ServiceType::Workspaces) => Some(self.workspaces_view.resource_type_filter()),
             _ => None}
     }
 
@@ -13681,14 +13756,21 @@ impl App {
         }
     }
 
-    /// Lazy-load a WorkSpace's tags on first view of the Tags section, keyed by
-    /// workspace id.
+    /// The selected row's id when it is one of `@workspaces`' types.
+    fn selected_workspaces_id(&self, rtype: Option<&str>) -> Option<String> {
+        let r = self.get_selected_resource()?;
+        let t = r.resource_type();
+        let ok = match rtype {
+            Some(want) => t == want,
+            None => crate::aws::services::workspaces::is_workspaces_type(t),
+        };
+        ok.then(|| r.id().to_string())
+    }
+
+    /// Lazy-load any WorkSpaces resource's tags on first view of its Tags
+    /// section, keyed by its id.
     pub(crate) fn trigger_workspace_tags_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
-        if let Some(id) = self.get_selected_resource().and_then(|r| {
-            r.as_any()
-                .downcast_ref::<crate::aws::services::workspaces::Workspace>()
-                .map(|w| w.id.clone())
-        }) {
+        if let Some(id) = self.selected_workspaces_id(None) {
             let client = self.aws_clients.workspaces_client();
             self.trigger_lazy(
                 |app| &mut app.lazy.workspace_tags,
@@ -13700,6 +13782,66 @@ impl App {
                         .map_err(|e| format!("Tags unavailable: {}", e))
                 },
             );
+        }
+    }
+
+    pub(crate) fn trigger_workspace_snapshots_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        use crate::aws::services::workspaces as ws;
+        if let Some(id) = self.selected_workspaces_id(Some(ws::WS_TYPE)) {
+            let client = self.aws_clients.workspaces_client();
+            self.trigger_lazy(|app| &mut app.lazy.workspace_snapshots, id.clone(), event_tx, async move {
+                ws::fetch_workspace_snapshots(client, id).await
+            });
+        }
+    }
+
+    pub(crate) fn trigger_ws_client_properties_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        use crate::aws::services::workspaces as ws;
+        if let Some(id) = self.selected_workspaces_id(Some(ws::DIR_TYPE)) {
+            let client = self.aws_clients.workspaces_client();
+            self.trigger_lazy(|app| &mut app.lazy.ws_client_properties, id.clone(), event_tx, async move {
+                ws::fetch_ws_client_properties(client, id).await
+            });
+        }
+    }
+
+    pub(crate) fn trigger_ws_pool_sessions_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        use crate::aws::services::workspaces as ws;
+        if let Some(id) = self.selected_workspaces_id(Some(ws::POOL_TYPE)) {
+            let client = self.aws_clients.workspaces_client();
+            self.trigger_lazy(|app| &mut app.lazy.ws_pool_sessions, id.clone(), event_tx, async move {
+                ws::fetch_ws_pool_sessions(client, id).await
+            });
+        }
+    }
+
+    /// Only for images this account owns: a shared-in image's permissions
+    /// belong to its owner, and the pane says who that is instead.
+    pub(crate) fn trigger_ws_image_permissions_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        use crate::aws::services::workspaces as ws;
+        let Some(img) = self
+            .get_selected_resource()
+            .and_then(|r| r.as_any().downcast_ref::<ws::WorkspaceImage>())
+        else {
+            return;
+        };
+        if crate::aws::resource::shared_owner(img, self.account_id.as_deref()).is_some() {
+            return;
+        }
+        let id = img.id.clone();
+        let client = self.aws_clients.workspaces_client();
+        self.trigger_lazy(|app| &mut app.lazy.ws_image_permissions, id.clone(), event_tx, async move {
+            ws::fetch_ws_image_permissions(client, id).await
+        });
+    }
+
+    pub(crate) fn trigger_ws_alias_permissions_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        use crate::aws::services::workspaces as ws;
+        if let Some(id) = self.selected_workspaces_id(Some(ws::ALIAS_TYPE)) {
+            let client = self.aws_clients.workspaces_client();
+            self.trigger_lazy(|app| &mut app.lazy.ws_alias_permissions, id.clone(), event_tx, async move {
+                ws::fetch_ws_alias_permissions(client, id).await
+            });
         }
     }
 
@@ -22133,6 +22275,7 @@ impl App {
             JumpView::Ses(x) => self.ses_view = *x,
             JumpView::Fms(x) => self.fms_view = *x,
             JumpView::ElastiCache(x) => self.elasticache_view = *x,
+            JumpView::Workspaces(x) => self.workspaces_view = *x,
             JumpView::Redshift(x) => self.redshift_view = *x,
             JumpView::Changes(x) => self.changes_view = *x,
             JumpView::ControlTower(x) => self.controltower_view = *x,
@@ -22930,6 +23073,7 @@ impl App {
             Some(ServiceType::Ses) => JumpView::Ses(self.ses_view),
             Some(ServiceType::Fms) => JumpView::Fms(self.fms_view),
             Some(ServiceType::ElastiCache) => JumpView::ElastiCache(self.elasticache_view),
+            Some(ServiceType::Workspaces) => JumpView::Workspaces(self.workspaces_view),
             Some(ServiceType::Redshift) => JumpView::Redshift(self.redshift_view),
             Some(ServiceType::Changes) => JumpView::Changes(self.changes_view),
             Some(ServiceType::ControlTower) => JumpView::ControlTower(self.controltower_view),
@@ -24939,6 +25083,7 @@ impl App {
                     .or_else(|| self.eb_row_jump_target(k, v))
                     .or_else(|| self.appsync_row_jump_target(k, v))
                     .or_else(|| self.mq_row_jump_target(k, v))
+                    .or_else(|| self.ws_row_jump_target(k, v))
                     .or_else(|| self.apiportal_row_jump_target(k, v))
                     .or_else(|| self.cognito_row_jump_target(k, v))
                     .or_else(|| {
@@ -28868,8 +29013,20 @@ impl App {
                     ws,
                     crate::aws::services::workspaces::WorkspaceDetailSection::from_index(self.detail_section_idx),
                     self.lazy.workspace_connections.get(&ws.id),
+                    self.lazy.workspace_snapshots.get(&ws.id),
                     self.lazy.workspace_tags.get(&ws.id),
                 );
+            }
+            if crate::aws::services::workspaces::is_workspaces_type(resource.resource_type()) {
+                if let Some(rows) = crate::ui::widgets::details_pane::ws_other_section_lines(
+                    resource,
+                    self.detail_section_idx,
+                    &self.resources,
+                    &self.lazy,
+                    self.account_id.as_deref(),
+                ) {
+                    return rows;
+                }
             }
             if let Some(rg) = resource
                 .as_any()
@@ -37726,6 +37883,21 @@ impl App {
             view: JumpView::Cognito(CognitoView::Users),
             id: format!("{}/{}", pool.id, member.username),
         })
+    }
+
+    /// A WorkSpaces row whose value is another listed WorkSpaces resource's
+    /// id (a WorkSpace's Directory ID, a directory's IP group, an alias's
+    /// directory) jumps to that resource on its own tab.
+    pub fn ws_row_jump_target(&self, _key: &str, value: &str) -> Option<JumpTarget> {
+        if self.current_service != Some(ServiceType::Workspaces) {
+            return None;
+        }
+        let v = value.trim();
+        if v.is_empty() || v.contains(char::is_whitespace) || self.get_selected_resource().is_some_and(|r| r.id() == v) {
+            return None;
+        }
+        let view = WorkspacesView::for_type(self.resources.iter().find(|r| r.id() == v)?.resource_type())?;
+        Some(JumpTarget { service: ServiceType::Workspaces, view: JumpView::Workspaces(view), id: v.to_string() })
     }
 
     pub fn mq_row_jump_target(&self, _key: &str, value: &str) -> Option<JumpTarget> {
