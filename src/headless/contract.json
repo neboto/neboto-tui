@@ -1767,6 +1767,41 @@
     "WorkSpace": [
       "Overview",
       "Connection",
+      "Snapshots",
+      "Tags"
+    ],
+    "WorkSpaces Bundle": [
+      "Overview",
+      "WorkSpaces",
+      "Tags"
+    ],
+    "WorkSpaces Connection Alias": [
+      "Overview",
+      "Sharing",
+      "Tags"
+    ],
+    "WorkSpaces Directory": [
+      "Overview",
+      "Access",
+      "Identity",
+      "Settings",
+      "WorkSpaces",
+      "Tags"
+    ],
+    "WorkSpaces IP Group": [
+      "Overview",
+      "Directories",
+      "Tags"
+    ],
+    "WorkSpaces Image": [
+      "Overview",
+      "Bundles",
+      "Sharing",
+      "Tags"
+    ],
+    "WorkSpaces Pool": [
+      "Overview",
+      "Sessions",
       "Tags"
     ],
     "X-Ray Service": [

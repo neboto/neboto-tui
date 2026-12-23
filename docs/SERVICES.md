@@ -3690,8 +3690,34 @@ the service you're touching.
   - `e` (raw) is the whole finding as API-shaped camelCase JSON (`raw_json`),
     hand-built because the SDK type isn't `Serialize` — add new SDK fields
     there too.
-- **WorkSpaces** (`@workspaces`) — `fetch_workspace_tags` calls `DescribeTags`
-  with the **workspace id, not an ARN**; KMS-key row is jumpable.
+- **WorkSpaces** (`@workspaces`, #467) — sub-tabs WorkSpaces / Directories /
+  Pools / Images (custom images + the account's own bundles, grouped) / IP
+  Groups / Aliases. One load: bundles (own + `AMAZON`, for names), directories,
+  then the WorkSpaces page by page, then Pools, images, IP groups and aliases.
+  Only the WorkSpaces failing *with* the directories is fatal; every other
+  phase warns.
+  - `DescribeTags` takes the **resource id, not an ARN**, and every type
+    here is one, so all seven panes share `fetch_workspace_tags` and the
+    `workspace_tags` map.
+  - `DescribeWorkspaceImages` returns one `ImageType` per call: we ask for
+    `OWNED` and `SHARED` and dedupe. A shared-in image is marked through
+    `owner_account`; its Sharing section says who shared it and never calls
+    `DescribeWorkspaceImagePermissions` (the shares are the owner's).
+  - The AWS-provided bundles (`Owner=AMAZON`) only name things; listing them
+    would bury the account's own under ~30 public rows.
+  - No IP access group on a directory means **no IP restriction**; the
+    directory Overview and Access say so with a ⚠, and a group no directory
+    uses says it restricts nothing.
+  - Entra ID / Active Directory config hands back Secrets Manager ARNs: shown
+    as references, never resolved.
+  - Directory / pool / image / bundle / IP group / alias console links go to
+    the service home: the v2 console's deep-link routes for them are
+    unverified.
+  - Row jumps (`ws_row_jump_target`) key on a row's **value being a listed
+    resource's id** — Directory ID, Bundle ID, IP group, an alias's
+    directory, a directory's WorkSpaces. A standby WorkSpace lives in
+    another Region, so its row (id · Region · state) doesn't jump.
+  - KMS-key row is jumpable.
 - **Direct Connect** (`@dx`) — sub-tabs Connections / Virtual Interfaces /
   LAGs / **Gateways** (key 4). Gateways paginate via `next_token` (the other
   three describes don't) and return **no tags**. The gateway split pane is

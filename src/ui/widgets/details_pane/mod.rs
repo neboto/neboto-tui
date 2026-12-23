@@ -795,6 +795,12 @@ fn render_details_pane_inner(app: &App, area: Rect, frame: &mut Frame) {
         render_workspace_split(app, ws, area, frame);
         return;
     }
+    if let Some(r) = resource.filter(|r| {
+        crate::aws::services::workspaces::is_workspaces_type(r.resource_type()) && r.detail_sections().is_some()
+    }) {
+        render_ws_other_split(app, r, area, frame);
+        return;
+    }
     if let Some(rg) = resource.and_then(|r| r.as_any().downcast_ref::<RgGroup>()) {
         render_resource_group_split(app, rg, area, frame);
         return;
@@ -3864,6 +3870,21 @@ fn arn_jump_target(arn: &str) -> Option<crate::app::JumpTarget> {
                 )
             })
         }
+        // WorkSpaces: `<kind>/<id>`; every row is keyed by the bare id.
+        "workspaces" => {
+            use crate::app::WorkspacesView as V;
+            let (kind, id) = resource.split_once('/')?;
+            let view = match kind {
+                "workspace" => V::Workspaces,
+                "directoryid" | "directory" => V::Directories,
+                "workspacespool" => V::Pools,
+                "workspaceimage" | "workspacebundle" => V::Images,
+                "workspaceipgroup" => V::IpGroups,
+                "connectionalias" => V::Aliases,
+                _ => return None,
+            };
+            mk(ServiceType::Workspaces, JumpView::Workspaces(view), id)
+        }
         "sqs" => mk(ServiceType::Messaging, JumpView::Msg(MsgView::Queues), resource),
         "sns" => mk(ServiceType::Messaging, JumpView::Msg(MsgView::Topics), resource),
         "cloudfront" => {
@@ -4897,6 +4918,7 @@ fn jump_indicator(app: &App, key: &str, value: &str) -> Option<bool> {
         .or_else(|| app.eb_row_jump_target(key, value))
         .or_else(|| app.appsync_row_jump_target(key, value))
         .or_else(|| app.mq_row_jump_target(key, value))
+        .or_else(|| app.ws_row_jump_target(key, value))
         .or_else(|| app.apiportal_row_jump_target(key, value))
         .or_else(|| app.cognito_row_jump_target(key, value))
         .or_else(|| resource_jump_target(key, value, current).filter(|t| app.generic_jump_allowed(t, value)))?;
