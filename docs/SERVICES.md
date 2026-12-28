@@ -919,6 +919,21 @@ the service you're touching.
   that never had it gets no entry) and **Policy** (`GetResourcePolicy`;
   `PolicyNotFoundException` is the normal case and reads "No resource-based
   policy", not an error).
+  **Exports** is one lazy fetch of two halves that fail separately
+  (`DdbJobs`): `ListExports(TableArn)` then `DescribeExport` on the first 20
+  (`buffered(5)`; the summary has no time, so the list's own order picks
+  them, and a failed describe keeps the summary's status and type), and
+  `ListImports(TableArn)`, which lists imports *into* the table, i.e. the
+  one `ImportTable` that created it, so it's usually empty. The hook also
+  loads PITR so an empty list can say an export needs it. ARN-addressed
+  calls go to the **account-based endpoint** (`<account>.ddb.<region>…`):
+  the demo connector maps the `ddb` host label back to `dynamodb`.
+  **Replica auto scaling** (Capacity's hook) calls
+  `DescribeTableReplicaAutoScaling` only for a *provisioned global* table;
+  the API is documented for 2019.11.21 global tables only, and what it does
+  for a single-Region table is unverified. A single-Region table's auto
+  scaling lives in Application Auto Scaling (not called yet), so Capacity
+  says so rather than showing nothing.
 - **DynamoDB item browser** (`o`, `i` until v0.15; `ddb_item_browser.rs`; the language is
   `dynamodb/query.rs`) — one query line, compiled per keystroke into a Query
   or a Scan; the plan line under it shows which and why. Things the API

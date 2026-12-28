@@ -778,6 +778,10 @@ pub struct LazyStore {
     pub ddb_insights: LazyMap<Vec<crate::aws::services::dynamodb::DdbInsights>>,
     /// A table's resource-based policy (`None`: it has none), keyed by table name.
     pub ddb_policy: LazyMap<Option<String>>,
+    /// A table's S3 export and import jobs (Exports section), keyed by table name.
+    pub ddb_jobs: LazyMap<crate::aws::services::dynamodb::DdbJobs>,
+    /// A provisioned global table's per-replica auto scaling, keyed by table name.
+    pub ddb_autoscaling: LazyMap<Vec<crate::aws::services::dynamodb::DdbReplicaScaling>>,
     /// A table's tags, keyed by table name.
     pub ddb_tags: LazyMap<HashMap<String, String>>,
 

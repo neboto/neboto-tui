@@ -12,9 +12,10 @@ DynamoDB is a managed key-value and document database. You choose a key for each
 
 ## In neboto
 
-- One list of tables. The pane has Overview, Indexes, Capacity, Backups and Tags. TTL, point-in-time recovery, backups and Tags are fetched when you open them. Global table replicas show on the Overview.
+- One list of tables. The pane has Overview, Indexes, Capacity, Backups, Streams, Insights, Policy, Exports and Tags. Each section past Indexes is fetched when you open it. Global table replicas and their consistency mode show on the Overview.
 - Overview shows status, billing mode, approximate item count and size (which DynamoDB refreshes only about every six hours), the keys and whether a stream is on.
-- Indexes lists each index with its keys, projection and status. Capacity shows the table and per-index capacity.
+- Indexes lists each index with its keys, projection and status. Capacity shows the table and per-index capacity, and for a provisioned global table each replica's auto scaling range and target.
+- Exports lists the table's exports to S3 (full or incremental, with the destination, item count and why one failed) and any S3 import that created the table.
 - **o** opens the item browser. You type one query line, and neboto compiles it to a Query when the keys allow it and to a Scan otherwise. The plan line says which, and why, with an estimate of the read cost. The browser only reads.
 - **m** charts the table's CloudWatch metrics.
 
@@ -25,3 +26,4 @@ DynamoDB is a managed key-value and document database. You choose a key for each
 - Secondary indexes: https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/SecondaryIndexes.html
 - Query and Scan: https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Query.html
 - Read and write capacity modes: https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/capacity-mode.html
+- Export to and import from S3: https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/S3DataExport.HowItWorks.html
