@@ -223,6 +223,8 @@ pub struct LazyStore {
     pub rds_cluster_endpoints: LazyMap<Vec<crate::aws::services::rds::RdsClusterEndpoint>>,
     /// A cluster's zero-ETL integrations, keyed by cluster ARN.
     pub rds_integrations: LazyMap<Vec<crate::aws::services::rds::RdsIntegration>>,
+    /// A database's active and pending recommendations, keyed by its ARN.
+    pub rds_recommendations: LazyMap<Vec<crate::aws::services::rds::RdsRecommendation>>,
     /// An instance's native DB log files `(files, total)`, keyed by DB id.
     pub rds_log_files: LazyMap<(Vec<crate::aws::services::rds::RdsLogFile>, usize)>,
     /// A parameter group's parameters `(params, total)`, keyed by

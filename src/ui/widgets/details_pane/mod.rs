@@ -1160,6 +1160,14 @@ fn render_details_pane_inner(app: &App, area: Rect, frame: &mut Frame) {
         render_rds_snapshot_split(app, snap, area, frame);
         return;
     }
+    if let Some(b) = resource.and_then(|r| r.as_any().downcast_ref::<crate::aws::services::rds::RdsAutomatedBackup>()) {
+        render_rds_automated_backup_split(app, b, area, frame);
+        return;
+    }
+    if let Some(sub) = resource.and_then(|r| r.as_any().downcast_ref::<crate::aws::services::rds::RdsEventSubscription>()) {
+        render_rds_event_subscription_split(app, sub, area, frame);
+        return;
+    }
     if let Some(pg) = resource.and_then(|r| {
         r.as_any()
             .downcast_ref::<crate::aws::services::rds::RdsParamGroup>()

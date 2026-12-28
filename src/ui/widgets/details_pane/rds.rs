@@ -677,6 +677,9 @@ pub fn rds_instance_section_lines(
         RdsInstanceDetailSection::Events => rds_events_lines(events_state),
         RdsInstanceDetailSection::Logs => rds_logs_lines(logs_state),
         RdsInstanceDetailSection::Tags => rds_tags_lines(db),
+        // Answered by `get_detail_lines` (it owns the lazy state); kept
+        // exhaustive here so a direct call still renders.
+        RdsInstanceDetailSection::Recommendations => rds_recommendation_lines(db.engine_family(), None),
     }
 }
 
@@ -1001,6 +1004,9 @@ pub(super) fn rds_instance_backups_lines(db: &RdsInstance, snapshots: &[&RdsSnap
         if t != "region" {
             rows.push(("  Backup Target".to_string(), t.clone()));
         }
+    }
+    if !db.backup_replications.is_empty() {
+        rows.push(("  Replicated To".to_string(), db.backup_replications.join(", ")));
     }
 
     rows.extend(rds_snapshot_rows(snapshots));
@@ -1537,6 +1543,10 @@ pub fn rds_cluster_section_lines(
 ) -> Vec<(String, String)> {
     let mut rows = vec![("".to_string(), "".to_string())];
     match section {
+        // Answered by `get_detail_lines` (it owns the lazy state).
+        RdsClusterDetailSection::Recommendations => {
+            return rds_recommendation_lines(c.engine_family(), None);
+        }
         RdsClusterDetailSection::Maintenance => {
             return rds_maintenance_lines(
                 &c.preferred_maintenance_window,
@@ -2025,5 +2035,290 @@ mod pi_render_tests {
     fn a_digest_is_one_capped_line() {
         assert_eq!(pi_one_line("SELECT a,\n   b FROM t", 200), "SELECT a, b FROM t");
         assert_eq!(pi_one_line("SELECT abcdef", 6), "SELECT…");
+    }
+}
+
+// ── Retained automated backups (#401) ──────────────────────────────────────
+
+pub(super) fn render_rds_automated_backup_split(
+    app: &App,
+    b: &crate::aws::services::rds::RdsAutomatedBackup,
+    area: Rect,
+    frame: &mut Frame,
+) {
+    let subtitle = format!("{} {} · {}", b.engine, b.engine_version, b.status);
+    render_simple_split(
+        app,
+        area,
+        frame,
+        if b.is_cluster { "RDS Cluster Automated Backup" } else { "RDS Automated Backup" },
+        &b.source,
+        &subtitle,
+        &descriptor_tabs(app, &crate::aws::services::rds::RDS_AUTOMATED_BACKUP_SECTIONS),
+    );
+}
+
+pub fn rds_automated_backup_section_lines(
+    b: &crate::aws::services::rds::RdsAutomatedBackup,
+    section: crate::aws::services::rds::RdsAutomatedBackupDetailSection,
+) -> Vec<(String, String)> {
+    use crate::aws::services::rds::RdsAutomatedBackupDetailSection as S;
+    match section {
+        S::Overview => {
+            let mut rows = vec![(String::new(), String::new())];
+            rows.push((
+                if b.is_cluster { "Cluster" } else { "DB Instance" }.to_string(),
+                b.source.clone(),
+            ));
+            rows.push(("ARN".to_string(), b.arn.clone()));
+            let status = match b.status.as_str() {
+                "retained" => format!(
+                    "retained — the {} was deleted; these backups are what's left to restore it from",
+                    if b.is_cluster { "cluster" } else { "instance" }
+                ),
+                "replicating" => match &b.source_region {
+                    Some(r) => format!("replicating — copied here from {r}"),
+                    None => "replicating — copied here from another Region".to_string(),
+                },
+                other => other.to_string(),
+            };
+            rows.push(("Status".to_string(), status));
+            rows.push(("Engine".to_string(), format!("{} {}", b.engine, b.engine_version)));
+            rows.push((String::new(), String::new()));
+            // What people open it for: how far back can it restore?
+            rows.push(("Restore Window".to_string(), String::new()));
+            rows.push((
+                "  Earliest".to_string(),
+                b.earliest_restorable.clone().unwrap_or_else(|| "—".to_string()),
+            ));
+            rows.push((
+                "  Latest".to_string(),
+                b.latest_restorable.clone().unwrap_or_else(|| "—".to_string()),
+            ));
+            if let Some(d) = b.retention_days {
+                rows.push(("  Retention".to_string(), format!("{d} days")));
+            }
+            rows.push((String::new(), String::new()));
+            rows.push(("Source".to_string(), String::new()));
+            if let Some(a) = &b.source_arn {
+                rows.push(("  Source ARN".to_string(), a.clone()));
+            }
+            if let Some(r) = &b.source_region {
+                rows.push(("  Source Region".to_string(), r.clone()));
+            }
+            if let Some(t) = &b.source_created {
+                rows.push(("  Created".to_string(), t.clone()));
+            }
+            if let Some(gb) = b.allocated_storage.filter(|g| *g > 0) {
+                let st = b.storage_type.as_deref().map(|t| format!(" · {t}")).unwrap_or_default();
+                rows.push(("  Storage".to_string(), format!("{gb} GiB{st}")));
+            }
+            if let Some(p) = b.port {
+                rows.push(("  Port".to_string(), p.to_string()));
+            }
+            if let Some(v) = &b.vpc_id {
+                rows.push(("  VPC".to_string(), v.clone()));
+            }
+            rows.push((
+                "  Encrypted".to_string(),
+                if b.encrypted { "✓ yes".to_string() } else { "✗ no".to_string() },
+            ));
+            if let Some(k) = &b.kms_key_id {
+                rows.push(("  KMS Key".to_string(), k.clone()));
+            }
+            if let Some(t) = b.backup_target.as_ref().filter(|t| t.as_str() != "region") {
+                rows.push(("  Backup Target".to_string(), t.clone()));
+            }
+            if let Some(rp) = &b.aws_backup_recovery_point {
+                rows.push(("  AWS Backup Recovery Point".to_string(), rp.clone()));
+            }
+            rows
+        }
+        S::Tags => map_tags_lines(&b.tags),
+    }
+}
+
+// ── Event subscriptions (#401) ─────────────────────────────────────────────
+
+pub(super) fn render_rds_event_subscription_split(
+    app: &App,
+    sub: &crate::aws::services::rds::RdsEventSubscription,
+    area: Rect,
+    frame: &mut Frame,
+) {
+    let subtitle = format!(
+        "{} · {}",
+        sub.source_type.as_deref().unwrap_or("all sources"),
+        sub.state_label()
+    );
+    render_simple_split(
+        app,
+        area,
+        frame,
+        "RDS Event Subscription",
+        &sub.name,
+        &subtitle,
+        &descriptor_tabs(app, &crate::aws::services::rds::RDS_EVENT_SUBSCRIPTION_SECTIONS),
+    );
+}
+
+/// The source rows, each keyed so `rds_row_jump_target` can follow it.
+fn rds_subscription_source_rows(
+    sub: &crate::aws::services::rds::RdsEventSubscription,
+    cap: Option<usize>,
+) -> Vec<(String, String)> {
+    let mut rows = Vec::new();
+    if sub.source_ids.is_empty() {
+        rows.push((
+            String::new(),
+            match &sub.source_type {
+                Some(t) => format!("Every {t} in this Region"),
+                None => "Every source in this Region".to_string(),
+            },
+        ));
+        return rows;
+    }
+    let key = sub.source_key();
+    let take = cap.unwrap_or(usize::MAX);
+    for id in sub.source_ids.iter().take(take) {
+        rows.push((format!("  {key}"), id.clone()));
+    }
+    if sub.source_ids.len() > take {
+        rows.push((String::new(), format!("· {} more — 2 <Tab>", sub.source_ids.len() - take)));
+    }
+    rows
+}
+
+pub fn rds_event_subscription_section_lines(
+    sub: &crate::aws::services::rds::RdsEventSubscription,
+    section: crate::aws::services::rds::RdsEventSubscriptionDetailSection,
+) -> Vec<(String, String)> {
+    use crate::aws::services::rds::RdsEventSubscriptionDetailSection as S;
+    match section {
+        S::Overview => {
+            let mut rows = vec![(String::new(), String::new())];
+            rows.push(("Name".to_string(), sub.name.clone()));
+            rows.push(("ARN".to_string(), sub.arn.clone()));
+            let status = match sub.status_problem() {
+                Some(why) => format!("✗ {} — {why}", sub.status),
+                None if !sub.enabled => format!("{} · disabled — sends nothing", sub.status),
+                None => format!("✓ {}", sub.status),
+            };
+            rows.push(("Status".to_string(), status));
+            // Jumps to the topic in @sns (the generic ARN classifier).
+            rows.push(("SNS Topic".to_string(), sub.sns_topic_arn.clone().unwrap_or_else(|| "—".to_string())));
+            if let Some(t) = &sub.created {
+                rows.push(("Created".to_string(), t.clone()));
+            }
+            rows.push((String::new(), String::new()));
+            rows.push(("What It Sends".to_string(), String::new()));
+            rows.push((
+                "  Source Type".to_string(),
+                sub.source_type.clone().unwrap_or_else(|| "all".to_string()),
+            ));
+            rows.push((
+                "  Categories".to_string(),
+                if sub.categories.is_empty() { "all".to_string() } else { sub.categories.join(", ") },
+            ));
+            rows.push((String::new(), String::new()));
+            rows.push((format!("Sources ({})", if sub.source_ids.is_empty() { "all".to_string() } else { sub.source_ids.len().to_string() }), String::new()));
+            rows.extend(rds_subscription_source_rows(sub, Some(8)));
+            rows
+        }
+        S::Sources => {
+            let mut rows = vec![(String::new(), String::new())];
+            rows.extend(rds_subscription_source_rows(sub, None));
+            rows
+        }
+    }
+}
+
+// ── Recommendations (#401) ─────────────────────────────────────────────────
+
+/// A database's active and pending recommendations, most severe first.
+pub fn rds_recommendation_lines(
+    family: crate::aws::services::rds::RdsFamily,
+    recs: Option<&Lazy<Vec<crate::aws::services::rds::RdsRecommendation>>>,
+) -> Vec<(String, String)> {
+    let mut rows = vec![(String::new(), String::new())];
+    if family != crate::aws::services::rds::RdsFamily::Rds {
+        rows.push((
+            String::new(),
+            format!("RDS recommendations cover RDS and Aurora only, not {}", family.label()),
+        ));
+        return rows;
+    }
+    let list = match recs {
+        None | Some(Lazy::Loading) => {
+            rows.push((String::new(), "Loading…".to_string()));
+            return rows;
+        }
+        Some(Lazy::Error(e)) => {
+            rows.extend(error_rows(e));
+            return rows;
+        }
+        Some(Lazy::Loaded(list)) => list,
+    };
+    if list.is_empty() {
+        rows.push((String::new(), "No active or pending recommendations".to_string()));
+        return rows;
+    }
+    for r in list {
+        let mark = match r.severity.as_str() {
+            "high" => "✗ ",
+            "medium" => "⚠ ",
+            _ => "",
+        };
+        // A short group header; the issue text itself is a row (it can be a
+        // sentence, too long for a header).
+        let header = match &r.category {
+            Some(c) => format!("{} · {c}", capitalise(&r.severity)),
+            None => capitalise(&r.severity),
+        };
+        rows.push((header, String::new()));
+        rows.push((
+            "  Issue".to_string(),
+            r.detection.clone().unwrap_or_else(|| r.id.clone()),
+        ));
+        rows.push(("  Severity".to_string(), format!("{mark}{}", r.severity)));
+        if r.status != "active" {
+            rows.push(("  Status".to_string(), r.status.clone()));
+        }
+        if let Some(fix) = &r.recommendation {
+            rows.push(("  Recommendation".to_string(), fix.clone()));
+        }
+        if let Some(why) = &r.reason {
+            rows.push(("  Reason".to_string(), why.clone()));
+        }
+        if let Some(i) = &r.impact {
+            rows.push(("  Impact".to_string(), i.clone()));
+        }
+        for (title, desc) in &r.actions {
+            let v = match desc {
+                Some(d) if !title.is_empty() => format!("{title} — {d}"),
+                Some(d) => d.clone(),
+                None => title.clone(),
+            };
+            if !v.is_empty() {
+                rows.push(("  Action".to_string(), v));
+            }
+        }
+        for (text, url) in &r.links {
+            rows.push((format!("  {text}"), url.clone()));
+        }
+        if let Some(t) = &r.updated {
+            rows.push(("  Updated".to_string(), t.clone()));
+        }
+        rows.push((String::new(), String::new()));
+    }
+    rows
+}
+
+/// `high` → `High`.
+fn capitalise(s: &str) -> String {
+    let mut c = s.chars();
+    match c.next() {
+        Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+        None => String::new(),
     }
 }

@@ -331,6 +331,34 @@ pub(super) fn mocks() -> Vec<Mock> {
         ),
         (
             ServiceType::RDS,
+            "RdsAutomatedBackup",
+            Box::new(svc::rds::RdsAutomatedBackup::from_instance(
+                &aws_sdk_rds::types::DbInstanceAutomatedBackup::builder()
+                    .db_instance_automated_backups_arn(
+                        "arn:aws:rds:us-east-1:123456789012:auto-backup:ab-mock0000000000000000000000",
+                    )
+                    .db_instance_identifier("mock-deleted-db")
+                    .status("retained")
+                    .engine("postgres")
+                    .build(),
+            )),
+        ),
+        (
+            ServiceType::RDS,
+            "RdsEventSubscription",
+            Box::new(svc::rds::RdsEventSubscription::from_sdk(
+                &aws_sdk_rds::types::EventSubscription::builder()
+                    .cust_subscription_id("mock-sub")
+                    .event_subscription_arn("arn:aws:rds:us-east-1:123456789012:es:mock-sub")
+                    .status("active")
+                    .enabled(true)
+                    .source_type("db-instance")
+                    .source_ids_list("mock-db")
+                    .build(),
+            )),
+        ),
+        (
+            ServiceType::RDS,
             "RdsParamGroup",
             Box::new(svc::rds::RdsParamGroup::from_sdk(
                 &aws_sdk_rds::types::DbParameterGroup::builder()

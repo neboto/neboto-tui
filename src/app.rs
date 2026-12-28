@@ -355,7 +355,7 @@ macro_rules! sub_tab_table {
             Route53 => r53_view: R53View [Zones, Records, HealthChecks],
             CloudFront => cf_view: CloudFrontView [Distributions, Functions, Policies, Oacs],
             CloudWatch => cw_view: CwView [Alarms, LogGroups, Dashboards, Metrics, CrossAccount, Streams, Insights, AccountPolicies],
-            RDS => rds_view: RdsView [Instances, Clusters, Snapshots, ParamGroups, OptionGroups, SubnetGroups, Proxies, Global],
+            RDS => rds_view: RdsView [Instances, Clusters, Snapshots, ParamGroups, OptionGroups, SubnetGroups, Proxies, Global, Subscriptions],
             DocumentDB => docdb_view: DocDbView [Clusters, Instances, Snapshots, ParamGroups, SubnetGroups],
             Neptune => neptune_view: NeptuneView [Clusters, Instances, Snapshots, ParamGroups, SubnetGroups],
             IAM => iam_view: IamView [Roles, Policies, Users, Groups, AccessAnalyzer, IdentityProviders, Account, InstanceProfiles],
@@ -1360,19 +1360,22 @@ pub enum RdsView {
     OptionGroups,
     SubnetGroups,
     Proxies,
-    Global}
+    Global,
+    Subscriptions}
 
 impl RdsView {
     pub fn resource_type_filter(&self) -> &'static str {
         match self {
             RdsView::Instances => "RDS Instance",
             RdsView::Clusters => "RDS Cluster",
-            RdsView::Snapshots => "RDS Snapshot",
+            // Retained automated backups are restore sources too (#401).
+            RdsView::Snapshots => "RDS Snapshot|RDS Automated Backup",
             RdsView::ParamGroups => "RDS Parameter Group",
             RdsView::OptionGroups => "RDS Option Group",
             RdsView::SubnetGroups => "RDS Subnet Group",
             RdsView::Proxies => "RDS Proxy",
-            RdsView::Global => "RDS Global Database"}
+            RdsView::Global => "RDS Global Database",
+            RdsView::Subscriptions => "RDS Event Subscription"}
     }
 }
 
@@ -6617,6 +6620,11 @@ impl App {
                     self.update_search();
                     return Ok(());
                 }
+                KeyCode::Char('9') => {
+                    self.rds_view = RdsView::Subscriptions;
+                    self.update_search();
+                    return Ok(());
+                }
                 KeyCode::Tab => {
                     self.rds_view = match self.rds_view {
                         RdsView::Instances => RdsView::Clusters,
@@ -6626,20 +6634,22 @@ impl App {
                         RdsView::OptionGroups => RdsView::SubnetGroups,
                         RdsView::SubnetGroups => RdsView::Proxies,
                         RdsView::Proxies => RdsView::Global,
-                        RdsView::Global => RdsView::Instances};
+                        RdsView::Global => RdsView::Subscriptions,
+                        RdsView::Subscriptions => RdsView::Instances};
                     self.update_search();
                     return Ok(());
                 }
                 KeyCode::BackTab => {
                     self.rds_view = match self.rds_view {
-                        RdsView::Instances => RdsView::Global,
+                        RdsView::Instances => RdsView::Subscriptions,
                         RdsView::Clusters => RdsView::Instances,
                         RdsView::Snapshots => RdsView::Clusters,
                         RdsView::ParamGroups => RdsView::Snapshots,
                         RdsView::OptionGroups => RdsView::ParamGroups,
                         RdsView::SubnetGroups => RdsView::OptionGroups,
                         RdsView::Proxies => RdsView::SubnetGroups,
-                        RdsView::Global => RdsView::Proxies};
+                        RdsView::Global => RdsView::Proxies,
+                        RdsView::Subscriptions => RdsView::Global};
                     self.update_search();
                     return Ok(());
                 }
@@ -28850,6 +28860,24 @@ impl App {
                     &conns,
                 );
             }
+            if let Some(b) = resource
+                .as_any()
+                .downcast_ref::<crate::aws::services::rds::RdsAutomatedBackup>()
+            {
+                return crate::ui::widgets::details_pane::rds_automated_backup_section_lines(
+                    b,
+                    crate::aws::services::rds::RdsAutomatedBackupDetailSection::from_index(self.detail_section_idx),
+                );
+            }
+            if let Some(sub) = resource
+                .as_any()
+                .downcast_ref::<crate::aws::services::rds::RdsEventSubscription>()
+            {
+                return crate::ui::widgets::details_pane::rds_event_subscription_section_lines(
+                    sub,
+                    crate::aws::services::rds::RdsEventSubscriptionDetailSection::from_index(self.detail_section_idx),
+                );
+            }
             if let Some(snap) = resource
                 .as_any()
                 .downcast_ref::<crate::aws::services::rds::RdsSnapshot>()
@@ -30887,6 +30915,14 @@ impl App {
                     })
                     .filter(|s| !s.is_cluster && s.source == db.db_identifier)
                     .collect();
+                if crate::aws::services::rds::RdsInstanceDetailSection::from_index(self.detail_section_idx)
+                    == crate::aws::services::rds::RdsInstanceDetailSection::Recommendations
+                {
+                    return crate::ui::widgets::details_pane::rds_recommendation_lines(
+                        db.engine_family(),
+                        self.lazy.rds_recommendations.get(&db.arn),
+                    );
+                }
                 return crate::ui::widgets::details_pane::rds_instance_section_lines(
                     db,
                     crate::aws::services::rds::RdsInstanceDetailSection::from_index(self.detail_section_idx),
@@ -30940,6 +30976,14 @@ impl App {
                     })
                     .filter(|s| s.is_cluster && s.source == cluster.cluster_identifier)
                     .collect();
+                if crate::aws::services::rds::RdsClusterDetailSection::from_index(self.detail_section_idx)
+                    == crate::aws::services::rds::RdsClusterDetailSection::Recommendations
+                {
+                    return crate::ui::widgets::details_pane::rds_recommendation_lines(
+                        cluster.engine_family(),
+                        self.lazy.rds_recommendations.get(&cluster.arn),
+                    );
+                }
                 return crate::ui::widgets::details_pane::rds_cluster_section_lines(
                     cluster,
                     crate::aws::services::rds::RdsClusterDetailSection::from_index(self.detail_section_idx),
@@ -33179,6 +33223,39 @@ impl App {
                 crate::aws::services::rds::fetch_rds_integrations(client, fetch_arn)
                     .await
                     .map_err(|e| format!("Integrations unavailable: {}", e.message()))
+            },
+        );
+    }
+
+    /// Lazy `DescribeDBRecommendations` for an RDS instance or cluster pane's
+    /// Recommendations section, keyed by the database's ARN. DocumentDB and
+    /// Neptune rows make no call (the section says why).
+    pub(crate) fn trigger_rds_recommendations_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        use crate::aws::services::rds::{RdsCluster, RdsFamily, RdsInstance};
+        let Some((arn, filter, id)) = self.get_selected_resource().and_then(|r| {
+            if let Some(i) = r.as_any().downcast_ref::<RdsInstance>() {
+                (i.engine_family() == RdsFamily::Rds)
+                    .then(|| i.dbi_resource_id.clone().map(|id| (i.arn.clone(), "dbi-resource-id", id)))
+                    .flatten()
+            } else if let Some(c) = r.as_any().downcast_ref::<RdsCluster>() {
+                (c.engine_family() == RdsFamily::Rds)
+                    .then(|| c.resource_id.clone().map(|id| (c.arn.clone(), "cluster-resource-id", id)))
+                    .flatten()
+            } else {
+                None
+            }
+        }) else {
+            return;
+        };
+        let client = self.aws_clients.rds_client();
+        self.trigger_lazy(
+            |app| &mut app.lazy.rds_recommendations,
+            arn,
+            event_tx,
+            async move {
+                crate::aws::services::rds::fetch_rds_recommendations(client, filter, id)
+                    .await
+                    .map_err(|e| format!("Recommendations unavailable: {}", e.message()))
             },
         );
     }
