@@ -1,0 +1,14 @@
+{"daemon": {
+  "daemonArn": "arn:aws:ecs:{{region}}:{{account}}:daemon/acme-prod/log-router",
+  "clusterArn": "arn:aws:ecs:{{region}}:{{account}}:cluster/acme-prod",
+  "status": "ACTIVE",
+  "currentRevisions": [{
+    "arn": "arn:aws:ecs:{{region}}:{{account}}:daemon-revision/acme-prod/log-router/3",
+    "capacityProviders": [{"arn": "arn:aws:ecs:{{region}}:{{account}}:capacity-provider/acme-prod-mi", "runningCount": 5, "withoutDaemonCount": 1}],
+    "totalRunningCount": 5,
+    "totalWithoutDaemonCount": 1
+  }],
+  "deploymentArn": "arn:aws:ecs:{{region}}:{{account}}:daemon-deployment/acme-prod/log-router/d-7c1e",
+  "createdAt": {{epoch:now-40d}},
+  "updatedAt": {{epoch:now-2d}}
+}}

@@ -1,0 +1,4 @@
+{"daemonDeployments": [
+  {"daemonDeploymentArn": "arn:aws:ecs:{{region}}:{{account}}:daemon-deployment/acme-prod/log-router/d-7c1e", "status": "ROLLBACK_SUCCESSFUL"},
+  {"daemonDeploymentArn": "arn:aws:ecs:{{region}}:{{account}}:daemon-deployment/acme-prod/log-router/d-5a90", "status": "SUCCESSFUL"}
+]}

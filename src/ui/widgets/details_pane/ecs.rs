@@ -475,11 +475,16 @@ fn ecs_service_history_lines(
 
 pub(super) fn render_ecs_service_split(app: &App, svc: &EcsServiceInfo, area: Rect, frame: &mut Frame) {
     let header = build_ecs_service_header_lines(svc);
-    let tabs = descriptor_tabs(app, &crate::aws::services::ecs::ECS_SERVICE_SECTIONS);
+    let sections = if svc.express {
+        &crate::aws::services::ecs::ECS_EXPRESS_SERVICE_SECTIONS
+    } else {
+        &crate::aws::services::ecs::ECS_SERVICE_SECTIONS
+    };
+    let tabs = descriptor_tabs(app, sections);
     render_ecs_split(
         app,
-        "ECS Service",
-        &detail_footer(app, app.details_focused, 6, ""),
+        if svc.express { "ECS Service · Express" } else { "ECS Service" },
+        &detail_footer(app, app.details_focused, sections.len(), ""),
         header,
         &tabs,
         area,
@@ -506,6 +511,7 @@ pub(super) fn build_ecs_service_header_lines(svc: &EcsServiceInfo) -> Vec<Line<'
 pub fn ecs_service_section_lines(
     svc: &EcsServiceInfo,
     section: EcsServiceDetailSection,
+    express: Option<&Lazy<crate::aws::services::ecs::EcsExpressService>>,
     tasks: Option<&crate::lazy::Lazy<Vec<crate::aws::services::ecs::EcsTask>>>,
     optimizer: Option<&Lazy<Option<crate::aws::services::computeoptimizer::OptimizerRec>>>,
     enrollment: Option<&crate::aws::services::computeoptimizer::CoEnrollment>,
@@ -553,6 +559,10 @@ pub fn ecs_service_section_lines(
             if let Some(r) = &svc.role_arn {
                 rows.push(("".into(), "".into()));
                 rows.push(("Service Role".into(), r.clone()));
+            }
+            if svc.express {
+                rows.push(("".into(), "".into()));
+                rows.extend(ecs_express_overview_rows(express));
             }
             rows.push(("".into(), "".into()));
             rows
@@ -796,6 +806,495 @@ pub fn ecs_service_section_lines(
         EcsServiceDetailSection::Optimizer => optimizer_lines(optimizer, enrollment),
         EcsServiceDetailSection::History => ecs_service_history_lines(history),
     }
+}
+
+// ── ECS Express Mode ─────────────────────────────────────────────────────────
+
+/// The Overview's Express block: who manages it, its status, and where it
+/// answers — the endpoint is what people open an Express service for.
+fn ecs_express_overview_rows(
+    express: Option<&Lazy<crate::aws::services::ecs::EcsExpressService>>,
+) -> Vec<(String, String)> {
+    let mut rows = vec![("Express Mode".to_string(), String::new())];
+    rows.push(("Managed By".to_string(), "ECS (load balancer, scaling and networking)".to_string()));
+    let e = match express {
+        None | Some(Lazy::Loading) => {
+            rows.push((String::new(), "Loading…".to_string()));
+            return rows;
+        }
+        Some(Lazy::Error(e)) => {
+            rows.extend(error_rows(e));
+            return rows;
+        }
+        Some(Lazy::Loaded(e)) => e,
+    };
+    if let Some(st) = &e.status {
+        rows.push(("Express Status".to_string(), express_status(st, e.status_reason.as_deref())));
+    }
+    match e.current() {
+        Some(c) if !c.ingress.is_empty() => {
+            for (access, url) in &c.ingress {
+                rows.push((format!("Endpoint ({})", access.to_lowercase()), url.clone()));
+            }
+        }
+        _ => rows.push(("Endpoint".to_string(), "—".to_string())),
+    }
+    rows.push((String::new(), "· full configuration — 9".to_string()));
+    rows
+}
+
+fn express_status(status: &str, reason: Option<&str>) -> String {
+    let mark = match status {
+        "ACTIVE" => "✓ ",
+        "INACTIVE" => "✗ ",
+        _ => "",
+    };
+    match reason {
+        Some(r) => format!("{mark}{status} — {r}"),
+        None => format!("{mark}{status}"),
+    }
+}
+
+/// The Express section: the ECS-managed side of an Express Mode service
+/// (`DescribeExpressGatewayService`) — endpoint, container, scaling and
+/// network, per active configuration (two while a deployment runs).
+/// Secrets show their `valueFrom` reference only.
+pub fn ecs_express_lines(
+    svc: &EcsServiceInfo,
+    express: Option<&Lazy<crate::aws::services::ecs::EcsExpressService>>,
+) -> Vec<(String, String)> {
+    use crate::aws::services::cloudwatch::fmt_epoch_secs;
+    let mut rows: Vec<(String, String)> = vec![(String::new(), String::new())];
+    if !svc.express {
+        rows.push((String::new(), "Not an Express Mode service — you manage its resources".to_string()));
+        return rows;
+    }
+    let e = match express {
+        None | Some(Lazy::Loading) => {
+            rows.push((String::new(), "Loading…".to_string()));
+            return rows;
+        }
+        Some(Lazy::Error(e)) => {
+            rows.extend(error_rows(e));
+            return rows;
+        }
+        Some(Lazy::Loaded(e)) => e,
+    };
+    if let Some(st) = &e.status {
+        rows.push(("Status".to_string(), express_status(st, e.status_reason.as_deref())));
+    }
+    if let Some(r) = &e.infrastructure_role_arn {
+        rows.push(("Infrastructure Role".to_string(), r.clone()));
+    }
+    if let Some(d) = &e.current_deployment {
+        rows.push(("Current Deployment".to_string(), d.clone()));
+    }
+    if let Some(t) = e.created_secs {
+        rows.push(("Created".to_string(), fmt_epoch_secs(t)));
+    }
+    if let Some(t) = e.updated_secs {
+        rows.push(("Updated".to_string(), fmt_epoch_secs(t)));
+    }
+    rows.push((String::new(), String::new()));
+    if e.configs.is_empty() {
+        rows.push((String::new(), "No active configuration".to_string()));
+        return rows;
+    }
+    let mut configs: Vec<&crate::aws::services::ecs::EcsExpressConfig> = e.configs.iter().collect();
+    configs.sort_by_key(|c| std::cmp::Reverse(c.created_secs.unwrap_or(0)));
+    let many = configs.len() > 1;
+    for (i, c) in configs.iter().enumerate() {
+        let title = match (many, i) {
+            (false, _) => "Configuration".to_string(),
+            (true, 0) => "Configuration (newest)".to_string(),
+            (true, _) => "Configuration (being replaced)".to_string(),
+        };
+        rows.push((title, String::new()));
+        for (access, url) in &c.ingress {
+            rows.push((format!("  Endpoint ({})", access.to_lowercase()), url.clone()));
+        }
+        if let Some(img) = &c.image {
+            rows.push(("  Image".to_string(), img.clone()));
+        }
+        if let Some(p) = c.container_port {
+            rows.push(("  Container Port".to_string(), p.to_string()));
+        }
+        if let Some(h) = &c.health_check_path {
+            rows.push(("  Health Check".to_string(), h.clone()));
+        }
+        let size = match (&c.cpu, &c.memory) {
+            (Some(cpu), Some(mem)) => Some(format!("{cpu} CPU units · {mem} MiB")),
+            (Some(cpu), None) => Some(format!("{cpu} CPU units")),
+            (None, Some(mem)) => Some(format!("{mem} MiB")),
+            _ => None,
+        };
+        if let Some(sz) = size {
+            let arch = c.cpu_architecture.as_deref().map(|a| format!(" · {a}")).unwrap_or_default();
+            rows.push(("  Size".to_string(), format!("{sz}{arch}")));
+        }
+        if let Some((min, max, metric, target)) = &c.scaling {
+            let range = match (min, max) {
+                (Some(lo), Some(hi)) => format!("{lo}–{hi} tasks"),
+                (Some(lo), None) => format!("≥ {lo} tasks"),
+                (None, Some(hi)) => format!("≤ {hi} tasks"),
+                _ => "—".to_string(),
+            };
+            let on = match (metric, target) {
+                (Some(m), Some(t)) => format!(" · {m} target {t}"),
+                (Some(m), None) => format!(" · {m}"),
+                _ => String::new(),
+            };
+            rows.push(("  Scaling".to_string(), format!("{range}{on}")));
+        }
+        if let Some(td) = &c.task_definition_arn {
+            rows.push(("  Task Definition".to_string(), td.rsplit('/').next().unwrap_or(td).to_string()));
+        }
+        if let Some(r) = &c.task_role_arn {
+            rows.push(("  Task Role".to_string(), r.clone()));
+        }
+        if let Some(r) = &c.execution_role_arn {
+            rows.push(("  Execution Role".to_string(), r.clone()));
+        }
+        if let Some(g) = &c.log_group {
+            rows.push(("  Log Group".to_string(), g.clone()));
+        }
+        if !c.subnets.is_empty() {
+            rows.push(("  Subnets".to_string(), c.subnets.join(", ")));
+        }
+        if !c.security_groups.is_empty() {
+            rows.push(("  Security Groups".to_string(), c.security_groups.join(", ")));
+        }
+        if !c.environment.is_empty() {
+            rows.push(("  Environment".to_string(), format!("{} variable(s)", c.environment.len())));
+            for (k, v) in &c.environment {
+                rows.push((format!("    {k}"), if v.is_empty() { "—".to_string() } else { v.clone() }));
+            }
+        }
+        if !c.secrets.is_empty() {
+            rows.push(("  Secrets".to_string(), format!("{} reference(s) — values are never read", c.secrets.len())));
+            for (name, from) in &c.secrets {
+                rows.push((format!("    {name}"), from.clone()));
+            }
+        }
+        if let Some(r) = &c.revision_arn {
+            rows.push(("  Service Revision".to_string(), r.rsplit('/').next().unwrap_or(r).to_string()));
+        }
+        if let Some(t) = c.created_secs {
+            rows.push(("  Created".to_string(), fmt_epoch_secs(t)));
+        }
+        rows.push((String::new(), String::new()));
+    }
+    rows
+}
+
+// ── ECS Daemon split pane ───────────────────────────────────────────────────
+
+pub(super) fn render_ecs_daemon_split(
+    app: &App,
+    daemon: &crate::aws::services::ecs::EcsDaemon,
+    area: Rect,
+    frame: &mut Frame,
+) {
+    let mut header = vec![Line::raw(""), header_name_line(&daemon.name)];
+    header.push(Line::raw(""));
+    header.push(header_kv("Status", &daemon.status));
+    header.push(header_kv(
+        "Instances",
+        &format!("{} running · {} without", daemon.running(), daemon.without()),
+    ));
+    header.push(header_kv("Cluster", &daemon.cluster_name));
+    header.push(Line::raw(""));
+    let sections = &crate::aws::services::ecs::ECS_DAEMON_SECTIONS;
+    let tabs = descriptor_tabs(app, sections);
+    render_ecs_split(
+        app,
+        "ECS Daemon",
+        &detail_footer(app, app.details_focused, sections.len(), ""),
+        header,
+        &tabs,
+        area,
+        frame,
+    );
+}
+
+/// `ecs/cp-name` → `cp-name`: capacity provider ARNs end in the name.
+fn provider_name(arn: &str) -> &str {
+    arn.rsplit('/').next().unwrap_or(arn)
+}
+
+pub fn ecs_daemon_section_lines(
+    daemon: &crate::aws::services::ecs::EcsDaemon,
+    section: crate::aws::services::ecs::EcsDaemonDetailSection,
+    revisions: Option<&Lazy<Vec<crate::aws::services::ecs::EcsDaemonRevision>>>,
+    deployments: Option<&Lazy<Vec<crate::aws::services::ecs::EcsDaemonDeployment>>>,
+) -> Vec<(String, String)> {
+    use crate::aws::services::cloudwatch::fmt_epoch_secs;
+    use crate::aws::services::ecs::EcsDaemonDetailSection as S;
+    match section {
+        S::Overview => {
+            let mut rows: Vec<(String, String)> = vec![(String::new(), String::new())];
+            rows.push(("Name".to_string(), daemon.name.clone()));
+            rows.push(("ARN".to_string(), daemon.arn.clone()));
+            rows.push(("Cluster".to_string(), daemon.cluster_name.clone()));
+            rows.push(("Status".to_string(), daemon.status.clone()));
+            if let Some(t) = daemon.created_secs {
+                rows.push(("Created".to_string(), fmt_epoch_secs(t)));
+            }
+            if let Some(t) = daemon.updated_secs {
+                rows.push(("Updated".to_string(), fmt_epoch_secs(t)));
+            }
+            rows.push((String::new(), String::new()));
+            // What people open a daemon for: is it on every instance?
+            rows.push(("Coverage".to_string(), String::new()));
+            let inst = |n: i32| if n == 1 { "1 instance".to_string() } else { format!("{n} instances") };
+            rows.push(("  Running On".to_string(), inst(daemon.running())));
+            rows.push((
+                "  Without Daemon".to_string(),
+                if daemon.without() > 0 {
+                    format!("⚠ {} — the daemon task failed or isn't placed there", inst(daemon.without()))
+                } else {
+                    "0".to_string()
+                },
+            ));
+            if daemon.revisions.len() > 1 {
+                rows.push((
+                    "  Revisions".to_string(),
+                    format!("{} — a deployment is replacing one", daemon.revisions.len()),
+                ));
+            }
+            const CAP: usize = 8;
+            let providers: Vec<(&str, i32, i32)> = daemon
+                .revisions
+                .iter()
+                .flat_map(|r| r.providers.iter().map(|p| (provider_name(&p.arn), p.running, p.without)))
+                .collect();
+            if !providers.is_empty() {
+                rows.push((String::new(), String::new()));
+                rows.push(("Capacity Providers".to_string(), String::new()));
+                for (name, running, without) in providers.iter().take(CAP) {
+                    let miss = if *without > 0 { format!(" · ⚠ {without} without") } else { String::new() };
+                    rows.push((format!("  {name}"), format!("{running} running{miss}")));
+                }
+                if providers.len() > CAP {
+                    rows.push((String::new(), format!("· {} more", providers.len() - CAP)));
+                }
+            }
+            if let Some(d) = &daemon.deployment_arn {
+                rows.push((String::new(), String::new()));
+                rows.push(("Latest Deployment".to_string(), d.rsplit('/').next().unwrap_or(d).to_string()));
+                rows.push((String::new(), "· history — 3 <Tab>".to_string()));
+            }
+            rows
+        }
+        S::Revisions => ecs_daemon_revision_lines(daemon, revisions),
+        S::Deployments => ecs_daemon_deployment_lines(deployments),
+        S::Tags => map_tags_lines(&daemon.tags),
+    }
+}
+
+fn ecs_daemon_revision_lines(
+    daemon: &crate::aws::services::ecs::EcsDaemon,
+    revisions: Option<&Lazy<Vec<crate::aws::services::ecs::EcsDaemonRevision>>>,
+) -> Vec<(String, String)> {
+    use crate::aws::services::cloudwatch::fmt_epoch_secs;
+    let mut rows: Vec<(String, String)> = vec![(String::new(), String::new())];
+    if daemon.revisions.is_empty() {
+        rows.push((String::new(), "No current revision".to_string()));
+        return rows;
+    }
+    let list = match revisions {
+        None | Some(Lazy::Loading) => {
+            rows.push((String::new(), "Loading…".to_string()));
+            return rows;
+        }
+        Some(Lazy::Error(e)) => {
+            rows.extend(error_rows(e));
+            return rows;
+        }
+        Some(Lazy::Loaded(list)) => list,
+    };
+    if list.is_empty() {
+        rows.push((String::new(), "No revisions returned".to_string()));
+        return rows;
+    }
+    let yn = |b: Option<bool>| match b {
+        Some(true) => "yes".to_string(),
+        Some(false) => "no".to_string(),
+        None => "—".to_string(),
+    };
+    for r in list {
+        rows.push((format!("Revision {}", r.arn.rsplit('/').next().unwrap_or(&r.arn)), String::new()));
+        if let Some(cur) = daemon.revisions.iter().find(|c| c.arn == r.arn) {
+            rows.push(("  Instances".to_string(), format!("{} running · {} without", cur.running, cur.without)));
+        }
+        rows.push((
+            "  Critical".to_string(),
+            match r.critical {
+                Some(true) => "yes — a failed daemon task drains its instance".to_string(),
+                Some(false) => "no — the instance stays in service without it".to_string(),
+                None => "—".to_string(),
+            },
+        ));
+        rows.push(("  Execute Command".to_string(), yn(r.execute_command)));
+        if let Some(p) = &r.propagate_tags {
+            rows.push(("  Propagate Tags".to_string(), p.clone()));
+        }
+        for (name, image, digest) in &r.images {
+            let pinned = digest.as_deref().map(|d| format!(" @ {}", d)).unwrap_or_default();
+            rows.push((format!("  Image ({name})"), format!("{image}{pinned}")));
+        }
+        if let Some(t) = r.created_secs {
+            rows.push(("  Created".to_string(), fmt_epoch_secs(t)));
+        }
+        match (&r.task_definition, &r.task_definition_arn) {
+            (Some(td), _) => {
+                rows.push(("  Task Definition".to_string(), format!("{}:{}", td.family, td.revision)));
+                if let Some(s) = &td.status {
+                    rows.push(("    Status".to_string(), s.clone()));
+                }
+                let size = [td.cpu.as_ref().map(|c| format!("{c} CPU units")), td.memory.as_ref().map(|m| format!("{m} MiB"))]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>();
+                if !size.is_empty() {
+                    rows.push(("    Size".to_string(), size.join(" · ")));
+                }
+                if let Some(r) = &td.task_role_arn {
+                    rows.push(("    Task Role".to_string(), r.clone()));
+                }
+                if let Some(r) = &td.execution_role_arn {
+                    rows.push(("    Execution Role".to_string(), r.clone()));
+                }
+                if let Some(m) = &td.pid_mode {
+                    rows.push(("    PID Mode".to_string(), m.clone()));
+                }
+                if let Some(m) = &td.ipc_mode {
+                    rows.push(("    IPC Mode".to_string(), m.clone()));
+                }
+                for c in &td.containers {
+                    rows.push((format!("    {}", c.name), c.image.clone()));
+                    let mut facts = vec![format!("cpu {}", c.cpu)];
+                    if let Some(m) = c.memory {
+                        facts.push(format!("{m} MiB"));
+                    }
+                    if !c.essential {
+                        facts.push("not essential".to_string());
+                    }
+                    if c.privileged {
+                        facts.push("⚠ privileged".to_string());
+                    }
+                    if c.readonly_root {
+                        facts.push("read-only root".to_string());
+                    }
+                    if let Some(l) = &c.log_driver {
+                        facts.push(format!("logs: {l}"));
+                    }
+                    rows.push(("      Settings".to_string(), facts.join(" · ")));
+                    for (k, v) in &c.environment {
+                        rows.push((format!("      env {k}"), if v.is_empty() { "—".to_string() } else { v.clone() }));
+                    }
+                    for (name, from) in &c.secrets {
+                        rows.push((format!("      secret {name}"), from.clone()));
+                    }
+                }
+                if let Some(t) = td.registered_secs {
+                    rows.push(("    Registered".to_string(), fmt_epoch_secs(t)));
+                }
+            }
+            (None, Some(arn)) => {
+                rows.push(("  Task Definition".to_string(), arn.rsplit('/').next().unwrap_or(arn).to_string()));
+                rows.push((String::new(), "⚠ DescribeDaemonTaskDefinition failed — only its name is shown".to_string()));
+            }
+            (None, None) => {}
+        }
+        rows.push((String::new(), String::new()));
+    }
+    rows
+}
+
+fn ecs_daemon_deployment_lines(
+    deployments: Option<&Lazy<Vec<crate::aws::services::ecs::EcsDaemonDeployment>>>,
+) -> Vec<(String, String)> {
+    use crate::aws::services::cloudwatch::fmt_epoch_secs;
+    let mut rows: Vec<(String, String)> = vec![(String::new(), String::new())];
+    let list = match deployments {
+        None | Some(Lazy::Loading) => {
+            rows.push((String::new(), "Loading…".to_string()));
+            return rows;
+        }
+        Some(Lazy::Error(e)) => {
+            rows.extend(error_rows(e));
+            return rows;
+        }
+        Some(Lazy::Loaded(list)) => list,
+    };
+    if list.is_empty() {
+        rows.push((String::new(), "No deployments recorded for this daemon".to_string()));
+        return rows;
+    }
+    for d in list {
+        let when = d.created_secs.map(fmt_epoch_secs).unwrap_or_else(|| "—".to_string());
+        let mark = match d.status.as_str() {
+            "SUCCESSFUL" => "✓ ",
+            "ROLLBACK_FAILED" | "ROLLBACK_SUCCESSFUL" | "ROLLBACK_IN_PROGRESS" | "STOPPED" => "✗ ",
+            _ => "",
+        };
+        rows.push((when, format!("{mark}{}", d.status)));
+        if let Some(r) = &d.status_reason {
+            rows.push(("  Reason".to_string(), r.clone()));
+        }
+        if let Some(t) = &d.target_revision_arn {
+            rows.push(("  Target Revision".to_string(), t.rsplit('/').next().unwrap_or(t).to_string()));
+        }
+        let (running, without, draining) = d.target_counts;
+        if running.is_some() || without.is_some() || draining.is_some() {
+            let n = |x: Option<i32>| x.map(|v| v.to_string()).unwrap_or_else(|| "—".to_string());
+            rows.push((
+                "  Instances".to_string(),
+                format!("{} running · {} without · {} draining", n(running), n(without), n(draining)),
+            ));
+        }
+        if d.source_revisions > 0 {
+            rows.push(("  Replacing".to_string(), format!("{} revision(s)", d.source_revisions)));
+        }
+        let mut cfg = Vec::new();
+        if let Some(p) = d.drain_percent {
+            cfg.push(format!("drain {p}% at a time"));
+        }
+        if let Some(b) = d.bake_minutes.filter(|b| *b > 0) {
+            cfg.push(format!("bake {b} min"));
+        }
+        if !cfg.is_empty() {
+            rows.push(("  Rollout".to_string(), cfg.join(" · ")));
+        }
+        if let Some((reason, to)) = &d.rollback {
+            let to = to.as_deref().map(|a| a.rsplit('/').next().unwrap_or(a)).unwrap_or("previous revision");
+            rows.push((
+                "  Rolled Back".to_string(),
+                match reason {
+                    Some(r) => format!("to {to} — {r}"),
+                    None => format!("to {to}"),
+                },
+            ));
+        }
+        if let Some(cb) = &d.circuit_breaker {
+            rows.push(("  Circuit Breaker".to_string(), cb.clone()));
+        }
+        if !d.triggered_alarms.is_empty() {
+            rows.push(("  Alarms Triggered".to_string(), format!("⚠ {}", d.triggered_alarms.join(", "))));
+        }
+        if let Some(t) = d.finished_secs {
+            rows.push(("  Finished".to_string(), fmt_epoch_secs(t)));
+        }
+        rows.push((String::new(), String::new()));
+    }
+    if list.len() >= crate::aws::services::ecs::MAX_DAEMON_DEPLOYMENTS {
+        rows.push((
+            String::new(),
+            format!("· newest {} deployments only", crate::aws::services::ecs::MAX_DAEMON_DEPLOYMENTS),
+        ));
+    }
+    rows
 }
 
 // ── ECS Task Definition split pane ──────────────────────────────────────────

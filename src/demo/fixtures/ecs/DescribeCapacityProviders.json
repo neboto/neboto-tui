@@ -9,4 +9,10 @@
   },
   "updateStatus": "UPDATE_COMPLETE",
   "tags": []
+}, {
+  "capacityProviderArn": "arn:aws:ecs:{{region}}:{{account}}:capacity-provider/acme-prod-mi",
+  "name": "acme-prod-mi", "status": "ACTIVE", "type": "MANAGED_INSTANCES",
+  "managedInstancesProvider": {"infrastructureRoleArn": "arn:aws:iam::{{account}}:role/ecsInfrastructureRole"},
+  "updateStatus": "UPDATE_COMPLETE",
+  "tags": []
 }], "failures": []}

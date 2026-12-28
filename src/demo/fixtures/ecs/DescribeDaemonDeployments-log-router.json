@@ -1,0 +1,24 @@
+{"daemonDeployments": [
+  {
+    "daemonDeploymentArn": "arn:aws:ecs:{{region}}:{{account}}:daemon-deployment/acme-prod/log-router/d-7c1e",
+    "clusterArn": "arn:aws:ecs:{{region}}:{{account}}:cluster/acme-prod",
+    "status": "ROLLBACK_SUCCESSFUL",
+    "statusReason": "Daemon tasks failed to start on 3 instances; the circuit breaker rolled back to revision 3.",
+    "targetDaemonRevision": {"arn": "arn:aws:ecs:{{region}}:{{account}}:daemon-revision/acme-prod/log-router/4", "totalRunningInstanceCount": 0, "totalWithoutDaemonInstanceCount": 3, "totalDrainingInstanceCount": 0},
+    "sourceDaemonRevisions": [{"arn": "arn:aws:ecs:{{region}}:{{account}}:daemon-revision/acme-prod/log-router/3"}],
+    "circuitBreaker": {"failureCount": 3, "status": "TRIGGERED", "threshold": 3},
+    "rollback": {"reason": "circuit breaker triggered", "startedAt": {{epoch:now-2d+40m}}, "rollbackTargetDaemonRevisionArn": "arn:aws:ecs:{{region}}:{{account}}:daemon-revision/acme-prod/log-router/3"},
+    "deploymentConfiguration": {"drainPercent": 20.0, "bakeTimeInMinutes": 10},
+    "createdAt": {{epoch:now-2d}}, "startedAt": {{epoch:now-2d}}, "finishedAt": {{epoch:now-2d+55m}}
+  },
+  {
+    "daemonDeploymentArn": "arn:aws:ecs:{{region}}:{{account}}:daemon-deployment/acme-prod/log-router/d-5a90",
+    "clusterArn": "arn:aws:ecs:{{region}}:{{account}}:cluster/acme-prod",
+    "status": "SUCCESSFUL",
+    "targetDaemonRevision": {"arn": "arn:aws:ecs:{{region}}:{{account}}:daemon-revision/acme-prod/log-router/3", "totalRunningInstanceCount": 6, "totalWithoutDaemonInstanceCount": 0, "totalDrainingInstanceCount": 0},
+    "sourceDaemonRevisions": [{"arn": "arn:aws:ecs:{{region}}:{{account}}:daemon-revision/acme-prod/log-router/2"}],
+    "circuitBreaker": {"failureCount": 0, "status": "MONITORING_COMPLETE", "threshold": 3},
+    "deploymentConfiguration": {"drainPercent": 20.0, "bakeTimeInMinutes": 10},
+    "createdAt": {{epoch:now-12d}}, "startedAt": {{epoch:now-12d}}, "finishedAt": {{epoch:now-12d+50m}}
+  }
+], "failures": []}

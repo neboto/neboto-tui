@@ -12,6 +12,10 @@
 //!   shows the CI role deployed it
 //! - ECS service `reports-nightly` is scaled to 0/0: the Services list
 //!   shows it as `◌ scaled to 0` rather than a healthy green row
+//! - ECS daemon `log-router` reads `missing on 1`: its revision-4 rollout
+//!   failed and rolled back, and one Managed Instance runs without it
+//! - ECS service `status-api` is an Express Mode service; its Overview
+//!   shows the public endpoint
 //! - `storefront-web` → its target group → `storefront-alb` → `alb-sg` →
 //!   `web-sg` is the Enter-to-follow chain; everything on it is owned by
 //!   the `storefront-prod` stack, which has drifted (the target group's
@@ -140,6 +144,7 @@ pub static FIXTURES: &[Fixture] = &[
     // A service's own tasks (its Tasks section) vs the cluster-wide load.
     // Stopped tasks exist only for orders-worker (the failed rollout).
     fx!("ecs", "ListTasks", when ["reports-nightly"], "ListTasks-none.json"),
+    fx!("ecs", "ListTasks", when ["status-api"], "ListTasks-none.json"),
     fx!("ecs", "ListTasks", when ["STOPPED", "storefront-web"], "ListTasks-none.json"),
     fx!("ecs", "ListTasks", when ["STOPPED"], "ListTasks-stopped.json"),
     fx!("ecs", "ListTasks", when ["orders-worker"], "ListTasks-worker.json"),
@@ -151,6 +156,19 @@ pub static FIXTURES: &[Fixture] = &[
     fx!("ecs", "DescribeTasks", when ["5d1e0c7a"], "DescribeTasks-stopped.json"),
     fx!("ecs", "DescribeTasks", when ["3c4d5e6f"], "DescribeTasks-worker.json"),
     fx!("ecs", "DescribeTasks", "DescribeTasks-web.json"),
+    // `status-api` is an Express Mode service (ECS owns its ALB, scaling and
+    // network): its Overview shows the endpoint, the Express section the rest.
+    fx!("ecs", "DescribeExpressGatewayService", when ["status-api"], "DescribeExpressGatewayService-status-api.json"),
+    // The `log-router` daemon (Daemons tab) is missing on one Managed
+    // Instance: revision 4 failed to start, the circuit breaker rolled the
+    // deployment back, and the instance it never reached runs without it.
+    fx!("ecs", "ListDaemons", "ListDaemons.json"),
+    fx!("ecs", "DescribeDaemon", when ["log-router"], "DescribeDaemon-log-router.json"),
+    fx!("ecs", "ListTagsForResource", when ["daemon/acme-prod/log-router"], "ListTagsForResource-log-router.json"),
+    fx!("ecs", "DescribeDaemonRevisions", when ["log-router"], "DescribeDaemonRevisions-log-router.json"),
+    fx!("ecs", "DescribeDaemonTaskDefinition", when ["log-router"], "DescribeDaemonTaskDefinition-log-router.json"),
+    fx!("ecs", "ListDaemonDeployments", when ["log-router"], "ListDaemonDeployments-log-router.json"),
+    fx!("ecs", "DescribeDaemonDeployments", when ["log-router"], "DescribeDaemonDeployments-log-router.json"),
     // ── IAM ──────────────────────────────────────────────────────────────────
     // Per-principal calls match on `RoleName=` / `UserName=` / the policy
     // ARN's tail in the form body.
