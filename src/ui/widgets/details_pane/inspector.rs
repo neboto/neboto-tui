@@ -76,8 +76,10 @@ pub(super) fn render_insp_finding_split(app: &App, finding: &InspFinding, area: 
 pub fn insp_finding_section_lines(
     finding: &InspFinding,
     section: InspFindingDetailSection,
+    intel: Option<&crate::lazy::Lazy<crate::aws::services::inspector::InspThreatIntel>>,
 ) -> Vec<(String, String)> {
     match section {
+        InspFindingDetailSection::ThreatIntel => insp_threat_intel_lines(finding, intel),
         InspFindingDetailSection::Overview => {
             let mut rows = vec![
                 ("Finding ARN".to_string(), finding.arn.clone()),
@@ -106,6 +108,9 @@ pub fn insp_finding_section_lines(
             }
             if let Some(e) = finding.epss_display() {
                 rows.push(("EPSS".to_string(), e));
+            }
+            if !finding.cve.is_empty() {
+                rows.push(("CISA KEV".to_string(), kev_summary(intel)));
             }
             rows.push(("Fix Available".to_string(), finding.fix_available.clone()));
             rows.push(("Exploit Available".to_string(), finding.exploit_available.clone()));
@@ -207,6 +212,232 @@ pub fn insp_finding_section_lines(
             if !finding.remediation_url.is_empty() {
                 rows.push((String::new(), String::new()));
                 rows.push(("URL".to_string(), finding.remediation_url.clone()));
+            }
+            rows
+        }
+    }
+}
+
+// ── Threat intel (BatchGetFindingDetails) ────────────────────────────────────
+
+/// The Overview's one-line CISA KEV answer.
+fn kev_summary(intel: Option<&crate::lazy::Lazy<crate::aws::services::inspector::InspThreatIntel>>) -> String {
+    use crate::lazy::Lazy;
+    match intel {
+        None | Some(Lazy::Loading) => "…".to_string(),
+        Some(Lazy::Error(e)) => format!("⚠ {e}"),
+        Some(Lazy::Loaded(t)) if t.in_kev() => match &t.cisa_due {
+            Some(due) => format!("⚠ known exploited · remediation due {due}"),
+            None => "⚠ known exploited".to_string(),
+        },
+        Some(Lazy::Loaded(_)) => "not listed".to_string(),
+    }
+}
+
+fn insp_threat_intel_lines(
+    finding: &InspFinding,
+    intel: Option<&crate::lazy::Lazy<crate::aws::services::inspector::InspThreatIntel>>,
+) -> Vec<(String, String)> {
+    use crate::lazy::Lazy;
+    if finding.cve.is_empty() {
+        return vec![(String::new(), "No threat intel — this finding isn't a CVE".to_string())];
+    }
+    let t = match intel {
+        None | Some(Lazy::Loading) => return vec![("Threat intel".to_string(), "Loading…".to_string())],
+        Some(Lazy::Error(e)) => return error_rows(e),
+        Some(Lazy::Loaded(t)) => t,
+    };
+    let mut rows = vec![("CISA KEV".to_string(), String::new())];
+    if t.in_kev() {
+        rows.push(("Listed".to_string(), format!("⚠ {}", t.cisa_added.clone().unwrap_or_else(|| "yes".to_string()))));
+        if let Some(d) = &t.cisa_due {
+            rows.push(("Remediation due".to_string(), d.clone()));
+        }
+        if !t.cisa_action.is_empty() {
+            rows.push(("Required action".to_string(), t.cisa_action.clone()));
+        }
+    } else {
+        rows.push((String::new(), "Not on CISA's Known Exploited Vulnerabilities catalogue".to_string()));
+    }
+    rows.push((String::new(), String::new()));
+    rows.push(("Exploitation".to_string(), String::new()));
+    match (&t.exploit_first, &t.exploit_last) {
+        (None, None) => rows.push((String::new(), "None observed".to_string())),
+        (first, last) => {
+            if let Some(f) = first {
+                rows.push(("First seen".to_string(), f.clone()));
+            }
+            if let Some(l) = last {
+                rows.push(("Last seen".to_string(), l.clone()));
+            }
+        }
+    }
+    if let Some(e) = t.epss {
+        rows.push(("EPSS".to_string(), format!("{:.4} ({:.1}%)", e, e * 100.0)));
+    }
+    if let Some(r) = t.risk_score {
+        rows.push(("Risk score".to_string(), r.to_string()));
+    }
+    if !t.ttps.is_empty() {
+        rows.push((String::new(), String::new()));
+        rows.push((format!("Techniques ({})", t.ttps.len()), String::new()));
+        for x in t.ttps.iter().take(20) {
+            rows.push((format!("  {x}"), String::new()));
+        }
+    }
+    if !t.tools.is_empty() {
+        rows.push((String::new(), String::new()));
+        rows.push((format!("Tools ({})", t.tools.len()), String::new()));
+        for x in t.tools.iter().take(20) {
+            rows.push((format!("  {x}"), String::new()));
+        }
+    }
+    if !t.evidence.is_empty() {
+        rows.push((String::new(), String::new()));
+        rows.push((format!("Evidence ({})", t.evidence.len()), String::new()));
+        for (rule, detail, sev) in t.evidence.iter().take(20) {
+            let key = if rule.is_empty() { "Evidence".to_string() } else { rule.clone() };
+            let v = match (detail.is_empty(), sev.is_empty()) {
+                (false, false) => format!("{sev} · {detail}"),
+                (false, true) => detail.clone(),
+                (true, false) => sev.clone(),
+                (true, true) => "—".to_string(),
+            };
+            rows.push((key, v));
+        }
+    }
+    if !t.cwes.is_empty() {
+        rows.push((String::new(), String::new()));
+        rows.push(("CWEs".to_string(), t.cwes.join(", ")));
+    }
+    if !t.references.is_empty() {
+        rows.push((String::new(), String::new()));
+        rows.push((format!("References ({})", t.references.len()), String::new()));
+        for r in t.references.iter().take(10) {
+            rows.push(("Reference".to_string(), r.clone()));
+        }
+        if t.references.len() > 10 {
+            rows.push((String::new(), format!("· {} more", t.references.len() - 10)));
+        }
+    }
+    rows
+}
+
+// ── CIS scan split pane ──────────────────────────────────────────────────────
+
+pub(super) fn render_insp_cis_scan_split(
+    app: &App,
+    scan: &crate::aws::services::inspector::InspCisScan,
+    area: Rect,
+    frame: &mut Frame,
+) {
+    let mut subtitle = if scan.status.is_empty() { "—".to_string() } else { scan.status.clone() };
+    if let Some(c) = scan.checks_summary() {
+        subtitle.push_str(&format!(" · {c}"));
+    }
+    if !scan.level.is_empty() {
+        subtitle.push_str(&format!(" · {}", scan.level));
+    }
+    render_simple_split(
+        app,
+        area,
+        frame,
+        "CIS Scan",
+        scan.name(),
+        &subtitle,
+        &descriptor_tabs(app, &crate::aws::services::inspector::INSP_CIS_SCAN_SECTIONS),
+    );
+}
+
+/// One check row: `✗ 3 failed · 12 passed  Ensure MFA is enabled…`.
+fn cis_check_row(c: &crate::aws::services::inspector::InspCisCheck) -> (String, String) {
+    let mark = if c.failed > 0 { "✗" } else if c.passed > 0 { "✓" } else { "·" };
+    let mut v = format!("{mark} {} failed · {} passed", c.failed, c.passed);
+    if c.skipped > 0 {
+        v.push_str(&format!(" · {} skipped", c.skipped));
+    }
+    if !c.title.is_empty() {
+        v.push_str(&format!("  {}", c.title));
+    }
+    (if c.check_id.is_empty() { "—".to_string() } else { c.check_id.clone() }, v)
+}
+
+pub fn insp_cis_scan_section_lines(
+    scan: &crate::aws::services::inspector::InspCisScan,
+    section: crate::aws::services::inspector::InspCisScanDetailSection,
+    checks: Option<&crate::lazy::Lazy<(Vec<crate::aws::services::inspector::InspCisCheck>, bool)>>,
+) -> Vec<(String, String)> {
+    use crate::aws::services::inspector::InspCisScanDetailSection as S;
+    use crate::lazy::Lazy;
+    match section {
+        S::Overview => {
+            let dash = |s: &str| if s.is_empty() { "—".to_string() } else { s.to_string() };
+            let mut rows = vec![
+                ("Scan".to_string(), dash(&scan.name)),
+                ("Status".to_string(), dash(&scan.status)),
+                ("Scan date".to_string(), scan.scan_date.clone().unwrap_or_else(|| "—".to_string())),
+                ("Checks".to_string(), scan.checks_summary().unwrap_or_else(|| "—".to_string())),
+                ("Level".to_string(), dash(&scan.level)),
+                ("Scheduled by".to_string(), dash(&scan.scheduled_by)),
+                ("Configuration".to_string(), dash(&scan.config_arn)),
+                ("ARN".to_string(), scan.arn.clone()),
+                (String::new(), String::new()),
+                (format!("Target accounts ({})", scan.target_accounts.len()), String::new()),
+            ];
+            for a in scan.target_accounts.iter().take(8) {
+                rows.push(("Account".to_string(), a.clone()));
+            }
+            if scan.target_accounts.len() > 8 {
+                rows.push((String::new(), format!("· {} more", scan.target_accounts.len() - 8)));
+            }
+            rows.push((String::new(), String::new()));
+            rows.push(("Failing checks".to_string(), String::new()));
+            match checks {
+                None | Some(Lazy::Loading) => rows.push((String::new(), "Loading…".to_string())),
+                Some(Lazy::Error(e)) => rows.extend(error_rows(e)),
+                Some(Lazy::Loaded((list, _))) => {
+                    let failing: Vec<_> = list.iter().filter(|c| c.failed > 0).collect();
+                    if failing.is_empty() {
+                        rows.push((String::new(), "None".to_string()));
+                    }
+                    for c in failing.iter().take(8) {
+                        rows.push(cis_check_row(c));
+                    }
+                    if failing.len() > 8 {
+                        rows.push((String::new(), format!("· {} more — 2 Checks", failing.len() - 8)));
+                    }
+                }
+            }
+            rows
+        }
+        S::Checks => {
+            let (list, more) = match checks {
+                None | Some(Lazy::Loading) => return vec![("Checks".to_string(), "Loading…".to_string())],
+                Some(Lazy::Error(e)) => return error_rows(e),
+                Some(Lazy::Loaded((l, m))) => (l, *m),
+            };
+            if list.is_empty() {
+                return vec![(String::new(), "No check results for this scan".to_string())];
+            }
+            let mut rows = Vec::new();
+            for (label, keep) in [
+                ("Failing", (|c: &crate::aws::services::inspector::InspCisCheck| c.failed > 0) as fn(&_) -> bool),
+                ("Passing", |c| c.failed == 0 && c.passed > 0),
+                ("Skipped", |c| c.failed == 0 && c.passed == 0),
+            ] {
+                let group: Vec<_> = list.iter().filter(|c| keep(c)).collect();
+                if group.is_empty() {
+                    continue;
+                }
+                rows.push((String::new(), String::new()));
+                rows.push((format!("{label} ({})", group.len()), String::new()));
+                for c in group {
+                    rows.push(cis_check_row(c));
+                }
+            }
+            if more {
+                rows.push((String::new(), String::new()));
+                rows.push((String::new(), format!("· first {} checks shown", crate::aws::services::inspector::MAX_CIS_CHECKS)));
             }
             rows
         }

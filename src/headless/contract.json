@@ -1144,9 +1144,17 @@
       "Overview",
       "Tags"
     ],
+    "Inspector CIS Configuration": [
+      "Details"
+    ],
+    "Inspector CIS Scan": [
+      "Overview",
+      "Checks"
+    ],
     "Inspector Finding": [
       "Overview",
       "Vulnerability",
+      "Threat Intel",
       "Resource",
       "Remediation"
     ],

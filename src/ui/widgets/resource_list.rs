@@ -521,9 +521,18 @@ pub fn render_resource_list(app: &App, area: Rect, frame: &mut Frame) {
                 && app.list_state_filter.is_none()
             {
                 (
-                    "No member accounts visible".to_string(),
-                    "only the Inspector administrator can list members · P switch profile"
+                    "No accounts visible".to_string(),
+                    "this account's scan status needs inspector2:BatchGetAccountStatus; members, the Inspector administrator · P switch profile"
                         .to_string(),
+                )
+            }
+            else if app.current_service == Some(crate::aws::service::ServiceType::Inspector)
+                && app.inspector_view == crate::app::InspectorView::Cis
+                && app.list_state_filter.is_none()
+            {
+                (
+                    "No CIS scans or scan configurations".to_string(),
+                    "none in this region (scans need an EC2 instance with SSM) · inspector2:ListCisScans".to_string(),
                 )
             }
             // ElastiCache Global Datastores: the load stays silent when the

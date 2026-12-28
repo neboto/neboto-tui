@@ -278,8 +278,19 @@ impl AwsService for InspectorService {
             });
         }
 
-        // ── Member accounts (administrator / delegated admin only) ───────────
-        let mut members: Vec<Box<dyn Resource>> = Vec::new();
+        // ── Accounts: this one first, then members (administrator only) ─────
+        // `BatchGetAccountStatus` with no ids answers for the caller.
+        let mut own: Option<InspMember> = match self.client.batch_get_account_status().send().await {
+            Ok(out) => out.accounts().first().map(InspMember::own),
+            Err(e) => {
+                let _ = event_tx.send(Event::ResourceLoadWarning {
+                    service: service_type,
+                    warning: format!("account status: {}", crate::error::sdk_error_message(&e)),
+                });
+                None
+            }
+        };
+        let mut members: Vec<InspMember> = Vec::new();
         let mut m_token: Option<String> = None;
         loop {
             // `only_associated(false)` so removed / disassociated members show
@@ -291,7 +302,7 @@ impl AwsService for InspectorService {
             match req.send().await {
                 Ok(page) => {
                     for m in page.members() {
-                        members.push(Box::new(InspMember::from_sdk(m)) as Box<dyn Resource>);
+                        members.push(InspMember::from_sdk(m));
                     }
                     m_token = next_page_token(page.next_token(), &m_token);
                     if m_token.is_none() {
@@ -303,7 +314,13 @@ impl AwsService for InspectorService {
                     // accounts; stay silent then (the tab's empty state says
                     // so) and warn for anything else.
                     let msg = crate::error::sdk_error_message(&e);
-                    if !is_not_admin_error(&msg) {
+                    if is_not_admin_error(&msg) {
+                        if let Some(o) = own.as_mut() {
+                            o.members_note = Some(
+                                "· member accounts: only the Inspector administrator can list them".to_string(),
+                            );
+                        }
+                    } else {
                         let _ = event_tx.send(Event::ResourceLoadWarning {
                             service: service_type,
                             warning: format!("members: {}", msg),
@@ -313,11 +330,105 @@ impl AwsService for InspectorService {
                 }
             }
         }
-        if !members.is_empty() {
-            total += members.len();
+        // Each member's scan types, 10 accounts per call (the API's limit).
+        members.retain(|m| own.as_ref().is_none_or(|o| o.account_id != m.account_id));
+        let ids: Vec<String> = members.iter().map(|m| m.account_id.clone()).collect();
+        for chunk in ids.chunks(10) {
+            match self.client.batch_get_account_status().set_account_ids(Some(chunk.to_vec())).send().await {
+                Ok(out) => {
+                    for a in out.accounts() {
+                        if let Some(m) = members.iter_mut().find(|m| m.account_id == a.account_id()) {
+                            m.apply_status(a);
+                        }
+                    }
+                }
+                Err(e) => {
+                    let _ = event_tx.send(Event::ResourceLoadWarning {
+                        service: service_type,
+                        warning: format!("member account status: {}", crate::error::sdk_error_message(&e)),
+                    });
+                    break;
+                }
+            }
+        }
+        let accounts: Vec<Box<dyn Resource>> = own
+            .into_iter()
+            .chain(members)
+            .map(|m| Box::new(m) as Box<dyn Resource>)
+            .collect();
+        if !accounts.is_empty() {
+            total += accounts.len();
             let _ = event_tx.send(Event::ResourcesPartiallyLoaded {
                 service: service_type,
-                resources: members,
+                resources: accounts,
+                progress: LoadProgress {
+                    loaded_count: total,
+                    total_count: None,
+                    status_message: None,
+                },
+            });
+        }
+
+        // ── CIS benchmark scan configurations, then the newest scans ─────────
+        let mut cis: Vec<Box<dyn Resource>> = Vec::new();
+        let mut c_token: Option<String> = None;
+        loop {
+            match self.client.list_cis_scan_configurations().max_results(100).set_next_token(c_token.clone()).send().await {
+                Ok(page) => {
+                    cis.extend(
+                        page.scan_configurations()
+                            .iter()
+                            .map(|c| Box::new(InspCisConfig::from_sdk(c)) as Box<dyn Resource>),
+                    );
+                    c_token = next_page_token(page.next_token(), &c_token);
+                    if c_token.is_none() || cis.len() >= MAX_CIS_SCANS {
+                        break;
+                    }
+                }
+                Err(e) => {
+                    let _ = event_tx.send(Event::ResourceLoadWarning {
+                        service: service_type,
+                        warning: format!("CIS scan configurations: {}", crate::error::sdk_error_message(&e)),
+                    });
+                    break;
+                }
+            }
+        }
+        let mut scans = 0usize;
+        let mut s_token: Option<String> = None;
+        loop {
+            let req = self
+                .client
+                .list_cis_scans()
+                .sort_by(aws_sdk_inspector2::types::ListCisScansSortBy::ScanStartDate)
+                .sort_order(aws_sdk_inspector2::types::CisSortOrder::Desc)
+                .max_results(50)
+                .set_next_token(s_token.clone());
+            match req.send().await {
+                Ok(page) => {
+                    for c in page.scans().iter().take(MAX_CIS_SCANS - scans) {
+                        cis.push(Box::new(InspCisScan::from_sdk(c)) as Box<dyn Resource>);
+                        scans += 1;
+                    }
+                    s_token = next_page_token(page.next_token(), &s_token);
+                    if s_token.is_none() || scans >= MAX_CIS_SCANS {
+                        break;
+                    }
+                }
+                Err(e) => {
+                    let _ = event_tx.send(Event::ResourceLoadWarning {
+                        service: service_type,
+                        warning: format!("CIS scans: {}", crate::error::sdk_error_message(&e)),
+                    });
+                    break;
+                }
+            }
+        }
+        if !cis.is_empty() {
+            total += cis.len();
+            let _ = event_tx.send(Event::ResourcesPartiallyLoaded {
+                service: service_type,
+                resources: cis,
                 progress: LoadProgress {
                     loaded_count: total,
                     total_count: None,
@@ -859,8 +970,9 @@ fn short_digest(id: &str) -> String {
 crate::sections! {
     pub enum InspFindingDetailSection,
     pub static INSP_FINDING_SECTIONS = [
-        Overview "Overview",
+        Overview "Overview" => crate::app::App::trigger_insp_threat_intel_load,
         Vulnerability "Vulnerability",
+        ThreatIntel "Threat Intel" => crate::app::App::trigger_insp_threat_intel_load,
         Resource "Resource",
         Remediation "Remediation",
     ]
@@ -1262,27 +1374,101 @@ impl Resource for InspFilter {
 
 // ── InspMember (organization member accounts) ────────────────────────────────
 
-#[derive(Debug, Clone)]
+/// One row of the Accounts tab: the caller's own account (first, from
+/// `BatchGetAccountStatus`), or a member account the administrator lists
+/// (`ListMembers`), each with which scan types Inspector runs there.
+#[derive(Debug, Clone, Default)]
 pub struct InspMember {
     pub account_id: String,
+    /// `account_id`, or `account_id (this account)` for the caller's.
+    pub display_name: String,
+    /// The caller's own account, not a member.
+    pub is_self: bool,
+    /// A member's `RelationshipStatus` (blank on the caller's own row).
     pub relationship_status: String,
     pub delegated_admin: String,
     pub updated_at: String,
+    /// Inspector's own status in the account (`ENABLED` / `DISABLED` / …),
+    /// blank until `BatchGetAccountStatus` answers for it.
+    pub account_status: String,
+    /// (scan type, status — and why, when it isn't enabled).
+    pub scan_types: Vec<(String, String)>,
+    /// The caller's row only: why no members are listed, when that's known.
+    pub members_note: Option<String>,
     pub tags: HashMap<String, String>,
 }
 
 impl InspMember {
     fn from_sdk(m: &aws_sdk_inspector2::types::Member) -> Self {
+        let account_id = m.account_id().unwrap_or_default().to_string();
         Self {
-            account_id: m.account_id().unwrap_or_default().to_string(),
+            display_name: account_id.clone(),
+            account_id,
             relationship_status: m
                 .relationship_status()
                 .map(|s| s.as_str().to_string())
                 .unwrap_or_default(),
             delegated_admin: m.delegated_admin_account_id().unwrap_or_default().to_string(),
             updated_at: m.updated_at().map(fmt_dt).unwrap_or_default(),
-            tags: HashMap::new(),
+            ..Default::default()
         }
+    }
+
+    /// The caller's own account, from its `AccountState`.
+    pub(crate) fn own(a: &aws_sdk_inspector2::types::AccountState) -> Self {
+        let mut row = Self {
+            account_id: a.account_id().to_string(),
+            display_name: format!("{} (this account)", a.account_id()),
+            is_self: true,
+            ..Default::default()
+        };
+        row.apply_status(a);
+        row
+    }
+
+    pub(crate) fn apply_status(&mut self, a: &aws_sdk_inspector2::types::AccountState) {
+        self.account_status = a.state().map(|s| s.status().as_str().to_string()).unwrap_or_default();
+        self.scan_types = a.resource_state().map(scan_type_rows).unwrap_or_default();
+    }
+
+    /// The scan types turned on, for the list's second column.
+    pub fn enabled_scan_types(&self) -> Vec<&str> {
+        self.scan_types
+            .iter()
+            .filter(|(_, v)| v == "ENABLED")
+            .map(|(k, _)| k.as_str())
+            .collect()
+    }
+}
+
+/// Every scan type `ResourceState` reports, in the console's order.
+fn scan_type_rows(r: &aws_sdk_inspector2::types::ResourceState) -> Vec<(String, String)> {
+    let one = |s: Option<&aws_sdk_inspector2::types::State>| -> Option<String> {
+        let s = s?;
+        let status = s.status().as_str().to_string();
+        let msg = s.error_message();
+        Some(if status != "ENABLED" && !msg.is_empty() { format!("{status} — {msg}") } else { status })
+    };
+    [
+        ("EC2", one(r.ec2())),
+        ("ECR", one(r.ecr())),
+        ("Lambda", one(r.lambda())),
+        ("Lambda code", one(r.lambda_code())),
+        ("Code repositories", one(r.code_repository())),
+        ("AMI", one(r.ami())),
+    ]
+    .into_iter()
+    .filter_map(|(k, v)| v.map(|v| (k.to_string(), v)))
+    .collect()
+}
+
+fn account_status_state(status: &str) -> ResourceState {
+    match status {
+        "ENABLED" => ResourceState::Available,
+        "ENABLING" | "DISABLING" | "SUSPENDING" => ResourceState::Pending,
+        "DISABLED" | "SUSPENDED" => ResourceState::Unavailable,
+        "" => ResourceState::Unknown(String::new()),
+        other => ResourceState::Unknown(other.to_string()),
     }
 }
 
@@ -1291,13 +1477,24 @@ impl Resource for InspMember {
         &self.account_id
     }
     fn name(&self) -> &str {
-        &self.account_id
+        &self.display_name
     }
     fn resource_type(&self) -> &str {
         "Inspector Member"
     }
-    /// Anything but `ENABLED` is an account Inspector isn't scanning.
+    fn list_summary(&self) -> Option<String> {
+        if self.scan_types.is_empty() {
+            return None;
+        }
+        let on = self.enabled_scan_types();
+        Some(if on.is_empty() { "no scan types on".to_string() } else { on.join(" · ") })
+    }
+    /// The caller's row reads Inspector's own status there; a member's reads
+    /// its relationship — anything but `ENABLED` isn't being scanned.
     fn state(&self) -> ResourceState {
+        if self.is_self {
+            return account_status_state(&self.account_status);
+        }
         match self.relationship_status.as_str() {
             "ENABLED" => ResourceState::Available,
             "CREATED" | "INVITED" | "EMAIL_VERIFICATION_IN_PROGRESS" => ResourceState::Pending,
@@ -1309,24 +1506,45 @@ impl Resource for InspMember {
         }
     }
     fn state_label(&self) -> String {
-        native_state_label(&self.relationship_status, || self.state())
+        let word = if self.is_self { &self.account_status } else { &self.relationship_status };
+        native_state_label(word, || self.state())
     }
     fn tags(&self) -> &HashMap<String, String> {
         &self.tags
     }
     fn search_text(&self) -> String {
-        format!(
-            "{} {} {} member account",
-            self.account_id, self.relationship_status, self.delegated_admin
-        )
+        let mut s = format!(
+            "{} {} {} {} account",
+            self.account_id, self.relationship_status, self.delegated_admin, self.account_status
+        );
+        s.push_str(if self.is_self { " this own self" } else { " member" });
+        for t in self.enabled_scan_types() {
+            s.push(' ');
+            s.push_str(t);
+        }
+        s
     }
     fn details(&self) -> Vec<(String, String)> {
-        let mut rows = vec![
-            ("Account".to_string(), self.account_id.clone()),
-            ("Relationship".to_string(), self.relationship_status.clone()),
-        ];
-        push_some(&mut rows, "Delegated Admin", Some(&self.delegated_admin));
-        push_some(&mut rows, "Updated", Some(&self.updated_at));
+        let mut rows = vec![("Account".to_string(), self.account_id.clone())];
+        if self.is_self {
+            rows.push(("Role".to_string(), "this account (the caller)".to_string()));
+        } else {
+            rows.push(("Relationship".to_string(), self.relationship_status.clone()));
+            push_some(&mut rows, "Delegated Admin", Some(&self.delegated_admin));
+            push_some(&mut rows, "Updated", Some(&self.updated_at));
+        }
+        push_some(&mut rows, "Inspector", Some(&self.account_status));
+        if !self.scan_types.is_empty() {
+            rows.push((String::new(), String::new()));
+            rows.push(("Scan types".to_string(), String::new()));
+            rows.extend(self.scan_types.iter().cloned());
+        } else if !self.is_self {
+            rows.push(("Scan types".to_string(), "— not reported".to_string()));
+        }
+        if let Some(n) = &self.members_note {
+            rows.push((String::new(), String::new()));
+            rows.push((String::new(), n.clone()));
+        }
         rows
     }
     fn clone_box(&self) -> Box<dyn Resource> {
@@ -1335,6 +1553,434 @@ impl Resource for InspMember {
     fn as_any(&self) -> &dyn Any {
         self
     }
+}
+
+// ── Threat intel on a finding (`BatchGetFindingDetails`, #408) ───────────────
+
+/// What `BatchGetFindingDetails` adds to a finding beyond `ListFindings`:
+/// CISA KEV, when exploitation was observed, the techniques and tools seen
+/// with it, and the evidence behind that.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct InspThreatIntel {
+    /// On CISA's Known Exploited Vulnerabilities catalogue.
+    pub cisa_added: Option<String>,
+    pub cisa_due: Option<String>,
+    pub cisa_action: String,
+    pub exploit_first: Option<String>,
+    pub exploit_last: Option<String>,
+    pub risk_score: Option<i32>,
+    pub epss: Option<f64>,
+    pub ttps: Vec<String>,
+    pub tools: Vec<String>,
+    pub cwes: Vec<String>,
+    pub references: Vec<String>,
+    /// (rule, detail, severity).
+    pub evidence: Vec<(String, String, String)>,
+}
+
+impl InspThreatIntel {
+    pub fn from_sdk(d: &aws_sdk_inspector2::types::FindingDetail) -> Self {
+        let cisa = d.cisa_data();
+        let seen = d.exploit_observed();
+        Self {
+            cisa_added: cisa.and_then(|c| c.date_added()).map(fmt_dt),
+            cisa_due: cisa.and_then(|c| c.date_due()).map(fmt_dt),
+            cisa_action: cisa.and_then(|c| c.action()).unwrap_or_default().to_string(),
+            exploit_first: seen.and_then(|e| e.first_seen()).map(fmt_dt),
+            exploit_last: seen.and_then(|e| e.last_seen()).map(fmt_dt),
+            risk_score: d.risk_score(),
+            epss: d.epss_score(),
+            ttps: d.ttps().to_vec(),
+            tools: d.tools().iter().map(|t| t.to_string()).collect(),
+            cwes: d.cwes().to_vec(),
+            references: d.reference_urls().to_vec(),
+            evidence: d
+                .evidences()
+                .iter()
+                .map(|e| {
+                    (
+                        e.evidence_rule().unwrap_or_default().to_string(),
+                        e.evidence_detail().unwrap_or_default().to_string(),
+                        e.severity().unwrap_or_default().to_string(),
+                    )
+                })
+                .collect(),
+        }
+    }
+
+    pub fn in_kev(&self) -> bool {
+        self.cisa_added.is_some() || !self.cisa_action.is_empty()
+    }
+}
+
+/// One finding's threat intel. A finding AWS has no detail for comes back in
+/// `errors`, which is reported as the reason.
+pub async fn fetch_insp_threat_intel(client: InspClient, arn: String) -> std::result::Result<InspThreatIntel, String> {
+    let out = client
+        .batch_get_finding_details()
+        .finding_arns(&arn)
+        .send()
+        .await
+        .map_err(|e| crate::error::sdk_error_message(&e))?;
+    if let Some(d) = out.finding_details().iter().find(|d| d.finding_arn() == Some(arn.as_str())).or(out.finding_details().first()) {
+        return Ok(InspThreatIntel::from_sdk(d));
+    }
+    match out.errors().first() {
+        Some(e) if e.error_code().as_str() == "FINDING_DETAILS_NOT_FOUND" => Ok(InspThreatIntel::default()),
+        Some(e) => Err(format!("{}: {}", e.error_code().as_str(), e.error_message())),
+        None => Ok(InspThreatIntel::default()),
+    }
+}
+
+// ── CIS scans and scan configurations (#408) ─────────────────────────────────
+
+/// Newest CIS scans listed; configurations are listed in full up to this too.
+pub const MAX_CIS_SCANS: usize = 50;
+
+/// A `ListCisScans` scan: one run of a CIS benchmark over the targets.
+#[derive(Debug, Clone, Default)]
+pub struct InspCisScan {
+    pub arn: String,
+    pub name: String,
+    pub config_arn: String,
+    /// `IN_PROGRESS` / `COMPLETED` / `FAILED` / `CANCELLED`.
+    pub status: String,
+    pub scan_date: Option<String>,
+    pub failed: Option<i32>,
+    pub total: Option<i32>,
+    pub level: String,
+    pub scheduled_by: String,
+    pub target_accounts: Vec<String>,
+    pub tags: HashMap<String, String>,
+}
+
+impl InspCisScan {
+    pub fn from_sdk(c: &aws_sdk_inspector2::types::CisScan) -> Self {
+        Self {
+            arn: c.scan_arn().to_string(),
+            name: c.scan_name().unwrap_or_default().to_string(),
+            config_arn: c.scan_configuration_arn().to_string(),
+            status: c.status().map(|s| s.as_str().to_string()).unwrap_or_default(),
+            scan_date: c.scan_date().map(fmt_dt),
+            failed: c.failed_checks(),
+            total: c.total_checks(),
+            level: c.security_level().map(|l| l.as_str().to_string()).unwrap_or_default(),
+            scheduled_by: c.scheduled_by().unwrap_or_default().to_string(),
+            target_accounts: c.targets().map(|t| t.account_ids().to_vec()).unwrap_or_default(),
+            tags: HashMap::new(),
+        }
+    }
+
+    /// `3 failed of 120`.
+    pub fn checks_summary(&self) -> Option<String> {
+        match (self.failed, self.total) {
+            (Some(f), Some(t)) => Some(format!("{f} failed of {t}")),
+            (Some(f), None) => Some(format!("{f} failed")),
+            (None, Some(t)) => Some(format!("{t} checks")),
+            (None, None) => None,
+        }
+    }
+}
+
+crate::sections! {
+    pub enum InspCisScanDetailSection,
+    pub static INSP_CIS_SCAN_SECTIONS = [
+        Overview "Overview" => crate::app::App::trigger_insp_cis_checks_load,
+        Checks "Checks" => crate::app::App::trigger_insp_cis_checks_load,
+    ]
+}
+
+impl Resource for InspCisScan {
+    fn detail_sections(&self) -> Option<&'static crate::sections::SectionDescriptor> {
+        Some(&INSP_CIS_SCAN_SECTIONS)
+    }
+    fn id(&self) -> &str {
+        &self.arn
+    }
+    fn name(&self) -> &str {
+        if self.name.is_empty() { &self.arn } else { &self.name }
+    }
+    fn resource_type(&self) -> &str {
+        "Inspector CIS Scan"
+    }
+    fn list_summary(&self) -> Option<String> {
+        let checks = self.checks_summary();
+        match (&self.scan_date, checks) {
+            (Some(d), Some(c)) => Some(format!("{d} · {c}")),
+            (Some(d), None) => Some(d.clone()),
+            (None, c) => c,
+        }
+    }
+    /// A completed scan with failed checks reads as a warning: the benchmark
+    /// found something.
+    fn state(&self) -> ResourceState {
+        match self.status.as_str() {
+            "COMPLETED" if self.failed.unwrap_or(0) > 0 => ResourceState::Pending,
+            "COMPLETED" => ResourceState::Available,
+            "IN_PROGRESS" => ResourceState::Pending,
+            "FAILED" => ResourceState::Unavailable,
+            "CANCELLED" => ResourceState::Stopped,
+            other => ResourceState::Unknown(other.to_string()),
+        }
+    }
+    fn state_label(&self) -> String {
+        native_state_label(&self.status, || self.state())
+    }
+    fn tags(&self) -> &HashMap<String, String> {
+        &self.tags
+    }
+    fn search_text(&self) -> String {
+        format!(
+            "{} {} {} {} {} cis benchmark scan {}",
+            self.name,
+            self.status,
+            self.level,
+            self.scheduled_by,
+            self.target_accounts.join(" "),
+            if self.failed.unwrap_or(0) > 0 { "failed failing" } else { "" }
+        )
+    }
+    fn details(&self) -> Vec<(String, String)> {
+        vec![
+            ("Scan".to_string(), self.name.clone()),
+            ("Status".to_string(), self.status.clone()),
+            ("ARN".to_string(), self.arn.clone()),
+        ]
+    }
+    fn console_url(&self, region: &str) -> Option<String> {
+        Some(format!("https://{region}.console.aws.amazon.com/inspector/v2/home?region={region}#/cis-scans"))
+    }
+    fn clone_box(&self) -> Box<dyn Resource> {
+        Box::new(self.clone())
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+/// One CIS check across a scan's targets (`ListCisScanResultsAggregatedByChecks`).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct InspCisCheck {
+    pub check_id: String,
+    pub title: String,
+    pub level: String,
+    pub platform: String,
+    pub failed: i32,
+    pub passed: i32,
+    pub skipped: i32,
+}
+
+/// Checks listed per scan, failed first.
+pub const MAX_CIS_CHECKS: usize = 300;
+
+pub async fn fetch_insp_cis_checks(client: InspClient, scan_arn: String) -> std::result::Result<(Vec<InspCisCheck>, bool), String> {
+    use aws_sdk_inspector2::types::{CisScanResultsAggregatedByChecksSortBy, CisSortOrder};
+    let mut out = Vec::new();
+    let mut token: Option<String> = None;
+    loop {
+        let resp = client
+            .list_cis_scan_results_aggregated_by_checks()
+            .scan_arn(&scan_arn)
+            .sort_by(CisScanResultsAggregatedByChecksSortBy::FailedCounts)
+            .sort_order(CisSortOrder::Desc)
+            .max_results(100)
+            .set_next_token(token.clone())
+            .send()
+            .await
+            .map_err(|e| crate::error::sdk_error_message(&e))?;
+        out.extend(resp.check_aggregations().iter().map(|c| {
+            let n = c.status_counts();
+            InspCisCheck {
+                check_id: c.check_id().unwrap_or_default().to_string(),
+                title: c.title().unwrap_or_default().to_string(),
+                level: c.level().map(|l| l.as_str().to_string()).unwrap_or_default(),
+                platform: c.platform().unwrap_or_default().to_string(),
+                failed: n.and_then(|n| n.failed()).unwrap_or(0),
+                passed: n.and_then(|n| n.passed()).unwrap_or(0),
+                skipped: n.and_then(|n| n.skipped()).unwrap_or(0),
+            }
+        }));
+        token = next_page_token(resp.next_token(), &token);
+        if token.is_none() || out.len() >= MAX_CIS_CHECKS {
+            break;
+        }
+    }
+    let more = token.is_some();
+    out.truncate(MAX_CIS_CHECKS);
+    // The server sorts, but say it here too: failed first, then by id.
+    out.sort_by(|a, b| b.failed.cmp(&a.failed).then_with(|| a.check_id.cmp(&b.check_id)));
+    Ok((out, more))
+}
+
+/// A CIS scan configuration: what to scan, at which level, on what schedule.
+#[derive(Debug, Clone, Default)]
+pub struct InspCisConfig {
+    pub arn: String,
+    pub name: String,
+    pub owner_id: String,
+    pub level: String,
+    pub schedule: String,
+    pub target_accounts: Vec<String>,
+    pub tags: HashMap<String, String>,
+}
+
+/// `daily 02:00 UTC`, `weekly MON, THU 02:00 UTC`, `monthly on the first MON`,
+/// `one-time`.
+fn schedule_text(s: &aws_sdk_inspector2::types::Schedule) -> String {
+    let at = |t: Option<&aws_sdk_inspector2::types::Time>| {
+        t.map(|t| format!(" {} {}", t.time_of_day(), t.timezone())).unwrap_or_default()
+    };
+    if let Ok(d) = s.as_daily() {
+        format!("daily{}", at(d.start_time()))
+    } else if let Ok(w) = s.as_weekly() {
+        let days: Vec<&str> = w.days().iter().map(|d| d.as_str()).collect();
+        format!("weekly {}{}", days.join(", "), at(w.start_time()))
+    } else if let Ok(m) = s.as_monthly() {
+        format!("monthly, first {}{}", m.day().as_str(), at(m.start_time()))
+    } else if s.is_one_time() {
+        "one-time".to_string()
+    } else {
+        "—".to_string()
+    }
+}
+
+impl InspCisConfig {
+    pub fn from_sdk(c: &aws_sdk_inspector2::types::CisScanConfiguration) -> Self {
+        Self {
+            arn: c.scan_configuration_arn().to_string(),
+            name: c.scan_name().unwrap_or_default().to_string(),
+            owner_id: c.owner_id().unwrap_or_default().to_string(),
+            level: c.security_level().map(|l| l.as_str().to_string()).unwrap_or_default(),
+            schedule: c.schedule().map(schedule_text).unwrap_or_else(|| "—".to_string()),
+            target_accounts: c.targets().map(|t| t.account_ids().to_vec()).unwrap_or_default(),
+            tags: c.tags().cloned().unwrap_or_default(),
+        }
+    }
+}
+
+impl Resource for InspCisConfig {
+    fn id(&self) -> &str {
+        &self.arn
+    }
+    fn name(&self) -> &str {
+        if self.name.is_empty() { &self.arn } else { &self.name }
+    }
+    fn resource_type(&self) -> &str {
+        "Inspector CIS Configuration"
+    }
+    fn list_summary(&self) -> Option<String> {
+        Some(self.schedule.clone())
+    }
+    fn state(&self) -> ResourceState {
+        ResourceState::stateless()
+    }
+    fn tags(&self) -> &HashMap<String, String> {
+        &self.tags
+    }
+    fn search_text(&self) -> String {
+        format!(
+            "{} {} {} {} cis benchmark configuration",
+            self.name,
+            self.level,
+            self.schedule,
+            self.target_accounts.join(" ")
+        )
+    }
+    fn details(&self) -> Vec<(String, String)> {
+        let mut rows = vec![
+            ("Name".to_string(), self.name.clone()),
+            ("Level".to_string(), if self.level.is_empty() { "—".to_string() } else { self.level.clone() }),
+            ("Schedule".to_string(), self.schedule.clone()),
+        ];
+        push_some(&mut rows, "Owner", Some(&self.owner_id));
+        rows.push(("ARN".to_string(), self.arn.clone()));
+        rows.push((String::new(), String::new()));
+        rows.push((format!("Target accounts ({})", self.target_accounts.len()), String::new()));
+        if self.target_accounts.is_empty() {
+            rows.push((String::new(), "—".to_string()));
+        }
+        push_capped(&mut rows, "Account", &self.target_accounts);
+        rows
+    }
+    fn console_url(&self, region: &str) -> Option<String> {
+        Some(format!("https://{region}.console.aws.amazon.com/inspector/v2/home?region={region}#/cis-scans"))
+    }
+    fn clone_box(&self) -> Box<dyn Resource> {
+        Box::new(self.clone())
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+// ── Clusters running an ECR image (`GetClustersForImage`, #408) ──────────────
+
+/// An ECS or EKS cluster running (or recently running) one image.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct InspImageCluster {
+    pub cluster_arn: String,
+    /// `ECS` / `EKS`.
+    pub kind: String,
+    /// ECS: the service or task group; EKS: the namespace.
+    pub group: String,
+    /// ECS: the task definition; EKS: the workload names.
+    pub detail: String,
+    pub running: Option<i64>,
+    pub stopped: Option<i64>,
+    pub last_in_use: String,
+}
+
+pub const MAX_IMAGE_CLUSTERS: usize = 50;
+
+/// `GetClustersForImage` for one image (`resource_id` is its Inspector
+/// resource id: `arn:…:ecr:<region>:<account>:repository/<repo>/<digest>`).
+pub async fn fetch_insp_image_clusters(client: InspClient, resource_id: String) -> std::result::Result<Vec<InspImageCluster>, String> {
+    use aws_sdk_inspector2::types::{ClusterForImageFilterCriteria, ClusterMetadata};
+    let filter = ClusterForImageFilterCriteria::builder()
+        .resource_id(&resource_id)
+        .build()
+        .map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    let mut token: Option<String> = None;
+    loop {
+        let resp = client
+            .get_clusters_for_image()
+            .filter(filter.clone())
+            .set_next_token(token.clone())
+            .send()
+            .await
+            .map_err(|e| crate::error::sdk_error_message(&e))?;
+        for c in resp.cluster() {
+            for d in c.cluster_details() {
+                let (kind, group, detail) = match d.cluster_metadata() {
+                    Some(ClusterMetadata::AwsEcsMetadataDetails(e)) => {
+                        ("ECS", e.details_group().to_string(), e.task_definition_arn().to_string())
+                    }
+                    Some(ClusterMetadata::AwsEksMetadataDetails(k)) => (
+                        "EKS",
+                        k.namespace().unwrap_or_default().to_string(),
+                        k.workload_info_list().iter().map(|w| w.name().to_string()).collect::<Vec<_>>().join(", "),
+                    ),
+                    _ => ("", String::new(), String::new()),
+                };
+                out.push(InspImageCluster {
+                    cluster_arn: c.cluster_arn().to_string(),
+                    kind: kind.to_string(),
+                    group,
+                    detail,
+                    running: d.running_unit_count(),
+                    stopped: d.stopped_unit_count(),
+                    last_in_use: fmt_dt(d.last_in_use()),
+                });
+            }
+        }
+        token = next_page_token(resp.next_token(), &token);
+        if token.is_none() || out.len() >= MAX_IMAGE_CLUSTERS {
+            break;
+        }
+    }
+    out.truncate(MAX_IMAGE_CLUSTERS);
+    Ok(out)
 }
 
 // ── InspResourceGroup (console-style "by resource" grouping) ─────────────────

@@ -1444,6 +1444,10 @@ fn render_details_pane_inner(app: &App, area: Rect, frame: &mut Frame) {
         render_insp_finding_split(app, finding, area, frame);
         return;
     }
+    if let Some(scan) = resource.and_then(|r| r.as_any().downcast_ref::<crate::aws::services::inspector::InspCisScan>()) {
+        render_insp_cis_scan_split(app, scan, area, frame);
+        return;
+    }
     if let Some(vault) = resource.and_then(|r| r.as_any().downcast_ref::<BackupVault>()) {
         render_backup_vault_split(app, vault, area, frame);
         return;
@@ -5758,14 +5762,14 @@ mod ecr_jump_tests {
             "web",
             "123456789012.dkr.ecr.us-east-1.amazonaws.com/web",
         );
-        let ov = ecr_image_section_lines(&img, S::Overview, None, None, &[]);
+        let ov = ecr_image_section_lines(&img, S::Overview, None, None, &[], None);
         assert!(ov.iter().any(|(k, v)| k == "Tags" && v == "<untagged>"));
         assert!(ov.iter().any(|(k, v)| k == "Last Pulled" && v == "Never"));
 
-        let loading = ecr_image_section_lines(&img, S::Findings, None, None, &[]);
+        let loading = ecr_image_section_lines(&img, S::Findings, None, None, &[], None);
         assert!(loading.iter().any(|(_, v)| v.starts_with("Loading")));
         let err = crate::lazy::Lazy::Error("denied".to_string());
-        let rows = ecr_image_section_lines(&img, S::Findings, Some(&err), None, &[]);
+        let rows = ecr_image_section_lines(&img, S::Findings, Some(&err), None, &[], None);
         assert!(rows.iter().any(|(k, _)| k.contains("denied")));
         let loaded = crate::lazy::Lazy::Loaded(EcrScanFindings {
             scan_status: "COMPLETE".into(),
@@ -5780,7 +5784,7 @@ mod ecr_jump_tests {
             }],
             ..Default::default()
         });
-        let rows = ecr_image_section_lines(&img, S::Findings, Some(&loaded), None, &[]);
+        let rows = ecr_image_section_lines(&img, S::Findings, Some(&loaded), None, &[], None);
         assert!(rows.iter().any(|(k, _)| k == "HIGH CVE-1"));
         assert!(rows.iter().any(|(k, v)| k == "  Package" && v == "openssl 3.0"));
         assert!(rows.iter().any(|(k, v)| k == "  Fixed In" && v == "3.1"));
@@ -5792,9 +5796,9 @@ mod ecr_jump_tests {
             container: "web".into(),
             status: "RUNNING".into(),
         }];
-        let rows = ecr_image_section_lines(&img, S::UsedBy, None, Some((&users[..], true)), &[]);
+        let rows = ecr_image_section_lines(&img, S::UsedBy, None, Some((&users[..], true)), &[], None);
         assert!(rows.iter().any(|(k, v)| k == "  Task" && v.ends_with("/0f1e")));
-        let cold = ecr_image_section_lines(&img, S::UsedBy, None, Some((&[][..], false)), &[]);
+        let cold = ecr_image_section_lines(&img, S::UsedBy, None, Some((&[][..], false)), &[], None);
         assert!(cold.iter().any(|(k, _)| k.contains("ECS not loaded")));
     }
 
