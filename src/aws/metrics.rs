@@ -604,6 +604,16 @@ pub const ECS_SERVICE: &[MetricSpec] = &[
     m("PendingTaskCount", "Pending tasks", Avg, Unit::Count).group("tasks").ns("ECS/ContainerInsights"),
 ];
 
+/// A Managed Daemon: `AWS/ECS` with `ServiceName` = `daemon:<name>`. Each
+/// is a percentage of the daemon task definition's CPU / memory; Average is
+/// across all its tasks, Maximum is the hottest single task.
+pub const ECS_DAEMON: &[MetricSpec] = &[
+    m("CPUUtilization", "CPU (avg)", Avg, Unit::Percent).group("cpu"),
+    m("CPUUtilization", "CPU (hottest task)", Max, Unit::Percent).group("cpu"),
+    m("MemoryUtilization", "Memory (avg)", Avg, Unit::Percent).group("memory"),
+    m("MemoryUtilization", "Memory (hottest task)", Max, Unit::Percent).group("memory"),
+];
+
 /// Task level; each container's CPU and memory follow as runtime rows.
 pub const ECS_TASK: &[MetricSpec] = &[
     m("TaskCpuUtilization", "CPU", Avg, Unit::Percent),

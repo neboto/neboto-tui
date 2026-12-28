@@ -36390,6 +36390,17 @@ impl App {
                 hint: Some("Nothing published yet; task counts need Container Insights on the cluster"),
                 ..target("ECS service", "AWS/ECS", dims, m::ECS_SERVICE)
             }
+        } else if let Some(d) = is!(s::ecs::EcsDaemon) {
+            // Daemons publish under the service metrics' dimensions, told apart
+            // by a `daemon:` prefix on `ServiceName`.
+            let dims = vec![
+                ("ClusterName".to_string(), d.cluster_name.clone()),
+                ("ServiceName".to_string(), format!("daemon:{}", d.name)),
+            ];
+            MetricTarget {
+                hint: Some("Nothing published yet: the daemon has no running tasks in this range"),
+                ..target("ECS daemon", "AWS/ECS", dims, m::ECS_DAEMON)
+            }
         } else if let Some(task) = is!(s::ecs::EcsTask) {
             // `task_definition` is `family:revision`; the dimension wants the family.
             let family = task.task_definition.split(':').next().unwrap_or(&task.task_definition);

@@ -4291,6 +4291,14 @@ failure there keeps the revision and says only its definition's name is
 shown. Daemon task definitions are their own resource, not in the Task
 Definitions tab.
 
+**Daemon metrics** (`m`): AWS publishes them under the *service*
+metrics' dimensions — `AWS/ECS`, `ClusterName` + `ServiceName` =
+`daemon:<name>` — not a daemon dimension of their own. Only
+`CPUUtilization` and `MemoryUtilization`, each a percentage of the daemon
+task definition's size. Both are charted twice: Average (across the
+daemon's tasks) and Maximum (the hottest single task, which an average
+over many instances hides).
+
 ## AWS Backup
 
 - **Restore/Copy tab (key 5)** is one grouped tab (`Restore Job|Copy Job`), windowed to the same 7 days and 200-job cap as Backup Jobs (`by_created_after`). Both are later list phases that warn on failure. `Tab`/`Shift-Tab` cycle includes it; keys 1-4 did not move.

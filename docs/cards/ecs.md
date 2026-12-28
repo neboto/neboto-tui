@@ -15,7 +15,7 @@ Elastic Container Service runs containers for you. You describe a container setu
 
 - **Tasks**: running tasks plus the most recent stopped ones (up to 100 per cluster). ECS keeps stopped tasks for only about an hour, so a crashed task's stop reason is here only briefly. **f** filters All / Running / Stopped.
 - **Services**: red when a rollout failed, yellow while one is in progress, **scaled to 0** (dim) when an active service wants no tasks. The pane has Deployments, Tasks, Networking, Events, Optimizer and Deploy History (past rollouts, rollbacks and why) sections. An Express Mode service also has an **Express** section (endpoint, image, scaling, network), and its Overview shows the endpoint.
-- **Daemons**: yellow **missing on N** when instances run without the daemon task. The pane shows coverage per capacity provider, the current revisions with their daemon task definitions, and past deployments (drains, rollbacks, circuit breaker).
+- **Daemons**: yellow **missing on N** when instances run without the daemon task. The pane shows coverage per capacity provider, the current revisions with their daemon task definitions, and past deployments (drains, rollbacks, circuit breaker). **m** charts its CPU and memory: the average across its tasks and the hottest one.
 - **Clusters**: the Container Instances section lists EC2 capacity (agent connected, draining, free CPU and memory) and says so when the cluster is Fargate-only.
 - On a task, **t** tails its container logs, and **s** starts an ECS Exec shell in it (aws ecs execute-command, opened in a new tmux or terminal window when it can).
 
