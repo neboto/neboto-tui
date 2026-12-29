@@ -314,21 +314,27 @@ impl AwsService for EcsService {
         // list, so a failure here is unusual and warns.
         let mut daemon_resources: Vec<Box<dyn Resource>> = Vec::new();
         let mut tag_failures = 0usize;
+        // A denied `ecs:ListDaemons` fails the same way for every cluster.
+        let mut failures: Vec<(String, String)> = Vec::new();
         for cluster_arn in &cluster_arns {
             match fetch_cluster_daemons(&self.client, cluster_arn).await {
-                Ok((daemons, failed)) => {
-                    tag_failures += failed;
-                    for d in daemons {
+                Ok(list) => {
+                    tag_failures += list.tag_failures;
+                    if let Some(gap) = list.gap() {
+                        let _ = event_tx.send(Event::ResourceLoadWarning {
+                            service: service_type,
+                            warning: format!("daemons in {}: {}", short_arn(cluster_arn), gap),
+                        });
+                    }
+                    for d in list.daemons {
                         daemon_resources.push(Box::new(d));
                     }
                 }
-                Err(e) => {
-                    let _ = event_tx.send(Event::ResourceLoadWarning {
-                        service: service_type,
-                        warning: format!("daemons in {}: {}", short_arn(cluster_arn), e),
-                    });
-                }
+                Err(e) => failures.push((short_arn(cluster_arn).to_string(), e)),
             }
+        }
+        for warning in daemon_failure_warnings(&failures) {
+            let _ = event_tx.send(Event::ResourceLoadWarning { service: service_type, warning });
         }
         if tag_failures > 0 {
             let _ = event_tx.send(Event::ResourceLoadWarning {
@@ -1758,6 +1764,22 @@ impl EcsDaemon {
         }
     }
 
+    /// `(provider ARN, running, without)`, summed over the current revisions:
+    /// mid-deployment both the old and the new one name the same provider.
+    pub fn provider_coverage(&self) -> Vec<(&str, i32, i32)> {
+        let mut out: Vec<(&str, i32, i32)> = Vec::new();
+        for p in self.revisions.iter().flat_map(|r| &r.providers) {
+            match out.iter_mut().find(|(arn, ..)| *arn == p.arn) {
+                Some((_, running, without)) => {
+                    *running += p.running;
+                    *without += p.without;
+                }
+                None => out.push((&p.arn, p.running, p.without)),
+            }
+        }
+        out
+    }
+
     /// Instances running the daemon, across every current revision.
     pub fn running(&self) -> i32 {
         self.revisions.iter().map(|r| r.running).sum()
@@ -1884,13 +1906,58 @@ impl Resource for EcsDaemon {
 /// Most daemons one cluster lists, and how many are described at once.
 pub const MAX_DAEMONS_PER_CLUSTER: usize = 100;
 
+/// One warning per distinct error, naming the cluster, or how many clusters
+/// gave the same one.
+fn daemon_failure_warnings(failures: &[(String, String)]) -> Vec<String> {
+    let mut groups: Vec<(&str, Vec<&str>)> = Vec::new();
+    for (cluster, error) in failures {
+        match groups.iter_mut().find(|(e, _)| e == error) {
+            Some((_, clusters)) => clusters.push(cluster),
+            None => groups.push((error, vec![cluster])),
+        }
+    }
+    groups
+        .into_iter()
+        .map(|(error, clusters)| match clusters.as_slice() {
+            [one] => format!("daemons in {one}: {error}"),
+            many => format!("daemons in {} clusters: {error}", many.len()),
+        })
+        .collect()
+}
+
+/// One cluster's daemons, and what is missing from them.
+#[derive(Debug, Default)]
+pub struct ClusterDaemons {
+    pub daemons: Vec<EcsDaemon>,
+    /// Daemons whose tag call failed.
+    pub tag_failures: usize,
+    /// One message per daemon that couldn't be described.
+    pub errors: Vec<String>,
+    /// The cluster has more than [`MAX_DAEMONS_PER_CLUSTER`].
+    pub truncated: bool,
+}
+
+impl ClusterDaemons {
+    /// Why the list is short, if it is. A daemon that isn't listed can be the
+    /// one that is missing from instances, so this must reach the user.
+    pub fn gap(&self) -> Option<String> {
+        let mut parts = Vec::new();
+        if self.truncated {
+            parts.push(format!("showing the first {MAX_DAEMONS_PER_CLUSTER} — more exist"));
+        }
+        if let Some(first) = self.errors.first() {
+            parts.push(format!("{} not described — {first}", self.errors.len()));
+        }
+        (!parts.is_empty()).then(|| parts.join("; "))
+    }
+}
+
 /// `ListDaemons` for one cluster, then `DescribeDaemon` and
-/// `ListTagsForResource` per daemon. Returns the daemons and how many tag
-/// calls failed (the caller turns that into one warning).
+/// `ListTagsForResource` per daemon. `Err` when nothing could be read.
 pub async fn fetch_cluster_daemons(
     client: &EcsClient,
     cluster_arn: &str,
-) -> std::result::Result<(Vec<EcsDaemon>, usize), String> {
+) -> std::result::Result<ClusterDaemons, String> {
     use futures::StreamExt;
     let mut arns: Vec<String> = Vec::new();
     let mut token: Option<String> = None;
@@ -1908,6 +1975,7 @@ pub async fn fetch_cluster_daemons(
             break;
         }
     }
+    let truncated = token.is_some() || arns.len() > MAX_DAEMONS_PER_CLUSTER;
     arns.truncate(MAX_DAEMONS_PER_CLUSTER);
     let results: Vec<std::result::Result<(EcsDaemon, bool), String>> = futures::stream::iter(arns)
         .map(|arn| {
@@ -1940,24 +2008,24 @@ pub async fn fetch_cluster_daemons(
         .buffered(5)
         .collect()
         .await;
-    let mut out = Vec::new();
-    let mut tag_failures = 0;
-    let mut errors = Vec::new();
+    let mut out = ClusterDaemons { truncated, ..Default::default() };
     for r in results {
         match r {
             Ok((d, tags_ok)) => {
                 if !tags_ok {
-                    tag_failures += 1;
+                    out.tag_failures += 1;
                 }
-                out.push(d);
+                out.daemons.push(d);
             }
-            Err(e) => errors.push(e),
+            Err(e) => out.errors.push(e),
         }
     }
-    if out.is_empty() && !errors.is_empty() {
-        return Err(errors.join("; "));
+    if out.daemons.is_empty() {
+        if let Some(gap) = out.gap().filter(|_| !out.errors.is_empty()) {
+            return Err(gap);
+        }
     }
-    Ok((out, tag_failures))
+    Ok(out)
 }
 
 /// One container of a daemon task definition.
@@ -3022,6 +3090,37 @@ mod tests {
         assert_eq!(missing.state(), ResourceState::Pending);
         assert_eq!(missing.state_label(), "missing on 2");
         assert_eq!(missing.list_summary().as_deref(), Some("4 running · 2 without"));
+    }
+
+    #[test]
+    fn a_daemon_mid_deployment_lists_each_provider_once() {
+        let mut d = daemon(1);
+        let mut old = d.revisions[0].clone();
+        old.providers[0].running = 2;
+        old.providers[0].without = 0;
+        d.revisions.push(old);
+        let rows = d.provider_coverage();
+        assert_eq!(rows.len(), 1);
+        assert_eq!((rows[0].1, rows[0].2), (6, 1));
+    }
+
+    #[test]
+    fn a_short_daemon_list_says_so() {
+        assert_eq!(ClusterDaemons::default().gap(), None);
+        let cut = ClusterDaemons { truncated: true, ..Default::default() };
+        assert_eq!(cut.gap().as_deref(), Some("showing the first 100 — more exist"));
+        let failed = ClusterDaemons {
+            errors: vec!["a: denied".to_string(), "b: denied".to_string()],
+            ..Default::default()
+        };
+        assert_eq!(failed.gap().as_deref(), Some("2 not described — a: denied"));
+    }
+
+    #[test]
+    fn a_denied_daemon_list_warns_once_not_per_cluster() {
+        let f = |c: &str, e: &str| (c.to_string(), e.to_string());
+        let warnings = daemon_failure_warnings(&[f("a", "denied"), f("b", "throttled"), f("c", "denied")]);
+        assert_eq!(warnings, ["daemons in 2 clusters: denied", "daemons in b: throttled"]);
     }
 
     fn service(desired: i32, running: i32, rollout: Option<DeploymentRolloutState>) -> EcsServiceInfo {

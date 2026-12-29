@@ -1063,15 +1063,12 @@ pub fn ecs_daemon_section_lines(
                 ));
             }
             const CAP: usize = 8;
-            let providers: Vec<(&str, i32, i32)> = daemon
-                .revisions
-                .iter()
-                .flat_map(|r| r.providers.iter().map(|p| (provider_name(&p.arn), p.running, p.without)))
-                .collect();
+            let providers = daemon.provider_coverage();
             if !providers.is_empty() {
                 rows.push((String::new(), String::new()));
                 rows.push(("Capacity Providers".to_string(), String::new()));
-                for (name, running, without) in providers.iter().take(CAP) {
+                for (arn, running, without) in providers.iter().take(CAP) {
+                    let name = provider_name(arn);
                     let miss = if *without > 0 { format!(" · ⚠ {without} without") } else { String::new() };
                     rows.push((format!("  {name}"), format!("{running} running{miss}")));
                 }

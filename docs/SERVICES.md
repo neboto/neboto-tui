@@ -4280,7 +4280,12 @@ providers only): `ListDaemons` needs a cluster (it otherwise means the
 `default` cluster), so phase 5 loops the clusters already listed, then
 `DescribeDaemon` + `ListTagsForResource` per daemon (`buffered(5)`, 100 per
 cluster). `DaemonDetail` carries no tags, hence the tag call; failed tag
-calls are summed into one load warning. A daemon is yellow **missing on
+calls are summed into one load warning. A list that is short (past the cap,
+or a daemon that couldn't be described) also warns: the hidden daemon can be
+the one missing from instances. The same error from several clusters (a
+denied `ecs:ListDaemons`) is one warning, not one per cluster.
+Mid-deployment both current revisions name the same capacity provider, so
+the Overview sums them. A daemon is yellow **missing on
 N** when `totalWithoutDaemonCount > 0` — instances of its capacity
 providers running without the daemon task (a non-critical daemon that
 failed leaves the instance in service), which is the number that matters.
