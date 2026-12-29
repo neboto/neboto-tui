@@ -4,6 +4,7 @@
       <DBCluster>
         <DBClusterIdentifier>orders-aurora</DBClusterIdentifier>
         <DBClusterArn>arn:aws:rds:{{region}}:{{account}}:cluster:orders-aurora</DBClusterArn>
+        <DbClusterResourceId>cluster-ORDERSAURORA0000000000001</DbClusterResourceId>
         <Engine>aurora-postgresql</Engine>
         <EngineVersion>16.4</EngineVersion>
         <EngineMode>provisioned</EngineMode>

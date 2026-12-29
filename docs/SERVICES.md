@@ -4289,6 +4289,43 @@ the service you're touching.
     won't resolve to anything in `@s3`; harmless, left alone.
 
 
+## RDS
+
+**Retained automated backups** (Snapshots tab, grouped `RDS Snapshot|RDS
+Automated Backup`): `DescribeDBInstanceAutomatedBackups` and
+`DescribeDBClusterAutomatedBackups` list *every* automated backup,
+including each live database's own `active` one. Only `retained` (the
+database was deleted with backups kept) and `replicating` (copied into
+this Region from another) become rows — the live ones duplicate the
+database's own Backups section. Retained reads grey (`Stopped`), not red:
+it's a restore source, not a failure. They're not `is_noise()`, unlike
+automated snapshots, because a retained backup is often the only copy.
+A live instance's cross-Region replication comes free on
+`DescribeDBInstances` (`DBInstanceAutomatedBackupsReplications`; the
+region is the ARN's fourth field) and shows as `Replicated To`.
+Two rows on a backup's pane name things a jump can't reach, so
+`jump_can_land` refuses them: a retained backup's `Source ARN` (deleted; a
+database of that name now is a different one) and a replicating one's `VPC`
+(it's in the source's Region, and a VPC id carries no Region to follow).
+
+**Event subscriptions** (key 9): account-level, so a tab rather than a
+section on any database. Red when `status` is `no-permission` (the topic's
+policy doesn't let RDS publish) or `topic-not-exist`; `Idle` / `disabled`
+when `enabled = false`. Source rows are keyed `Source DB` / `Source
+Cluster` / `Snapshot` / `Parameter Group` by `source_type` so the existing
+`rds_row_jump_target` follows them; empty `SourceIdsList` /
+`EventCategoriesList` mean *all*, and say so.
+
+**Recommendations** (lazy, last-but-one on both panes): one
+`DescribeDBRecommendations` per database, filtered server-side on
+`dbi-resource-id` / `cluster-resource-id` (so `RdsCluster` now keeps
+`DbClusterResourceId`) and `status` `active` + `pending`. Text fields are
+Markdown — `strip_markdown` drops `**`, backticks and newlines. RDS and
+Aurora only: on DocumentDB / Neptune the section says so and makes no
+call, the same trade-off as the cluster's Integrations section. A lazy
+section keeps the cost off every `@rds` load; the price is that the list
+can't flag which databases have recommendations.
+
 ## ECS
 
 **ECS task visibility**: the streaming load fetches running tasks **plus a

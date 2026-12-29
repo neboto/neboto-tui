@@ -617,6 +617,99 @@ impl AwsService for RdsService {
             }
         }
 
+        // Automated backups that outlive their database (`retained`) or
+        // were replicated here from another Region (`replicating`): the
+        // restore sources nothing else lists. A live database's own
+        // `active` backup is already on its pane, so it's skipped.
+        if rds_only {
+            let mut backups: Vec<Box<dyn Resource>> = Vec::new();
+            let mut paginator = self.client.describe_db_instance_automated_backups().into_paginator().send();
+            while let Some(result) = paginator.next().await {
+                match result {
+                    Ok(page) => backups.extend(
+                        page.db_instance_automated_backups()
+                            .iter()
+                            .map(RdsAutomatedBackup::from_instance)
+                            .filter(|b| b.is_restore_source())
+                            .map(|b| Box::new(b) as Box<dyn Resource>),
+                    ),
+                    Err(e) => {
+                        let _ = event_tx.send(Event::ResourceLoadWarning {
+                            service: service_type,
+                            warning: format!("Retained automated backups: {}", crate::error::sdk_error_message(&e)),
+                        });
+                        break;
+                    }
+                }
+            }
+            let mut paginator = self.client.describe_db_cluster_automated_backups().into_paginator().send();
+            while let Some(result) = paginator.next().await {
+                match result {
+                    Ok(page) => backups.extend(
+                        page.db_cluster_automated_backups()
+                            .iter()
+                            .map(RdsAutomatedBackup::from_cluster)
+                            .filter(|b| b.is_restore_source())
+                            .map(|b| Box::new(b) as Box<dyn Resource>),
+                    ),
+                    Err(e) => {
+                        let _ = event_tx.send(Event::ResourceLoadWarning {
+                            service: service_type,
+                            warning: format!(
+                                "Retained cluster automated backups: {}",
+                                crate::error::sdk_error_message(&e)
+                            ),
+                        });
+                        break;
+                    }
+                }
+            }
+            if !backups.is_empty() {
+                total += backups.len();
+                let _ = event_tx.send(Event::ResourcesPartiallyLoaded {
+                    service: service_type,
+                    resources: backups,
+                    progress: LoadProgress {
+                        loaded_count: total,
+                        total_count: None,
+                        status_message: Some("Loading retained backups…".to_string()),
+                    },
+                });
+            }
+
+            // Event subscriptions — account-level; most accounts have few.
+            let mut subs: Vec<Box<dyn Resource>> = Vec::new();
+            let mut paginator = self.client.describe_event_subscriptions().into_paginator().send();
+            while let Some(result) = paginator.next().await {
+                match result {
+                    Ok(page) => subs.extend(
+                        page.event_subscriptions_list()
+                            .iter()
+                            .map(|e| Box::new(RdsEventSubscription::from_sdk(e)) as Box<dyn Resource>),
+                    ),
+                    Err(e) => {
+                        let _ = event_tx.send(Event::ResourceLoadWarning {
+                            service: service_type,
+                            warning: format!("Event subscriptions: {}", crate::error::sdk_error_message(&e)),
+                        });
+                        break;
+                    }
+                }
+            }
+            if !subs.is_empty() {
+                total += subs.len();
+                let _ = event_tx.send(Event::ResourcesPartiallyLoaded {
+                    service: service_type,
+                    resources: subs,
+                    progress: LoadProgress {
+                        loaded_count: total,
+                        total_count: None,
+                        status_message: Some("Loading event subscriptions…".to_string()),
+                    },
+                });
+            }
+        }
+
         let _ = event_tx.send(Event::ResourcesFullyLoaded {
             service: service_type,
             total_count: total,
@@ -994,6 +1087,9 @@ pub struct RdsInstance {
     /// The Performance Insights resource identifier (`db-XXXX…`) — the
     /// `identifier` arg for `pi:GetResourceMetrics`, distinct from the DB id.
     pub dbi_resource_id: Option<String>,
+    /// Regions this instance's automated backups replicate to (from
+    /// `DBInstanceAutomatedBackupsReplications`, the ARNs' region field).
+    pub backup_replications: Vec<String>,
     pub tags: HashMap<String, String>,
 }
 
@@ -1324,6 +1420,12 @@ impl RdsInstance {
             performance_insights_enabled: db.performance_insights_enabled().unwrap_or(false),
             database_insights_mode: db.database_insights_mode().map(|m| m.as_str().to_string()),
             dbi_resource_id: db.dbi_resource_id().map(|s| s.to_string()),
+            backup_replications: db
+                .db_instance_automated_backups_replications()
+                .iter()
+                .filter_map(|r| r.db_instance_automated_backups_arn())
+                .map(|a| a.split(':').nth(3).filter(|r| !r.is_empty()).unwrap_or(a).to_string())
+                .collect(),
             create_time: db.instance_create_time().map(fmt_dt).unwrap_or_default(),
             tags,
         }
@@ -1361,6 +1463,7 @@ crate::sections! {
         Maintenance "Maintenance" => crate::app::App::trigger_rds_maintenance_load,
         Events "Events" => crate::app::App::trigger_rds_events_load,
         Logs "Logs" => crate::app::App::trigger_rds_log_files_load,
+        Recommendations "Recommendations" => crate::app::App::trigger_rds_recommendations_load,
         Tags "Tags",
     ]
 }
@@ -1485,6 +1588,9 @@ impl Resource for RdsInstance {
 pub struct RdsCluster {
     /// See `RdsInstance::listed_as`.
     pub listed_as: RdsFamily,
+    /// `DbClusterResourceId` (`cluster-…`): what `DescribeDBRecommendations`
+    /// filters on.
+    pub resource_id: Option<String>,
     /// Set by the list load when a blue/green deployment names this ARN.
     pub blue_green: Option<RdsBlueGreen>,
     /// See `RdsInstance::support`.
@@ -1578,6 +1684,7 @@ impl RdsCluster {
             blue_green: None,
             support: None,
             lifecycle_setting: c.engine_lifecycle_support().map(str::to_string),
+            resource_id: c.db_cluster_resource_id().map(str::to_string),
             cluster_identifier: c.db_cluster_identifier().unwrap_or("").to_string(),
             arn: c.db_cluster_arn().unwrap_or("").to_string(),
             engine: c.engine().unwrap_or("").to_string(),
@@ -1688,6 +1795,7 @@ crate::sections! {
         Maintenance "Maintenance" => crate::app::App::trigger_rds_maintenance_load,
         Events "Events" => crate::app::App::trigger_rds_events_load,
         Integrations "Integrations" => crate::app::App::trigger_rds_integrations_load,
+        Recommendations "Recommendations" => crate::app::App::trigger_rds_recommendations_load,
         Tags "Tags",
     ]
 }
@@ -2033,6 +2141,478 @@ impl Resource for RdsSnapshot {
     fn as_any(&self) -> &dyn Any {
         self
     }
+}
+
+// ── Retained automated backups (#401) ───────────────────────────────────────
+
+/// An automated backup that is a restore source with no live database
+/// behind it here: `retained` (its instance or cluster was deleted with
+/// backups kept) or `replicating` (copied into this Region from another).
+/// Listed on the Snapshots tab beside the snapshots.
+#[derive(Debug, Clone)]
+pub struct RdsAutomatedBackup {
+    pub arn: String,
+    /// The deleted (or remote) instance / cluster identifier.
+    pub source: String,
+    pub source_arn: Option<String>,
+    pub is_cluster: bool,
+    /// `retained` / `replicating` / `active` / `creating` / `pending`.
+    pub status: String,
+    /// For `replicating`: the Region the source database lives in.
+    pub source_region: Option<String>,
+    pub engine: String,
+    pub engine_version: String,
+    pub earliest_restorable: Option<String>,
+    pub latest_restorable: Option<String>,
+    pub retention_days: Option<i32>,
+    pub allocated_storage: Option<i32>,
+    pub storage_type: Option<String>,
+    /// `None` when the answer doesn't say — not the same as unencrypted.
+    pub encrypted: Option<bool>,
+    pub kms_key_id: Option<String>,
+    /// The source database's VPC: for `replicating`, one in another Region.
+    pub vpc_id: Option<String>,
+    pub port: Option<i32>,
+    pub source_created: Option<String>,
+    pub backup_target: Option<String>,
+    pub aws_backup_recovery_point: Option<String>,
+    pub tags: HashMap<String, String>,
+}
+
+fn tag_map(tags: &[aws_sdk_rds::types::Tag]) -> HashMap<String, String> {
+    tags.iter()
+        .filter_map(|t| Some((t.key()?.to_string(), t.value()?.to_string())))
+        .collect()
+}
+
+impl RdsAutomatedBackup {
+    pub fn from_instance(b: &aws_sdk_rds::types::DbInstanceAutomatedBackup) -> Self {
+        let w = b.restore_window();
+        Self {
+            arn: b.db_instance_automated_backups_arn().unwrap_or_default().to_string(),
+            source: b.db_instance_identifier().unwrap_or_default().to_string(),
+            source_arn: b.db_instance_arn().map(str::to_string),
+            is_cluster: false,
+            status: b.status().unwrap_or_default().to_string(),
+            source_region: b.region().map(str::to_string),
+            engine: b.engine().unwrap_or_default().to_string(),
+            engine_version: b.engine_version().unwrap_or_default().to_string(),
+            earliest_restorable: w.and_then(|w| w.earliest_time()).map(fmt_dt),
+            latest_restorable: w.and_then(|w| w.latest_time()).map(fmt_dt),
+            retention_days: b.backup_retention_period(),
+            allocated_storage: b.allocated_storage(),
+            storage_type: b.storage_type().map(str::to_string),
+            encrypted: b.encrypted(),
+            kms_key_id: b.kms_key_id().map(str::to_string),
+            vpc_id: b.vpc_id().map(str::to_string),
+            port: b.port(),
+            source_created: b.instance_create_time().map(fmt_dt),
+            backup_target: b.backup_target().map(str::to_string),
+            aws_backup_recovery_point: b.aws_backup_recovery_point_arn().map(str::to_string),
+            tags: tag_map(b.tag_list()),
+        }
+    }
+
+    pub fn from_cluster(b: &aws_sdk_rds::types::DbClusterAutomatedBackup) -> Self {
+        let w = b.restore_window();
+        Self {
+            arn: b.db_cluster_automated_backups_arn().unwrap_or_default().to_string(),
+            source: b.db_cluster_identifier().unwrap_or_default().to_string(),
+            source_arn: b.db_cluster_arn().map(str::to_string),
+            is_cluster: true,
+            status: b.status().unwrap_or_default().to_string(),
+            source_region: b.region().map(str::to_string),
+            engine: b.engine().unwrap_or_default().to_string(),
+            engine_version: b.engine_version().unwrap_or_default().to_string(),
+            earliest_restorable: w.and_then(|w| w.earliest_time()).map(fmt_dt),
+            latest_restorable: w.and_then(|w| w.latest_time()).map(fmt_dt),
+            retention_days: b.backup_retention_period(),
+            allocated_storage: b.allocated_storage(),
+            storage_type: b.storage_type().map(str::to_string),
+            encrypted: b.storage_encrypted(),
+            kms_key_id: b.kms_key_id().map(str::to_string),
+            vpc_id: b.vpc_id().map(str::to_string),
+            port: b.port(),
+            source_created: b.cluster_create_time().map(fmt_dt),
+            backup_target: None,
+            aws_backup_recovery_point: b.aws_backup_recovery_point_arn().map(str::to_string),
+            tags: tag_map(b.tag_list()),
+        }
+    }
+
+    /// Worth its own row: the database is gone (`retained`) or lives in
+    /// another Region (`replicating`). A live database's `active` backup
+    /// is on that database's pane already.
+    pub fn is_restore_source(&self) -> bool {
+        matches!(self.status.as_str(), "retained" | "replicating")
+    }
+
+    /// `postgres 16.3`, or `—` when the answer names no engine.
+    pub fn engine_label(&self) -> String {
+        match format!("{} {}", self.engine, self.engine_version).trim() {
+            "" => "—".to_string(),
+            s => s.to_string(),
+        }
+    }
+
+    /// Whether a jump from this pane into `service` can land. A retained
+    /// backup's database is deleted (one of that name now is a different
+    /// one), and a replicated backup's VPC is in the source's Region.
+    pub fn jump_can_land(&self, service: ServiceType) -> bool {
+        match self.status.as_str() {
+            "retained" => service != ServiceType::RDS,
+            "replicating" => service != ServiceType::VPC,
+            _ => true,
+        }
+    }
+}
+
+crate::sections! {
+    pub enum RdsAutomatedBackupDetailSection,
+    pub static RDS_AUTOMATED_BACKUP_SECTIONS = [
+        Overview "Overview",
+        Tags "Tags",
+    ]
+}
+
+impl Resource for RdsAutomatedBackup {
+    fn detail_sections(&self) -> Option<&'static crate::sections::SectionDescriptor> {
+        Some(&RDS_AUTOMATED_BACKUP_SECTIONS)
+    }
+
+    fn list_summary(&self) -> Option<String> {
+        Some(match (&self.latest_restorable, self.status.as_str()) {
+            (Some(t), _) => format!("restorable to {t}"),
+            (None, s) => s.to_string(),
+        })
+    }
+
+    fn cli_command(&self) -> Option<String> {
+        Some(if self.is_cluster {
+            format!(
+                "aws rds describe-db-cluster-automated-backups --db-cluster-identifier {}",
+                crate::aws::resource::shell_quote(&self.source)
+            )
+        } else {
+            format!(
+                "aws rds describe-db-instance-automated-backups --db-instance-automated-backups-arn {}",
+                crate::aws::resource::shell_quote(&self.arn)
+            )
+        })
+    }
+
+    fn id(&self) -> &str {
+        &self.arn
+    }
+
+    fn name(&self) -> &str {
+        &self.source
+    }
+
+    fn resource_type(&self) -> &str {
+        "RDS Automated Backup"
+    }
+
+    fn state(&self) -> ResourceState {
+        match self.status.as_str() {
+            "retained" => ResourceState::Stopped,
+            "replicating" | "active" => ResourceState::Available,
+            "creating" | "pending" => ResourceState::Creating,
+            other => ResourceState::Unknown(other.to_string()),
+        }
+    }
+
+    fn state_label(&self) -> String {
+        native_state_label(&self.status, || self.state())
+    }
+
+    fn tags(&self) -> &HashMap<String, String> {
+        &self.tags
+    }
+
+    fn search_text(&self) -> String {
+        let mut parts = vec![
+            self.arn.clone(),
+            self.source.clone(),
+            self.engine.clone(),
+            self.status.clone(),
+            "automated backup".to_string(),
+        ];
+        for (k, v) in &self.tags {
+            parts.push(format!("{}:{}", k, v));
+        }
+        parts.join(" ")
+    }
+
+    fn details(&self) -> Vec<(String, String)> {
+        vec![
+            ("Automated Backup ARN".to_string(), self.arn.clone()),
+            (if self.is_cluster { "Source Cluster" } else { "Source DB" }.to_string(), self.source.clone()),
+            ("Status".to_string(), self.status.clone()),
+            ("Engine".to_string(), self.engine_label()),
+        ]
+    }
+
+    fn console_url(&self, region: &str) -> Option<String> {
+        Some(format!(
+            "https://{region}.console.aws.amazon.com/rds/home?region={region}#automatedbackups:"
+        ))
+    }
+
+    fn clone_box(&self) -> Box<dyn Resource> {
+        Box::new(self.clone())
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+// ── Event subscriptions (#401) ──────────────────────────────────────────────
+
+/// An RDS event subscription: which events, from which sources, go to
+/// which SNS topic.
+#[derive(Debug, Clone)]
+pub struct RdsEventSubscription {
+    pub name: String,
+    pub arn: String,
+    /// `active` / `no-permission` / `topic-not-exist` / `creating` / …
+    pub status: String,
+    pub enabled: bool,
+    pub sns_topic_arn: Option<String>,
+    /// `db-instance` / `db-cluster` / `db-snapshot` / … ; `None` = every
+    /// source type.
+    pub source_type: Option<String>,
+    /// Empty = every source of that type.
+    pub source_ids: Vec<String>,
+    /// Empty = every category.
+    pub categories: Vec<String>,
+    pub created: Option<String>,
+    pub tags: HashMap<String, String>,
+}
+
+impl RdsEventSubscription {
+    pub fn from_sdk(e: &aws_sdk_rds::types::EventSubscription) -> Self {
+        Self {
+            name: e.cust_subscription_id().unwrap_or_default().to_string(),
+            arn: e.event_subscription_arn().unwrap_or_default().to_string(),
+            status: e.status().unwrap_or_default().to_string(),
+            // Only an explicit `false` is disabled; absent isn't.
+            enabled: e.enabled() != Some(false),
+            sns_topic_arn: e.sns_topic_arn().map(str::to_string),
+            source_type: e.source_type().filter(|s| !s.is_empty()).map(str::to_string),
+            source_ids: e.source_ids_list().to_vec(),
+            categories: e.event_categories_list().to_vec(),
+            // A string on the wire (ISO 8601), unlike the other timestamps.
+            created: e.subscription_creation_time().map(|t| {
+                chrono::DateTime::parse_from_rfc3339(t)
+                    .map(|d| d.format("%Y-%m-%d %H:%M:%S").to_string())
+                    .unwrap_or_else(|_| t.to_string())
+            }),
+            tags: HashMap::new(),
+        }
+    }
+
+    /// Why the subscription isn't delivering, when its status says so.
+    pub fn status_problem(&self) -> Option<&'static str> {
+        match self.status.as_str() {
+            "no-permission" => Some("RDS can't publish to the topic — check the topic's access policy"),
+            "topic-not-exist" => Some("the SNS topic was deleted"),
+            _ => None,
+        }
+    }
+
+    /// The jump-classifier key for one source id (`Source DB` → Instances,
+    /// `Source Cluster` → Clusters, `Snapshot` → Snapshots, `Parameter
+    /// Group` → Param Groups); other source types get a plain label.
+    pub fn source_key(&self) -> &'static str {
+        match self.source_type.as_deref() {
+            Some("db-instance") => "Source DB",
+            Some("db-cluster") => "Source Cluster",
+            Some("db-snapshot") | Some("db-cluster-snapshot") => "Snapshot",
+            Some("db-parameter-group") | Some("db-cluster-parameter-group") => "Parameter Group",
+            Some("db-proxy") => "Proxy",
+            _ => "Source",
+        }
+    }
+}
+
+crate::sections! {
+    pub enum RdsEventSubscriptionDetailSection,
+    pub static RDS_EVENT_SUBSCRIPTION_SECTIONS = [
+        Overview "Overview",
+        Sources "Sources",
+    ]
+}
+
+impl Resource for RdsEventSubscription {
+    fn detail_sections(&self) -> Option<&'static crate::sections::SectionDescriptor> {
+        Some(&RDS_EVENT_SUBSCRIPTION_SECTIONS)
+    }
+
+    fn list_summary(&self) -> Option<String> {
+        let what = self.source_type.as_deref().unwrap_or("all sources");
+        let n = if self.source_ids.is_empty() { "all".to_string() } else { self.source_ids.len().to_string() };
+        Some(format!("{what} · {n}"))
+    }
+
+    fn cli_command(&self) -> Option<String> {
+        Some(format!(
+            "aws rds describe-event-subscriptions --subscription-name {}",
+            crate::aws::resource::shell_quote(&self.name)
+        ))
+    }
+
+    fn id(&self) -> &str {
+        &self.arn
+    }
+
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn resource_type(&self) -> &str {
+        "RDS Event Subscription"
+    }
+
+    fn state(&self) -> ResourceState {
+        if self.status_problem().is_some() {
+            return ResourceState::Unavailable;
+        }
+        match self.status.as_str() {
+            "active" if self.enabled => ResourceState::Available,
+            "active" => ResourceState::Idle,
+            "creating" | "modifying" => ResourceState::Pending,
+            "deleting" => ResourceState::Deleting,
+            other => ResourceState::Unknown(other.to_string()),
+        }
+    }
+
+    fn state_label(&self) -> String {
+        if self.status == "active" && !self.enabled {
+            return "disabled".to_string();
+        }
+        native_state_label(&self.status, || self.state())
+    }
+
+    fn tags(&self) -> &HashMap<String, String> {
+        &self.tags
+    }
+
+    fn search_text(&self) -> String {
+        let mut parts = vec![self.name.clone(), self.arn.clone(), self.status.clone()];
+        parts.extend(self.sns_topic_arn.clone());
+        parts.extend(self.source_type.clone());
+        parts.extend(self.source_ids.iter().cloned());
+        parts.extend(self.categories.iter().cloned());
+        parts.join(" ")
+    }
+
+    fn details(&self) -> Vec<(String, String)> {
+        vec![
+            ("Name".to_string(), self.name.clone()),
+            ("Status".to_string(), self.status.clone()),
+            ("SNS Topic".to_string(), self.sns_topic_arn.clone().unwrap_or_else(|| "—".to_string())),
+        ]
+    }
+
+    fn console_url(&self, region: &str) -> Option<String> {
+        Some(format!(
+            "https://{region}.console.aws.amazon.com/rds/home?region={region}#event-subscriptions:"
+        ))
+    }
+
+    fn clone_box(&self) -> Box<dyn Resource> {
+        Box::new(self.clone())
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+// ── Recommendations (lazy, #401) ────────────────────────────────────────────
+
+/// One `DescribeDBRecommendations` entry for a database.
+#[derive(Debug, Clone, Default)]
+pub struct RdsRecommendation {
+    pub id: String,
+    pub severity: String,
+    pub status: String,
+    pub category: Option<String>,
+    /// The short issue ("detection") and fix ("recommendation") lines.
+    pub detection: Option<String>,
+    pub recommendation: Option<String>,
+    pub reason: Option<String>,
+    pub impact: Option<String>,
+    /// `(title, description)` per recommended action.
+    pub actions: Vec<(String, Option<String>)>,
+    pub links: Vec<(String, String)>,
+    pub updated: Option<String>,
+}
+
+/// Recommendation text arrives as Markdown; rows are plain text.
+pub fn strip_markdown(s: &str) -> String {
+    s.replace("**", "").replace('`', "").replace('\n', " ").trim().to_string()
+}
+
+impl RdsRecommendation {
+    pub fn from_sdk(r: &aws_sdk_rds::types::DbRecommendation) -> Self {
+        let md = |o: Option<&str>| o.map(strip_markdown).filter(|s| !s.is_empty());
+        Self {
+            id: r.recommendation_id().unwrap_or_default().to_string(),
+            severity: r.severity().unwrap_or_default().to_string(),
+            status: r.status().unwrap_or_default().to_string(),
+            category: r.category().map(str::to_string),
+            detection: md(r.detection()).or_else(|| md(r.type_detection())),
+            recommendation: md(r.recommendation()).or_else(|| md(r.type_recommendation())),
+            reason: md(r.reason()),
+            impact: md(r.impact()),
+            actions: r
+                .recommended_actions()
+                .iter()
+                .map(|a| (a.title().map(strip_markdown).unwrap_or_default(), md(a.description())))
+                .collect(),
+            links: r
+                .links()
+                .iter()
+                .filter_map(|l| Some((l.text().unwrap_or("link").to_string(), l.url()?.to_string())))
+                .collect(),
+            updated: r.updated_time().map(fmt_dt),
+        }
+    }
+
+    /// Sort key: high first, informational last.
+    pub fn severity_rank(&self) -> u8 {
+        match self.severity.as_str() {
+            "high" => 0,
+            "medium" => 1,
+            "low" => 2,
+            _ => 3,
+        }
+    }
+}
+
+/// Active and pending recommendations for one database: `filter_name` is
+/// `dbi-resource-id` (instance) or `cluster-resource-id` (cluster). Most
+/// severe first.
+pub async fn fetch_rds_recommendations(
+    client: RdsClient,
+    filter_name: &'static str,
+    resource_id: String,
+) -> Result<Vec<RdsRecommendation>> {
+    let filters = vec![
+        aws_sdk_rds::types::Filter::builder().name(filter_name).values(resource_id).build(),
+        aws_sdk_rds::types::Filter::builder().name("status").values("active").values("pending").build(),
+    ];
+    let mut out = Vec::new();
+    let mut paginator = client.describe_db_recommendations().set_filters(Some(filters)).into_paginator().send();
+    while let Some(page) = paginator.next().await {
+        let page = page.map_err(|e| crate::error::Error::AwsSdk(crate::error::sdk_error_message(&e)))?;
+        out.extend(page.db_recommendations().iter().map(RdsRecommendation::from_sdk));
+    }
+    out.sort_by_key(|r| r.severity_rank());
+    Ok(out)
 }
 
 // ── Performance Insights (lazy, `pi:*`) ──────────────────────────────────────
@@ -3952,6 +4532,69 @@ pub async fn fetch_rds_events(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_retained_and_replicated_backups_are_listed() {
+        let b = |status: &str| {
+            RdsAutomatedBackup::from_instance(
+                &aws_sdk_rds::types::DbInstanceAutomatedBackup::builder()
+                    .db_instance_identifier("db")
+                    .status(status)
+                    .build(),
+            )
+        };
+        assert!(b("retained").is_restore_source());
+        assert!(b("replicating").is_restore_source());
+        assert!(!b("active").is_restore_source());
+        assert!(!b("creating").is_restore_source());
+        assert_eq!(b("retained").state(), ResourceState::Stopped);
+    }
+
+    #[test]
+    fn a_subscription_that_cannot_deliver_reads_red() {
+        let sub = |status: &str, enabled: bool| {
+            RdsEventSubscription::from_sdk(
+                &aws_sdk_rds::types::EventSubscription::builder()
+                    .cust_subscription_id("s")
+                    .status(status)
+                    .enabled(enabled)
+                    .source_type("db-cluster")
+                    .build(),
+            )
+        };
+        assert_eq!(sub("active", true).state(), ResourceState::Available);
+        assert_eq!(sub("active", false).state(), ResourceState::Idle);
+        assert_eq!(sub("active", false).state_label(), "disabled");
+        assert_eq!(sub("topic-not-exist", true).state(), ResourceState::Unavailable);
+        assert_eq!(sub("no-permission", true).state(), ResourceState::Unavailable);
+        // Source rows are keyed for the RDS jump classifier.
+        assert_eq!(sub("active", true).source_key(), "Source Cluster");
+        // `Enabled` left out of the answer isn't "disabled".
+        let unstated = RdsEventSubscription::from_sdk(
+            &aws_sdk_rds::types::EventSubscription::builder().status("active").build(),
+        );
+        assert_eq!(unstated.state(), ResourceState::Available);
+    }
+
+    #[test]
+    fn instance_backup_replication_regions_come_from_the_arns() {
+        let db = RdsInstance::from_sdk(
+            &aws_sdk_rds::types::DbInstance::builder()
+                .db_instance_identifier("db")
+                .db_instance_automated_backups_replications(
+                    aws_sdk_rds::types::DbInstanceAutomatedBackupsReplication::builder()
+                        .db_instance_automated_backups_arn("arn:aws:rds:us-west-2:111122223333:auto-backup:ab-x")
+                        .build(),
+                )
+                .build(),
+        );
+        assert_eq!(db.backup_replications, vec!["us-west-2".to_string()]);
+    }
+
+    #[test]
+    fn recommendation_text_is_unmarked() {
+        assert_eq!(strip_markdown("Use **gp3**\n`storage`"), "Use gp3 storage");
+    }
 
     #[test]
     fn pick_log_export_prefers_error_then_first() {

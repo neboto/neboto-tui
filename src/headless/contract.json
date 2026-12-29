@@ -758,6 +758,7 @@
       "Maintenance",
       "Events",
       "Integrations",
+      "Recommendations",
       "Tags"
     ],
     "DocumentDB Instance": [
@@ -769,6 +770,7 @@
       "Maintenance",
       "Events",
       "Logs",
+      "Recommendations",
       "Tags"
     ],
     "DocumentDB Parameter Group": [
@@ -1255,6 +1257,7 @@
       "Maintenance",
       "Events",
       "Integrations",
+      "Recommendations",
       "Tags"
     ],
     "Neptune Instance": [
@@ -1266,6 +1269,7 @@
       "Maintenance",
       "Events",
       "Logs",
+      "Recommendations",
       "Tags"
     ],
     "Neptune Parameter Group": [
@@ -1387,6 +1391,10 @@
       "Principals",
       "Tags"
     ],
+    "RDS Automated Backup": [
+      "Overview",
+      "Tags"
+    ],
     "RDS Cluster": [
       "Overview",
       "Endpoints",
@@ -1395,7 +1403,12 @@
       "Maintenance",
       "Events",
       "Integrations",
+      "Recommendations",
       "Tags"
+    ],
+    "RDS Event Subscription": [
+      "Overview",
+      "Sources"
     ],
     "RDS Instance": [
       "Overview",
@@ -1406,6 +1419,7 @@
       "Maintenance",
       "Events",
       "Logs",
+      "Recommendations",
       "Tags"
     ],
     "RDS Option Group": [
