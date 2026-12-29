@@ -2436,6 +2436,9 @@ impl OrgView {
     }
 }
 
+/// `LazyStore::lambda_account`'s one key.
+const LAMBDA_ACCOUNT_KEY: &str = "account";
+
 
 pub struct App {
     // Core state
@@ -28611,6 +28614,7 @@ impl App {
                     layer,
                     crate::aws::services::lambda::LambdaLayerDetailSection::from_index(self.detail_section_idx),
                     self.lazy.lambda_layer_versions.get(&layer.arn),
+                    self.lazy.lambda_layer_sharing.get(&layer.arn),
                     &functions,
                 );
             }
@@ -28626,6 +28630,7 @@ impl App {
                     self.lazy.lambda_eb_rules.get(&func.function_arn),
                     self.lazy.lambda_concurrency.get(&func.function_arn),
                     self.lazy.lambda_access.get(&func.function_arn),
+                    self.lazy.lambda_account.get(LAMBDA_ACCOUNT_KEY),
                     self.lazy.cw_log_streams.get(&func.log_group),
                     self.lambda_code_downloading.as_deref() == Some(func.function_name.as_str()),
                     self.selected_optimizer_state(),
@@ -32691,6 +32696,14 @@ impl App {
         self.trigger_lambda_code_load(event_tx);
         // The Overview flags a public function URL, so it needs the access fetch.
         self.trigger_lambda_access_load(event_tx);
+        // The pool an unreserved function draws from; one call per Region.
+        let client = self.aws_clients.lambda_client();
+        self.trigger_lazy(
+            |app| &mut app.lazy.lambda_account,
+            LAMBDA_ACCOUNT_KEY.to_string(),
+            event_tx,
+            crate::aws::services::lambda::fetch_lambda_account_settings(client),
+        );
         // ...and says when its log group last got an event (#450).
         if let Some(group) = self
             .get_selected_resource()
@@ -32765,6 +32778,25 @@ impl App {
                     .map(Box::new)
                     .map_err(crate::error::Error::message)
             },
+        );
+    }
+
+    /// A layer's Sharing section: each version's own policy.
+    pub(crate) fn trigger_lambda_layer_sharing_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        use crate::aws::services::lambda::LambdaLayer;
+        let Some((arn, name)) = self
+            .get_selected_resource()
+            .and_then(|r| r.as_any().downcast_ref::<LambdaLayer>())
+            .map(|l| (l.arn.clone(), l.name.clone()))
+        else {
+            return;
+        };
+        let client = self.aws_clients.lambda_client();
+        self.trigger_lazy(
+            |app| &mut app.lazy.lambda_layer_sharing,
+            arn,
+            event_tx,
+            crate::aws::services::lambda::fetch_lambda_layer_sharing(client, name),
         );
     }
 

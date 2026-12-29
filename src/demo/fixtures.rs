@@ -28,6 +28,9 @@
 //!   (`orders-api` on 3, `nightly-report` on 2), `pandas-py39` by
 //!   `nightly-report`, and `pdf-render` by nothing; `orders-api` also pins a
 //!   Datadog layer from another account, which has no Layers-tab row.
+//! - Lambda access (#397): `orders-api` has a policy only on its `live` alias
+//!   (API Gateway), `thumbnail-resizer` has a public URL, and `shared-utils`
+//!   version 3 is shared with the organization and one partner account
 //! - List-time tags (#29): the `orders-api-errors` and `storefront-alb-5xx`
 //!   alarms and the `orders-api` log group are `team=storefront`,
 //!   `nightly-report`'s log group `team=data` (so `ls @cw -f tag:team=storefront`
@@ -288,6 +291,14 @@ pub static FIXTURES: &[Fixture] = &[
     fx!("lambda", "GET /2015-03-31/functions/nightly-report", "GetFunction-nightly-report.json"),
     fx!("lambda", "GET /2019-09-30/functions/orders-api/concurrency", "GetFunctionConcurrency-orders-api.json"),
     fx!("lambda", "GET /2019-09-25/functions/*/event-invoke-config", "NotFound.json"),
+    fx!("lambda", "GET /2016-08-19/account-settings", "GetAccountSettings.json"),
+    fx!("lambda", "GET /2015-03-31/functions/orders-api/aliases", "ListAliases-orders-api.json"),
+    fx!("lambda", "GET /2015-03-31/functions/orders-api/policy", when ["Qualifier=live"], "GetPolicy-orders-api-live.json"),
+    fx!("lambda", "GET /2015-03-31/functions/thumbnail-resizer/policy", "GetPolicy-thumbnail-resizer.json"),
+    fx!("lambda", "GET /2015-03-31/functions/*/policy", "NoPolicy.json"),
+    fx!("lambda", "GET /2021-10-31/functions/thumbnail-resizer/urls", "ListFunctionUrlConfigs-thumbnail-resizer.json"),
+    fx!("lambda", "GET /2018-10-31/layers/shared-utils/versions/3/policy", "GetLayerVersionPolicy-shared-utils-3.json"),
+    fx!("lambda", "GET /2018-10-31/layers/*/versions/*/policy", "NoPolicy.json"),
     fx!("lambda", "GET /2018-10-31/layers", "ListLayers.json"),
     fx!("lambda", "GET /2018-10-31/layers/shared-utils/versions", "ListLayerVersions-shared-utils.json"),
     fx!("lambda", "GET /2018-10-31/layers/pandas-py39/versions", "ListLayerVersions-pandas-py39.json"),

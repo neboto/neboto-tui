@@ -12,12 +12,13 @@ Lambda runs your code in response to events, without servers for you to manage. 
 
 ## In neboto
 
-- **Functions**: the pane has Overview, Code, Triggers, Environment, Tags and Optimizer. Overview shows concurrency, async settings and the dead-letter queue.
+- **Functions**: the pane has Overview, Code, Triggers, Environment, Tags, Optimizer and Access. Overview shows concurrency, the account's limits, async settings and the dead-letter queue.
 - **Triggers**: event source mappings with their state and last result, plus EventBridge rules that target the function. Other push sources (S3, SNS, API Gateway) have no reverse lookup, so they are not listed.
 - **Environment**: variables are shown as set (long values are cut), so do not keep secrets there.
 - **Code**: fetched on first view. Container-image functions have no zip.
+- **Access**: function URLs and whether they are public, and who may invoke the function or one of its aliases.
 - **d** (any section): download a version or alias. Extract it (with its layers, if it has any), open the handler in $EDITOR, or keep the .zip.
-- **Layers**: each layer with its versions and which functions use it. **d** downloads a version.
+- **Layers**: each layer with its versions, which functions use it, and which accounts it is shared with. **d** downloads a version.
 
 ## Learn more
 

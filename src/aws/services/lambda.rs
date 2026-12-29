@@ -6,6 +6,7 @@ use crate::error::Result;
 use crate::event::{Event, LoadProgress};
 use async_trait::async_trait;
 use aws_sdk_lambda::Client as LambdaClient;
+use futures::StreamExt;
 use std::any::Any;
 use std::collections::HashMap;
 use tokio::sync::mpsc;
@@ -401,6 +402,7 @@ crate::sections! {
         Overview "Overview",
         Versions "Versions" => crate::app::App::trigger_lambda_layer_versions_load,
         UsedBy "Used By",
+        Sharing "Sharing" => crate::app::App::trigger_lambda_layer_sharing_load,
     ]
 }
 
@@ -494,6 +496,123 @@ pub async fn fetch_lambda_layer_versions(
     }
     out.sort_by_key(|v| std::cmp::Reverse(v.version));
     Ok(out)
+}
+
+/// Versions whose policy `fetch_lambda_layer_sharing` reads (one call each).
+pub const MAX_LAYER_SHARING_VERSIONS: usize = 25;
+
+/// Who one layer version is shared with (`GetLayerVersionPolicy`).
+#[derive(Debug, Clone)]
+pub struct LayerVersionSharing {
+    pub version: i64,
+    /// The policy document; `Ok(None)` = none, so only the owner may use it.
+    pub policy: std::result::Result<Option<String>, String>,
+}
+
+/// A layer's Sharing section: the newest versions' policies.
+#[derive(Debug, Clone, Default)]
+pub struct LayerSharing {
+    pub versions: Vec<LayerVersionSharing>,
+    /// Older versions whose policy wasn't read.
+    pub skipped: usize,
+}
+
+/// Permissions are per *version*, so this is a list then one call per
+/// version, newest first and capped.
+pub async fn fetch_lambda_layer_sharing(
+    client: LambdaClient,
+    layer_name: String,
+) -> std::result::Result<LayerSharing, String> {
+    let all = fetch_lambda_layer_versions(client.clone(), layer_name.clone()).await?;
+    let skipped = all.len().saturating_sub(MAX_LAYER_SHARING_VERSIONS);
+    let versions = futures::stream::iter(all.into_iter().take(MAX_LAYER_SHARING_VERSIONS))
+        .map(|v| {
+            let (client, layer_name) = (client.clone(), layer_name.clone());
+            async move {
+                let r = client
+                    .get_layer_version_policy()
+                    .layer_name(layer_name)
+                    .version_number(v.version)
+                    .send()
+                    .await;
+                let policy = match r {
+                    Ok(r) => Ok(r.policy().map(str::to_string)),
+                    // The version was just listed, so "not found" is its policy.
+                    Err(e) if e.as_service_error().is_some_and(|e| e.is_resource_not_found_exception()) => Ok(None),
+                    Err(e) => Err(crate::error::sdk_error_message(&e)),
+                };
+                LayerVersionSharing { version: v.version, policy }
+            }
+        })
+        .buffered(4)
+        .collect()
+        .await;
+    Ok(LayerSharing { versions, skipped })
+}
+
+/// Who a layer version's policy lets use it, one line per grantee: an
+/// account id, an organization, or `⚠ everyone`. A condition other than the
+/// organization's is quoted, so a grant never reads broader than it is.
+pub fn layer_grantees(doc: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for st in policy_statements(doc) {
+        if st["Effect"] != "Allow" {
+            // Not something add-layer-version-permission writes: say it's there.
+            out.push(format!("{} statement — {}", st["Effect"].as_str().unwrap_or("?"), st["Principal"]));
+            continue;
+        }
+        let mut orgs = Vec::new();
+        let mut other = Vec::new();
+        for (op, keys) in st["Condition"].as_object().into_iter().flatten() {
+            for (key, v) in keys.as_object().into_iter().flatten() {
+                let vals = json_strings(v);
+                if op == "StringEquals" && key.eq_ignore_ascii_case("aws:PrincipalOrgID") {
+                    orgs.extend(vals);
+                } else {
+                    other.push(format!("{op} {key} {}", vals.join(", ")));
+                }
+            }
+        }
+        let who: Vec<String> = if any_principal(&st) {
+            if !orgs.is_empty() {
+                vec![format!("organization {}", orgs.join(", "))]
+            } else if other.is_empty() {
+                vec!["⚠ everyone — any AWS account".to_string()]
+            } else {
+                vec!["any AWS account".to_string()]
+            }
+        } else {
+            let org = if orgs.is_empty() { String::new() } else { format!(" in organization {}", orgs.join(", ")) };
+            principal_names(&st).into_iter().map(|p| format!("{p}{org}")).collect()
+        };
+        let cond = if other.is_empty() { String::new() } else { format!(" — only when {}", other.join(" and ")) };
+        out.extend(who.into_iter().map(|w| format!("{w}{cond}")));
+    }
+    out.dedup();
+    out
+}
+
+/// This Region's Lambda limits and usage (`GetAccountSettings`).
+#[derive(Debug, Clone, Default)]
+pub struct LambdaAccountSettings {
+    pub concurrency: Option<i32>,
+    /// What's left for functions with no reserved concurrency.
+    pub unreserved: Option<i32>,
+    pub code_limit: Option<i64>,
+    pub code_used: Option<i64>,
+}
+
+pub async fn fetch_lambda_account_settings(
+    client: LambdaClient,
+) -> std::result::Result<LambdaAccountSettings, String> {
+    let r = client.get_account_settings().send().await.map_err(|e| crate::error::sdk_error_message(&e))?;
+    let limit = r.account_limit();
+    Ok(LambdaAccountSettings {
+        concurrency: limit.map(|l| l.concurrent_executions()),
+        unreserved: limit.and_then(|l| l.unreserved_concurrent_executions()),
+        code_limit: limit.map(|l| l.total_code_size()),
+        code_used: r.account_usage().map(|u| u.total_code_size()),
+    })
 }
 
 /// Split a layer *version* ARN (`arn:…:ACCOUNT:layer:NAME:VERSION`) into the
@@ -1405,11 +1524,30 @@ pub struct LambdaFunctionUrl {
 }
 
 impl LambdaFunctionUrl {
-    /// `NONE` means anyone on the internet can invoke it.
-    pub fn is_public(&self) -> bool {
+    /// `NONE`: Lambda doesn't authenticate callers. Whether that makes the
+    /// URL public is up to the policy — see `LambdaAccess::url_exposure`.
+    pub fn is_unauthenticated(&self) -> bool {
         self.auth_type.eq_ignore_ascii_case("NONE")
     }
 }
+
+/// Who can call a function URL.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UrlExposure {
+    /// Auth `AWS_IAM`: callers sign their requests.
+    Iam,
+    /// Auth `NONE`, and the policy grants everyone.
+    Public,
+    /// Auth `NONE`, and the policy grants or denies under conditions.
+    Conditional,
+    /// Auth `NONE`, but nothing grants public access: callers get a 403.
+    NotGranted,
+    /// Auth `NONE`, and the policy that decides couldn't be read.
+    Unknown,
+}
+
+/// Aliases whose policy `fetch_lambda_access` reads (one call each).
+pub const MAX_ALIAS_POLICIES: usize = 50;
 
 /// The Access section: function URLs, the resource-based policy, and the
 /// three small per-function settings that answer "who can run this, and
@@ -1417,8 +1555,15 @@ impl LambdaFunctionUrl {
 #[derive(Debug, Clone, Default)]
 pub struct LambdaAccess {
     pub urls: Vec<LambdaFunctionUrl>,
-    /// The raw policy document; `None` = no resource-based policy.
+    /// The unqualified function's policy document; `None` = it has none.
     pub policy: Option<String>,
+    /// `(alias, policy document)` for each alias with a policy of its own.
+    /// An alias doesn't inherit the function's, nor the other way round.
+    pub alias_policies: Vec<(String, String)>,
+    /// Aliases whose policy couldn't be read, or that were past the cap.
+    pub aliases_unread: Vec<String>,
+    /// `ListAliases` failed, so there may be aliases nothing here mentions.
+    pub aliases_failed: bool,
     /// `Auto` / `FunctionUpdate` / `Manual`.
     pub runtime_update: Option<String>,
     /// The pinned runtime version ARN (set when `Manual`).
@@ -1438,27 +1583,150 @@ pub struct LambdaAccess {
     pub code_signing_failed: bool,
 }
 
+impl LambdaAccess {
+    /// Nothing grants access from outside, as far as was read — and all of
+    /// it was read.
+    pub fn no_policy_anywhere(&self) -> bool {
+        self.policy.is_none()
+            && !self.policy_failed
+            && self.alias_policies.is_empty()
+            && self.aliases_unread.is_empty()
+            && !self.aliases_failed
+    }
+
+    /// Auth `NONE` alone isn't public: Lambda still wants the policy of the
+    /// function or alias the URL is on to grant `lambda:InvokeFunctionUrl`
+    /// to everyone, and answers 403 without it.
+    pub fn url_exposure(&self, u: &LambdaFunctionUrl) -> UrlExposure {
+        if !u.is_unauthenticated() {
+            return UrlExposure::Iam;
+        }
+        let doc = match &u.qualifier {
+            None if self.policy_failed => return UrlExposure::Unknown,
+            None => self.policy.as_deref(),
+            Some(q) => match self.alias_policies.iter().find(|(a, _)| a == q) {
+                Some((_, d)) => Some(d.as_str()),
+                None if self.aliases_failed || self.aliases_unread.contains(q) => return UrlExposure::Unknown,
+                None => None,
+            },
+        };
+        doc.map_or(UrlExposure::NotGranted, public_url_grant)
+    }
+}
+
+fn policy_statements(doc: &str) -> Vec<serde_json::Value> {
+    match serde_json::from_str::<serde_json::Value>(doc) {
+        Ok(mut v) => match v["Statement"].take() {
+            serde_json::Value::Array(a) => a,
+            o @ serde_json::Value::Object(_) => vec![o],
+            _ => Vec::new(),
+        },
+        Err(_) => Vec::new(),
+    }
+}
+
+/// A JSON string, or an array's items, as text.
+fn json_strings(v: &serde_json::Value) -> Vec<String> {
+    match v {
+        serde_json::Value::String(s) => vec![s.clone()],
+        serde_json::Value::Array(a) => a.iter().flat_map(json_strings).collect(),
+        serde_json::Value::Null => Vec::new(),
+        o => vec![o.to_string()],
+    }
+}
+
+/// `"*"` or `{"AWS": "*"}`, alone or in a list.
+fn any_principal(st: &serde_json::Value) -> bool {
+    let p = &st["Principal"];
+    let p = if p.is_object() { &p["AWS"] } else { p };
+    json_strings(p).iter().any(|s| s == "*")
+}
+
+/// A statement's principals; an account's root ARN reads as its id.
+fn principal_names(st: &serde_json::Value) -> Vec<String> {
+    let one = |s: String| match s.strip_suffix(":root").and_then(|a| a.rsplit(':').next()) {
+        Some(id) => format!("account {id}"),
+        None if s.len() == 12 && s.bytes().all(|b| b.is_ascii_digit()) => format!("account {s}"),
+        None => s,
+    };
+    match &st["Principal"] {
+        serde_json::Value::Object(o) => o.values().flat_map(json_strings).map(one).collect(),
+        serde_json::Value::Null => vec![format!("everyone except {}", st["NotPrincipal"])],
+        v => json_strings(v).into_iter().map(one).collect(),
+    }
+}
+
+/// Whether an IAM action pattern (`lambda:Invoke*`) covers `action`.
+fn action_covers(pattern: &str, action: &str) -> bool {
+    fn go(p: &[u8], a: &[u8]) -> bool {
+        match (p.first(), a.first()) {
+            (None, None) => true,
+            (Some(b'*'), _) => go(&p[1..], a) || (!a.is_empty() && go(p, &a[1..])),
+            (Some(b'?'), Some(_)) => go(&p[1..], &a[1..]),
+            (Some(x), Some(y)) => x == y && go(&p[1..], &a[1..]),
+            _ => false,
+        }
+    }
+    go(pattern.to_ascii_lowercase().as_bytes(), action.to_ascii_lowercase().as_bytes())
+}
+
+/// Whether a policy opens an auth-`NONE` URL to everyone. The two
+/// conditions Lambda's own public grant carries are about the URL itself,
+/// so they don't narrow it; any other does. (URLs created since October
+/// 2025 need `lambda:InvokeFunction` as well. Which rule a URL is under
+/// isn't in the API, so a grant without it still reads as public.)
+fn public_url_grant(doc: &str) -> UrlExposure {
+    const ACTION: &str = "lambda:InvokeFunctionUrl";
+    let covers = |st: &serde_json::Value| {
+        let hit = |k: &str| json_strings(&st[k]).iter().any(|p| action_covers(p, ACTION));
+        hit("Action") || (!st["NotAction"].is_null() && !hit("NotAction"))
+    };
+    let (mut open, mut some_allow, mut some_deny) = (false, false, false);
+    for st in policy_statements(doc).iter().filter(|st| covers(st)) {
+        let mut conditions = 0;
+        let mut applies = true;
+        for (op, keys) in st["Condition"].as_object().into_iter().flatten() {
+            for (key, v) in keys.as_object().into_iter().flatten() {
+                let vals = json_strings(v);
+                if op == "StringEquals" && key.eq_ignore_ascii_case("lambda:FunctionUrlAuthType") {
+                    applies &= vals.iter().any(|v| v == "NONE");
+                } else if op == "Bool" && key.eq_ignore_ascii_case("lambda:InvokedViaFunctionUrl") {
+                    applies &= vals.iter().any(|v| v.eq_ignore_ascii_case("true"));
+                } else {
+                    conditions += 1;
+                }
+            }
+        }
+        if !applies {
+            continue;
+        }
+        let everyone = any_principal(st);
+        if st["Effect"] == "Deny" {
+            if everyone && conditions == 0 {
+                return UrlExposure::NotGranted;
+            }
+            // One naming other principals doesn't touch an anonymous caller.
+            some_deny |= everyone || st["Principal"].is_null();
+        } else if everyone && conditions == 0 {
+            open = true;
+        } else {
+            some_allow |= everyone || st["Principal"].is_null();
+        }
+    }
+    match (open, some_allow, some_deny) {
+        (true, _, false) => UrlExposure::Public,
+        (true, _, true) | (false, true, _) => UrlExposure::Conditional,
+        (false, false, _) => UrlExposure::NotGranted,
+    }
+}
+
 /// Does the policy let any principal in with no condition attached? (A
 /// function URL's own `FunctionUrlAuthType` grant carries a condition, so it
 /// is not flagged here — the URL row says that.)
 pub fn policy_allows_anyone(doc: &str) -> bool {
-    let Ok(v) = serde_json::from_str::<serde_json::Value>(doc) else {
-        return false;
-    };
-    let stmts = match &v["Statement"] {
-        serde_json::Value::Array(a) => a.clone(),
-        o @ serde_json::Value::Object(_) => vec![o.clone()],
-        _ => return false,
-    };
-    stmts.iter().any(|st| {
-        let star = |p: &serde_json::Value| match p {
-            serde_json::Value::String(s) => s == "*",
-            serde_json::Value::Array(a) => a.iter().any(|x| x == "*"),
-            _ => false,
-        };
-        let p = &st["Principal"];
+    policy_statements(doc).iter().any(|st| {
         st["Effect"] == "Allow"
-            && (star(p) || star(&p["AWS"]))
+            && any_principal(st)
             && st.get("Condition").is_none_or(|c| c.as_object().is_some_and(|o| o.is_empty()))
     })
 }
@@ -1532,6 +1800,59 @@ pub async fn fetch_lambda_access(
                 out.policy_failed = true;
             }
         }
+    }
+
+    // Each alias has a policy of its own: an event source is often granted
+    // the `live` alias and nothing on the function.
+    let mut aliases = Vec::new();
+    let mut pages = client.list_aliases().function_name(&function_name).into_paginator().send();
+    loop {
+        match pages.try_next().await {
+            Ok(Some(page)) => aliases.extend(page.aliases().iter().filter_map(|a| a.name().map(str::to_string))),
+            Ok(None) => break,
+            Err(e) => {
+                out.warnings.push(format!("aliases: {}", crate::error::sdk_error_message(&e)));
+                out.aliases_failed = true;
+                break;
+            }
+        }
+    }
+    aliases.sort();
+    out.aliases_unread = aliases.split_off(aliases.len().min(MAX_ALIAS_POLICIES));
+    let read: Vec<_> = futures::stream::iter(aliases)
+        .map(|alias| {
+            let call = client.get_policy().function_name(&function_name).qualifier(&alias).send();
+            async move { (alias, call.await) }
+        })
+        .buffered(4)
+        .collect()
+        .await;
+    // One warning per distinct error: a denial is the same for every alias.
+    let mut failures: Vec<(String, Vec<String>)> = Vec::new();
+    for (alias, r) in read {
+        match r {
+            Ok(r) => {
+                if let Some(p) = r.policy() {
+                    out.alias_policies.push((alias, p.to_string()));
+                }
+            }
+            Err(e) => {
+                let msg = crate::error::sdk_error_message(&e);
+                if !is_not_found(&msg) {
+                    match failures.iter_mut().find(|(m, _)| *m == msg) {
+                        Some((_, aliases)) => aliases.push(alias.clone()),
+                        None => failures.push((msg, vec![alias.clone()])),
+                    }
+                    out.aliases_unread.push(alias);
+                }
+            }
+        }
+    }
+    for (msg, aliases) in failures {
+        out.warnings.push(match aliases.as_slice() {
+            [one] => format!("policy of alias {one}: {msg}"),
+            many => format!("policies of {} aliases: {msg}", many.len()),
+        });
     }
 
     match client
@@ -1608,11 +1929,69 @@ mod access_tests {
     use super::*;
 
     #[test]
-    fn a_none_auth_url_is_public_and_aws_iam_is_not() {
-        let mut u = LambdaFunctionUrl { auth_type: "NONE".into(), ..Default::default() };
-        assert!(u.is_public());
-        u.auth_type = "AWS_IAM".into();
-        assert!(!u.is_public());
+    fn a_none_auth_url_is_public_only_when_its_own_policy_says_so() {
+        let grant = r#"{"Statement":[
+            {"Effect":"Allow","Principal":"*","Action":"lambda:InvokeFunctionUrl","Condition":{"StringEquals":{"lambda:FunctionUrlAuthType":"NONE"}}},
+            {"Effect":"Allow","Principal":"*","Action":"lambda:InvokeFunction","Condition":{"Bool":{"lambda:InvokedViaFunctionUrl":"true"}}}]}"#;
+        let url = |q: Option<&str>, auth: &str| LambdaFunctionUrl {
+            qualifier: q.map(str::to_string),
+            auth_type: auth.into(),
+            ..Default::default()
+        };
+        let mut a = LambdaAccess { policy: Some(grant.into()), ..Default::default() };
+        assert_eq!(a.url_exposure(&url(None, "NONE")), UrlExposure::Public);
+        assert_eq!(a.url_exposure(&url(None, "AWS_IAM")), UrlExposure::Iam);
+        // The function's grant doesn't cover a URL on an alias.
+        assert_eq!(a.url_exposure(&url(Some("live"), "NONE")), UrlExposure::NotGranted);
+        a.aliases_unread = vec!["live".into()];
+        assert_eq!(a.url_exposure(&url(Some("live"), "NONE")), UrlExposure::Unknown);
+        a.alias_policies = vec![("live".into(), grant.into())];
+        assert_eq!(a.url_exposure(&url(Some("live"), "NONE")), UrlExposure::Public);
+        a.policy = None;
+        assert_eq!(a.url_exposure(&url(None, "NONE")), UrlExposure::NotGranted);
+        a.policy_failed = true;
+        assert_eq!(a.url_exposure(&url(None, "NONE")), UrlExposure::Unknown);
+    }
+
+    #[test]
+    fn a_public_url_grant_is_read_from_action_condition_and_effect() {
+        let st = |extra: &str| format!(r#"{{"Statement":[{{"Principal":"*",{extra}}}]}}"#);
+        let e = |extra: &str| public_url_grant(&st(extra));
+        assert_eq!(e(r#""Effect":"Allow","Action":"lambda:*""#), UrlExposure::Public);
+        assert_eq!(e(r#""Effect":"Allow","Action":["lambda:GetFunction","lambda:invokefunctionur?"]"#), UrlExposure::Public);
+        // Invoking through the API isn't invoking through the URL.
+        assert_eq!(e(r#""Effect":"Allow","Action":"lambda:InvokeFunction""#), UrlExposure::NotGranted);
+        assert_eq!(
+            e(r#""Effect":"Allow","Action":"lambda:InvokeFunctionUrl","Condition":{"StringEquals":{"lambda:FunctionUrlAuthType":"AWS_IAM"}}"#),
+            UrlExposure::NotGranted
+        );
+        assert_eq!(
+            e(r#""Effect":"Allow","Action":"lambda:InvokeFunctionUrl","Condition":{"IpAddress":{"aws:SourceIp":"10.0.0.0/8"}}"#),
+            UrlExposure::Conditional
+        );
+        let denied = r#"{"Statement":[{"Effect":"Allow","Principal":"*","Action":"lambda:*"},{"Effect":"Deny","Principal":"*","Action":"lambda:InvokeFunctionUrl"}]}"#;
+        assert_eq!(public_url_grant(denied), UrlExposure::NotGranted);
+        let office = r#"{"Statement":[{"Effect":"Allow","Principal":"*","Action":"lambda:*"},{"Effect":"Deny","Principal":"*","Action":"lambda:*","Condition":{"NotIpAddress":{"aws:SourceIp":"10.0.0.0/8"}}}]}"#;
+        assert_eq!(public_url_grant(office), UrlExposure::Conditional);
+        assert_eq!(public_url_grant("not json"), UrlExposure::NotGranted);
+    }
+
+    #[test]
+    fn layer_grantees_read_as_accounts_organizations_or_everyone() {
+        let g = |st: &str| layer_grantees(&format!(r#"{{"Statement":[{st}]}}"#));
+        assert_eq!(
+            g(r#"{"Effect":"Allow","Principal":{"AWS":["arn:aws:iam::111122223333:root","444455556666"]},"Action":"lambda:GetLayerVersion"}"#),
+            ["account 111122223333", "account 444455556666"]
+        );
+        assert_eq!(
+            g(r#"{"Effect":"Allow","Principal":"*","Condition":{"StringEquals":{"aws:PrincipalOrgID":"o-abc"}}}"#),
+            ["organization o-abc"]
+        );
+        assert_eq!(g(r#"{"Effect":"Allow","Principal":"*"}"#), ["⚠ everyone — any AWS account"]);
+        assert_eq!(
+            g(r#"{"Effect":"Allow","Principal":"*","Condition":{"StringLike":{"aws:PrincipalArn":"x"}}}"#),
+            ["any AWS account — only when StringLike aws:PrincipalArn x"]
+        );
     }
 
     #[test]

@@ -1,0 +1,11 @@
+{
+ "Aliases": [
+  {
+   "AliasArn": "arn:aws:lambda:{{region}}:{{account}}:function:orders-api:live",
+   "Name": "live",
+   "FunctionVersion": "42",
+   "Description": "What API Gateway calls",
+   "RevisionId": "0d7a6f1e-demo-4c3b-9a8e-alias0000000"
+  }
+ ]
+}

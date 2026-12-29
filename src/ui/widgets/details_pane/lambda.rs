@@ -10,6 +10,7 @@ pub fn lambda_layer_section_lines(
     layer: &crate::aws::services::lambda::LambdaLayer,
     section: crate::aws::services::lambda::LambdaLayerDetailSection,
     versions: Option<&Lazy<Vec<crate::aws::services::lambda::LambdaLayerVersion>>>,
+    sharing: Option<&Lazy<crate::aws::services::lambda::LayerSharing>>,
     functions: &[&LambdaFunction],
 ) -> Vec<(String, String)> {
     use crate::aws::services::lambda::LambdaLayerDetailSection as S;
@@ -83,8 +84,54 @@ pub fn lambda_layer_section_lines(
                 "· functions in this region and account only — other accounts may use it too".to_string(),
             ));
         }
+        S::Sharing => rows.extend(lambda_layer_sharing_lines(sharing)),
     }
     rows.push(blank());
+    rows
+}
+
+/// Who may use each version. Sharing is granted per version, so versions
+/// nobody was given are listed together instead of one empty group each.
+fn lambda_layer_sharing_lines(
+    sharing: Option<&Lazy<crate::aws::services::lambda::LayerSharing>>,
+) -> Vec<(String, String)> {
+    let note = |v: String| (String::new(), v);
+    let s = match sharing {
+        None | Some(Lazy::Loading) => return vec![note("Loading…".to_string())],
+        Some(Lazy::Error(e)) => return error_rows(e),
+        Some(Lazy::Loaded(s)) => s,
+    };
+    let mut rows = Vec::new();
+    let mut private = Vec::new();
+    for v in &s.versions {
+        let shown = match &v.policy {
+            Ok(None) => {
+                private.push(v.version.to_string());
+                continue;
+            }
+            Ok(Some(doc)) => crate::aws::services::lambda::layer_grantees(doc)
+                .into_iter()
+                .map(|g| ("  Shared With".to_string(), g))
+                .collect(),
+            Err(e) => error_rows(e),
+        };
+        rows.push((format!("Version {}", v.version), String::new()));
+        if shown.is_empty() {
+            rows.push(("  Shared With".to_string(), "a policy neboto couldn't read".to_string()));
+        }
+        rows.extend(shown);
+        rows.push(note(String::new()));
+    }
+    if s.versions.is_empty() {
+        rows.push(note("No versions".to_string()));
+    } else if private.len() == s.versions.len() && s.skipped == 0 {
+        rows.push(note("Not shared — only this account can use it".to_string()));
+    } else if !private.is_empty() {
+        rows.push(("Not Shared".to_string(), format!("version{} {}", if private.len() == 1 { "" } else { "s" }, private.join(", "))));
+    }
+    if s.skipped > 0 {
+        rows.push(note(format!("· {} older version{} not checked", s.skipped, if s.skipped == 1 { "" } else { "s" })));
+    }
     rows
 }
 
@@ -190,13 +237,14 @@ pub fn lambda_section_lines(
     eb_rules_state: Option<&crate::lazy::Lazy<Vec<crate::aws::services::eventbridge::EbRule>>>,
     conc_state: Option<&crate::lazy::Lazy<crate::aws::services::lambda::LambdaConcurrency>>,
     access_state: Option<&crate::lazy::Lazy<crate::aws::services::lambda::LambdaAccess>>,
+    account_state: Option<&crate::lazy::Lazy<crate::aws::services::lambda::LambdaAccountSettings>>,
     log_streams: Option<&crate::lazy::Lazy<Vec<crate::aws::services::cloudwatch::CwLogStream>>>,
     downloading: bool,
     optimizer: Option<&Lazy<Option<crate::aws::services::computeoptimizer::OptimizerRec>>>,
     enrollment: Option<&crate::aws::services::computeoptimizer::CoEnrollment>,
 ) -> Vec<(String, String)> {
     match section {
-        LambdaDetailSection::Overview => lambda_config_lines(func, conc_state, access_state, log_streams),
+        LambdaDetailSection::Overview => lambda_config_lines(func, conc_state, access_state, account_state, log_streams),
         LambdaDetailSection::Code => lambda_code_lines(code_state, downloading),
         LambdaDetailSection::Triggers => lambda_triggers_lines(esm_state, eb_rules_state),
         LambdaDetailSection::Environment => lambda_env_lines(func),
@@ -466,20 +514,36 @@ pub(super) fn lambda_config_lines(
     func: &LambdaFunction,
     conc_state: Option<&crate::lazy::Lazy<crate::aws::services::lambda::LambdaConcurrency>>,
     access_state: Option<&crate::lazy::Lazy<crate::aws::services::lambda::LambdaAccess>>,
+    account_state: Option<&crate::lazy::Lazy<crate::aws::services::lambda::LambdaAccountSettings>>,
     log_streams: Option<&crate::lazy::Lazy<Vec<crate::aws::services::cloudwatch::CwLogStream>>>,
 ) -> Vec<(String, String)> {
     let mut rows = vec![];
 
     rows.push(("Function Name".to_string(), func.function_name.clone()));
     rows.push(("ARN".to_string(), func.function_arn.clone()));
-    // Exposure: only said when there is something to say (a loading or failed
-    // fetch is shown on the Access tab, not repeated here).
-    if let Some(crate::lazy::Lazy::Loaded(a)) = access_state {
-        for u in a.urls.iter().filter(|u| u.is_public()) {
-            rows.push((
-                "Function URL".to_string(),
-                format!("⚠ public — auth NONE, anyone can invoke{}", qualifier_suffix(u)),
-            ));
+    // Always a row, even while loading: headless `get` and the exports wait
+    // only on what reads "Loading…", so a silent fetch lost the warning.
+    let mut url_row = |v: String| rows.push(("Function URL".to_string(), v));
+    match access_state {
+        None | Some(crate::lazy::Lazy::Loading) => url_row("Loading…".to_string()),
+        Some(crate::lazy::Lazy::Error(e)) => url_row(format!("⚠ {e}")),
+        Some(crate::lazy::Lazy::Loaded(a)) => {
+            use crate::aws::services::lambda::UrlExposure as E;
+            for u in &a.urls {
+                let v = match a.url_exposure(u) {
+                    E::Iam => "auth AWS_IAM",
+                    E::Public => "⚠ public — auth NONE, anyone can invoke",
+                    E::Conditional => "⚠ auth NONE — open under the policy's conditions",
+                    E::NotGranted => "auth NONE, but no policy grants public access",
+                    E::Unknown => "⚠ auth NONE — couldn't read whether its policy makes it public",
+                };
+                url_row(format!("{v}{}", qualifier_suffix(u)));
+            }
+            if a.url_failed {
+                url_row("⚠ couldn't be read — see Access".to_string());
+            } else if a.urls.is_empty() {
+                url_row("None".to_string());
+            }
         }
     }
     rows.push(("".to_string(), "".to_string()));
@@ -554,7 +618,7 @@ pub(super) fn lambda_config_lines(
         }
     }
 
-    rows.extend(lambda_concurrency_lines(func, conc_state));
+    rows.extend(lambda_concurrency_lines(func, conc_state, account_state));
 
     rows.push(("".to_string(), "".to_string()));
     rows
@@ -565,6 +629,7 @@ pub(super) fn lambda_config_lines(
 pub(super) fn lambda_concurrency_lines(
     func: &LambdaFunction,
     conc_state: Option<&crate::lazy::Lazy<crate::aws::services::lambda::LambdaConcurrency>>,
+    account_state: Option<&crate::lazy::Lazy<crate::aws::services::lambda::LambdaAccountSettings>>,
 ) -> Vec<(String, String)> {
     let mut rows = vec![("".to_string(), "".to_string())];
     rows.push(("Concurrency".to_string(), "".to_string()));
@@ -636,6 +701,8 @@ pub(super) fn lambda_concurrency_lines(
         }
     }
 
+    rows.extend(lambda_account_lines(account_state));
+
     rows.push(("".to_string(), "".to_string()));
     rows.push(("Async Invocation".to_string(), "".to_string()));
 
@@ -686,6 +753,45 @@ pub(super) fn lambda_concurrency_lines(
         }
     }
 
+    rows
+}
+
+/// The account's limits this function shares with every other one in the
+/// Region. A failure keeps to one row: it's context, not the function's own.
+fn lambda_account_lines(
+    state: Option<&crate::lazy::Lazy<crate::aws::services::lambda::LambdaAccountSettings>>,
+) -> Vec<(String, String)> {
+    let a = match state {
+        None | Some(crate::lazy::Lazy::Loading) => {
+            return vec![("  Account Pool".to_string(), "Loading…".to_string())];
+        }
+        Some(crate::lazy::Lazy::Error(e)) => {
+            return vec![("  Account Pool".to_string(), format!("⚠ {e}"))];
+        }
+        Some(crate::lazy::Lazy::Loaded(a)) => a,
+    };
+    let mut rows = Vec::new();
+    if let Some(total) = a.concurrency {
+        let v = match a.unreserved {
+            Some(u) => format!("{u} unreserved of {total}"),
+            None => total.to_string(),
+        };
+        rows.push(("  Account Pool".to_string(), v));
+    }
+    if let (Some(used), Some(limit)) = (a.code_used, a.code_limit.filter(|l| *l > 0)) {
+        let pct = used as f64 * 100.0 / limit as f64;
+        rows.push((String::new(), String::new()));
+        // Full storage blocks every deployment in the Region.
+        rows.push((
+            "Account Code Storage".to_string(),
+            format!(
+                "{}{} of {} used ({pct:.0}%)",
+                if pct >= 90.0 { "⚠ " } else { "" },
+                fmt_bytes(used),
+                fmt_bytes(limit)
+            ),
+        ));
+    }
     rows
 }
 
@@ -741,11 +847,27 @@ fn qualifier_suffix(u: &crate::aws::services::lambda::LambdaFunctionUrl) -> Stri
     u.qualifier.as_ref().map(|q| format!(" (alias {q})")).unwrap_or_default()
 }
 
-/// Access section: function URLs (auth NONE is public), the resource-based
-/// policy, and the runtime-update / recursion / code-signing settings.
+/// One policy document, pretty-printed, flagged when it's open to anyone.
+fn lambda_policy_rows(doc: &str) -> Vec<(String, String)> {
+    let mut rows = Vec::new();
+    if crate::aws::services::lambda::policy_allows_anyone(doc) {
+        rows.push((
+            "  ⚠ a statement allows any principal with no condition".to_string(),
+            "".to_string(),
+        ));
+    }
+    rows.push(("".to_string(), "".to_string()));
+    let pretty = crate::aws::services::iam::pretty_policy_document(doc);
+    rows.extend(pretty.lines().map(|line| (format!("  {line}"), "".to_string())));
+    rows
+}
+
+/// Access section: function URLs and who they let in, the resource-based
+/// policies (the function's and each alias's), and the runtime-update / recursion / code-signing settings.
 pub(super) fn lambda_access_lines(
     state: Option<&crate::lazy::Lazy<crate::aws::services::lambda::LambdaAccess>>,
 ) -> Vec<(String, String)> {
+    use crate::aws::services::lambda::UrlExposure as E;
     let mut rows = vec![("".to_string(), "".to_string())];
     let a = match state {
         None | Some(crate::lazy::Lazy::Loading) => {
@@ -768,10 +890,12 @@ pub(super) fn lambda_access_lines(
         rows.push(("  URL".to_string(), format!("{}{}", u.url, qualifier_suffix(u))));
         rows.push((
             "  Auth".to_string(),
-            if u.is_public() {
-                "⚠ NONE — public, anyone on the internet can invoke".to_string()
-            } else {
-                format!("✓ {}", u.auth_type)
+            match a.url_exposure(u) {
+                E::Iam => format!("✓ {}", u.auth_type),
+                E::Public => "⚠ NONE — public, anyone on the internet can invoke".to_string(),
+                E::Conditional => "⚠ NONE — open under conditions in the policy below".to_string(),
+                E::NotGranted => "NONE — but no policy grants public access, so callers get a 403".to_string(),
+                E::Unknown => "⚠ NONE — public if its policy allows it, which couldn't be read (see ⚠ below)".to_string(),
             },
         ));
         if let Some(m) = &u.invoke_mode {
@@ -786,27 +910,29 @@ pub(super) fn lambda_access_lines(
     rows.push(("".to_string(), "".to_string()));
     rows.push(("Resource Policy".to_string(), "".to_string()));
     match &a.policy {
+        _ if a.no_policy_anywhere() => rows.push((
+            "".to_string(),
+            "No resource-based policy on the function or its aliases — only its own account can invoke it".to_string(),
+        )),
         None if a.policy_failed => rows.push((
             "".to_string(),
             "Unknown — the policy couldn't be read (see ⚠ below)".to_string(),
         )),
-        None => rows.push((
-            "".to_string(),
-            "No resource-based policy — only the function's own account can invoke it".to_string(),
-        )),
-        Some(doc) => {
-            if crate::aws::services::lambda::policy_allows_anyone(doc) {
-                rows.push((
-                    "  ⚠ a statement allows any principal with no condition".to_string(),
-                    "".to_string(),
-                ));
-            }
-            rows.push(("".to_string(), "".to_string()));
-            let pretty = crate::aws::services::iam::pretty_policy_document(doc);
-            for line in pretty.lines() {
-                rows.push((format!("  {line}"), "".to_string()));
-            }
-        }
+        None => rows.push(("".to_string(), "None on the function itself".to_string())),
+        Some(doc) => rows.extend(lambda_policy_rows(doc)),
+    }
+    // An alias's policy is its own: a grant on `live` isn't on the function.
+    for (alias, doc) in &a.alias_policies {
+        rows.push(("".to_string(), "".to_string()));
+        rows.push((format!("Resource Policy — alias {alias}"), "".to_string()));
+        rows.extend(lambda_policy_rows(doc));
+    }
+    if a.aliases_failed {
+        rows.push(("".to_string(), "".to_string()));
+        rows.push(("".to_string(), "Aliases unknown — one may have its own policy (see ⚠ below)".to_string()));
+    } else if !a.aliases_unread.is_empty() {
+        rows.push(("".to_string(), "".to_string()));
+        rows.push(("Policy Not Read".to_string(), format!("alias {}", a.aliases_unread.join(", "))));
     }
 
     rows.push(("".to_string(), "".to_string()));
@@ -886,6 +1012,87 @@ mod access_tests {
     }
 
     #[test]
+    fn an_alias_policy_is_shown_and_never_reads_as_no_policy() {
+        let a = LambdaAccess {
+            alias_policies: vec![(
+                "live".into(),
+                r#"{"Statement":[{"Effect":"Allow","Principal":{"Service":"events.amazonaws.com"}}]}"#.into(),
+            )],
+            ..Default::default()
+        };
+        let t = text(&lambda_access_lines(Some(&Lazy::Loaded(a))));
+        assert!(t.contains("Resource Policy — alias live") && t.contains("events.amazonaws.com"), "{t}");
+        assert!(t.contains("None on the function itself"), "{t}");
+        assert!(!t.contains("only its own account"), "{t}");
+        // Aliases that weren't read leave the question open too.
+        for a in [
+            LambdaAccess { aliases_failed: true, ..Default::default() },
+            LambdaAccess { aliases_unread: vec!["beta".into()], ..Default::default() },
+        ] {
+            let t = text(&lambda_access_lines(Some(&Lazy::Loaded(a))));
+            assert!(!t.contains("only its own account"), "{t}");
+        }
+    }
+
+    #[test]
+    fn a_none_auth_url_without_a_public_grant_is_not_called_public() {
+        let a = LambdaAccess {
+            urls: vec![LambdaFunctionUrl { url: "https://x/".into(), auth_type: "NONE".into(), ..Default::default() }],
+            ..Default::default()
+        };
+        let t = text(&lambda_access_lines(Some(&Lazy::Loaded(a))));
+        assert!(t.contains("callers get a 403") && !t.contains("anyone on the internet"), "{t}");
+    }
+
+    #[test]
+    fn the_overview_always_has_a_function_url_row() {
+        let func = LambdaFunction::from_sdk(
+            &aws_sdk_lambda::types::FunctionConfiguration::builder().function_name("f").build(),
+        );
+        let row = |s: Option<&Lazy<LambdaAccess>>| {
+            let rows = lambda_config_lines(&func, None, s, None, None);
+            rows.into_iter().find(|(k, _)| k == "Function URL").expect("a row").1
+        };
+        // What headless and the exports wait on.
+        assert_eq!(row(None), "Loading…");
+        assert_eq!(row(Some(&Lazy::Loaded(LambdaAccess::default()))), "None");
+        let failed = LambdaAccess { url_failed: true, ..Default::default() };
+        assert!(row(Some(&Lazy::Loaded(failed))).contains("couldn't be read"));
+    }
+
+    #[test]
+    fn layer_sharing_groups_private_versions_and_owns_up_to_gaps() {
+        use crate::aws::services::lambda::{LayerSharing, LayerVersionSharing};
+        let v = |version, policy| LayerVersionSharing { version, policy };
+        let org = r#"{"Statement":[{"Effect":"Allow","Principal":"*","Condition":{"StringEquals":{"aws:PrincipalOrgID":"o-abc"}}}]}"#;
+        let t = |s: LayerSharing| text(&lambda_layer_sharing_lines(Some(&Lazy::Loaded(s))));
+        let mixed = t(LayerSharing {
+            versions: vec![v(3, Ok(Some(org.into()))), v(2, Ok(None)), v(1, Err("denied".into()))],
+            skipped: 4,
+        });
+        assert!(mixed.contains("organization o-abc") && mixed.contains("version 2"), "{mixed}");
+        assert!(mixed.contains("denied") && mixed.contains("4 older versions not checked"), "{mixed}");
+        let private = t(LayerSharing { versions: vec![v(1, Ok(None))], skipped: 0 });
+        assert!(private.contains("only this account can use it"));
+        let gap = t(LayerSharing { versions: vec![v(9, Ok(None))], skipped: 1 });
+        assert!(!gap.contains("only this account"), "{gap}");
+    }
+
+    #[test]
+    fn account_limits_show_the_pool_and_flag_full_storage() {
+        use crate::aws::services::lambda::LambdaAccountSettings;
+        let a = LambdaAccountSettings {
+            concurrency: Some(1000),
+            unreserved: Some(950),
+            code_limit: Some(100),
+            code_used: Some(95),
+        };
+        let t = text(&lambda_account_lines(Some(&Lazy::Loaded(a))));
+        assert!(t.contains("950 unreserved of 1000") && t.contains("⚠") && t.contains("(95%)"), "{t}");
+        assert!(text(&lambda_account_lines(Some(&Lazy::Error("denied".into())))).contains("⚠ denied"));
+    }
+
+    #[test]
     fn a_public_function_url_is_flagged_and_a_policy_is_pretty_printed() {
         let a = LambdaAccess {
             urls: vec![LambdaFunctionUrl {
@@ -894,7 +1101,7 @@ mod access_tests {
                 cors: vec![("Origins".into(), "*".into())],
                 ..Default::default()
             }],
-            policy: Some(r#"{"Statement":[{"Effect":"Allow","Principal":"*","Action":"lambda:InvokeFunction"}]}"#.into()),
+            policy: Some(r#"{"Statement":[{"Effect":"Allow","Principal":"*","Action":"lambda:InvokeFunctionUrl"}]}"#.into()),
             recursive_loop: Some("Allow".into()),
             ..Default::default()
         };
