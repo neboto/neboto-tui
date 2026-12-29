@@ -18082,6 +18082,29 @@ impl App {
         }
     }
 
+    /// Exports: S3 export and import jobs. Also loads PITR, which an export needs.
+    pub(crate) fn trigger_ddb_jobs_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        self.trigger_ddb_overview_load(event_tx);
+        if let Some(t) = self.selected_ddb_table() {
+            let (table, arn) = (t.name.clone(), t.arn.clone());
+            let client = self.aws_clients.dynamodb_client();
+            self.trigger_lazy(|app| &mut app.lazy.ddb_jobs, table, event_tx, async move {
+                crate::aws::services::dynamodb::fetch_ddb_jobs(client, arn).await
+            });
+        }
+    }
+
+    /// Capacity: replica auto scaling, for a provisioned global table only.
+    pub(crate) fn trigger_ddb_autoscaling_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        if let Some(t) = self.selected_ddb_table().filter(|t| t.has_replica_autoscaling()) {
+            let table = t.name.clone();
+            let client = self.aws_clients.dynamodb_client();
+            self.trigger_lazy(|app| &mut app.lazy.ddb_autoscaling, table.clone(), event_tx, async move {
+                crate::aws::services::dynamodb::fetch_ddb_autoscaling(client, table).await
+            });
+        }
+    }
+
     pub(crate) fn trigger_ddb_tags_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
         if let Some(t) = self.selected_ddb_table() {
             let (table, arn) = (t.name.clone(), t.arn.clone());
@@ -29167,6 +29190,8 @@ impl App {
                         kinesis: self.lazy.ddb_kinesis.get(n),
                         insights: self.lazy.ddb_insights.get(n),
                         policy: self.lazy.ddb_policy.get(n),
+                        jobs: self.lazy.ddb_jobs.get(n),
+                        autoscaling: self.lazy.ddb_autoscaling.get(n),
                     },
                 );
             }

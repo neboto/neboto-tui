@@ -365,6 +365,12 @@ impl DdbTable {
         }
     }
 
+    /// A provisioned global table: the only kind `DescribeTableReplicaAutoScaling`
+    /// is documented for.
+    pub fn has_replica_autoscaling(&self) -> bool {
+        self.billing_mode != "PAY_PER_REQUEST" && !self.replicas.is_empty()
+    }
+
     /// The table + each GSI as a queryable index. The first entry (`(table)`)
     /// has an empty `name` meaning the base table (no IndexName).
     pub fn queryable_indexes(&self) -> Vec<DdbIndex> {
@@ -391,11 +397,12 @@ crate::sections! {
     pub static DDB_TABLE_SECTIONS = [
         Overview "Overview" => crate::app::App::trigger_ddb_overview_load,
         Indexes "Indexes",
-        Capacity "Capacity",
+        Capacity "Capacity" => crate::app::App::trigger_ddb_autoscaling_load,
         Backups "Backups" => crate::app::App::trigger_ddb_backups_load,
         Streams "Streams" => crate::app::App::trigger_ddb_kinesis_load,
         Insights "Insights" => crate::app::App::trigger_ddb_insights_load,
         Policy "Policy" => crate::app::App::trigger_ddb_policy_load,
+        Exports "Exports" => crate::app::App::trigger_ddb_jobs_load,
         Tags "Tags" => crate::app::App::trigger_ddb_tags_load,
     ]
 }
@@ -547,6 +554,323 @@ pub async fn fetch_ddb_policy(client: DdbClient, arn: String) -> std::result::Re
         Err(e) if e.as_service_error().is_some_and(|s| s.is_policy_not_found_exception()) => Ok(None),
         Err(e) => Err(crate::error::sdk_error_message(&e)),
     }
+}
+
+// ── S3 export / import jobs and replica auto scaling (#403) ───────────────────
+
+/// Export and import jobs described per table (newest first).
+pub const DDB_JOB_CAP: usize = 20;
+
+/// One `ExportTableToPointInTime` job, from `DescribeExport` (or only its
+/// `ListExports` summary when the describe failed).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct DdbExport {
+    pub arn: String,
+    /// `IN_PROGRESS` / `COMPLETED` / `FAILED`.
+    pub status: String,
+    /// `FULL_EXPORT` / `INCREMENTAL_EXPORT`.
+    pub kind: String,
+    /// `s3://bucket/prefix`.
+    pub destination: String,
+    /// `DYNAMODB_JSON` / `ION`.
+    pub format: String,
+    /// The point in time a full export captures.
+    pub export_time: Option<String>,
+    /// An incremental export's window, `from → to`.
+    pub window: Option<String>,
+    pub started: Option<String>,
+    pub ended: Option<String>,
+    pub started_secs: i64,
+    pub item_count: Option<i64>,
+    pub billed_bytes: Option<i64>,
+    /// `FailureCode: FailureMessage` for a failed job.
+    pub failure: String,
+}
+
+impl DdbExport {
+    pub fn from_summary(s: &aws_sdk_dynamodb::types::ExportSummary) -> Self {
+        Self {
+            arn: s.export_arn().unwrap_or_default().to_string(),
+            status: s.export_status().map(|v| v.as_str().to_string()).unwrap_or_default(),
+            kind: s.export_type().map(|v| v.as_str().to_string()).unwrap_or_default(),
+            ..Default::default()
+        }
+    }
+
+    pub fn from_sdk(d: &aws_sdk_dynamodb::types::ExportDescription) -> Self {
+        let secs = |t: Option<&aws_smithy_types::DateTime>| t.map(|t| fmt_epoch_secs(t.secs()));
+        let window = d.incremental_export_specification().map(|i| {
+            format!(
+                "{} → {}",
+                secs(i.export_from_time()).unwrap_or_else(|| "—".into()),
+                secs(i.export_to_time()).unwrap_or_else(|| "—".into())
+            )
+        });
+        Self {
+            arn: d.export_arn().unwrap_or_default().to_string(),
+            status: d.export_status().map(|v| v.as_str().to_string()).unwrap_or_default(),
+            kind: d.export_type().map(|v| v.as_str().to_string()).unwrap_or_default(),
+            destination: s3_url(d.s3_bucket().unwrap_or_default(), d.s3_prefix()),
+            format: d.export_format().map(|v| v.as_str().to_string()).unwrap_or_default(),
+            export_time: secs(d.export_time()),
+            window,
+            started: secs(d.start_time()),
+            ended: secs(d.end_time()),
+            started_secs: d.start_time().map(|t| t.secs()).unwrap_or(0),
+            item_count: d.item_count(),
+            billed_bytes: d.billed_size_bytes(),
+            failure: failure_text(d.failure_code(), d.failure_message()),
+        }
+    }
+}
+
+/// One `ImportTable` job whose target is this table.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct DdbImport {
+    pub arn: String,
+    /// `IN_PROGRESS` / `COMPLETED` / `CANCELLING` / `CANCELLED` / `FAILED`.
+    pub status: String,
+    /// `s3://bucket/prefix`.
+    pub source: String,
+    /// `CSV` / `DYNAMODB_JSON` / `ION`.
+    pub format: String,
+    pub started: Option<String>,
+    pub ended: Option<String>,
+    pub started_secs: i64,
+    pub imported: Option<i64>,
+    pub processed: Option<i64>,
+    pub errors: i64,
+    pub log_group: String,
+    pub failure: String,
+}
+
+impl DdbImport {
+    pub fn from_summary(s: &aws_sdk_dynamodb::types::ImportSummary) -> Self {
+        let secs = |t: Option<&aws_smithy_types::DateTime>| t.map(|t| fmt_epoch_secs(t.secs()));
+        Self {
+            arn: s.import_arn().unwrap_or_default().to_string(),
+            status: s.import_status().map(|v| v.as_str().to_string()).unwrap_or_default(),
+            source: s
+                .s3_bucket_source()
+                .map(|b| s3_url(b.s3_bucket(), b.s3_key_prefix()))
+                .unwrap_or_default(),
+            format: s.input_format().map(|v| v.as_str().to_string()).unwrap_or_default(),
+            started: secs(s.start_time()),
+            ended: secs(s.end_time()),
+            started_secs: s.start_time().map(|t| t.secs()).unwrap_or(0),
+            log_group: s.cloud_watch_log_group_arn().unwrap_or_default().to_string(),
+            ..Default::default()
+        }
+    }
+
+    /// The summary, plus what only `DescribeImport` returns: item counts,
+    /// the error count and why a job failed.
+    pub fn with_description(mut self, d: &aws_sdk_dynamodb::types::ImportTableDescription) -> Self {
+        self.imported = Some(d.imported_item_count());
+        self.processed = Some(d.processed_item_count());
+        self.errors = d.error_count();
+        self.failure = failure_text(d.failure_code(), d.failure_message());
+        self
+    }
+}
+
+fn s3_url(bucket: &str, prefix: Option<&str>) -> String {
+    if bucket.is_empty() {
+        return String::new();
+    }
+    match prefix.map(|p| p.trim_matches('/')).filter(|p| !p.is_empty()) {
+        Some(p) => format!("s3://{bucket}/{p}/"),
+        None => format!("s3://{bucket}/"),
+    }
+}
+
+fn failure_text(code: Option<&str>, message: Option<&str>) -> String {
+    match (code.filter(|c| !c.is_empty()), message.filter(|m| !m.is_empty())) {
+        (Some(c), Some(m)) => format!("{c}: {m}"),
+        (Some(c), None) => c.to_string(),
+        (None, Some(m)) => m.to_string(),
+        (None, None) => String::new(),
+    }
+}
+
+/// A table's export and import jobs. Each half fails on its own, so a denied
+/// `ListImports` still shows the exports.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DdbJobs {
+    pub exports: std::result::Result<Vec<DdbExport>, String>,
+    pub imports: std::result::Result<Vec<DdbImport>, String>,
+    /// More jobs existed than [`DDB_JOB_CAP`].
+    pub more_exports: bool,
+    pub more_imports: bool,
+}
+
+pub async fn fetch_ddb_jobs(client: DdbClient, arn: String) -> std::result::Result<DdbJobs, String> {
+    let (exports, imports) = tokio::join!(
+        fetch_ddb_exports(client.clone(), arn.clone()),
+        fetch_ddb_imports(client, arn)
+    );
+    let (exports, more_exports) = match exports {
+        Ok((l, more)) => (Ok(l), more),
+        Err(e) => (Err(e), false),
+    };
+    let (imports, more_imports) = match imports {
+        Ok((l, more)) => (Ok(l), more),
+        Err(e) => (Err(e), false),
+    };
+    Ok(DdbJobs { exports, imports, more_exports, more_imports })
+}
+
+/// `ListExports(TableArn)` until [`DDB_JOB_CAP`] + 1 summaries, then
+/// `DescribeExport` on the first [`DDB_JOB_CAP`] (the summary carries no
+/// time, so the list's own order decides which). A failed describe keeps the
+/// summary's status and type.
+async fn fetch_ddb_exports(client: DdbClient, arn: String) -> std::result::Result<(Vec<DdbExport>, bool), String> {
+    use futures::stream::{self, StreamExt};
+    let mut summaries = Vec::new();
+    let mut token: Option<String> = None;
+    loop {
+        let resp = client
+            .list_exports()
+            .table_arn(&arn)
+            .set_next_token(token.clone())
+            .send()
+            .await
+            .map_err(|e| crate::error::sdk_error_message(&e))?;
+        summaries.extend(resp.export_summaries().iter().cloned());
+        token = crate::aws::pagination::next_page_token(resp.next_token(), &token);
+        if token.is_none() || summaries.len() > DDB_JOB_CAP {
+            break;
+        }
+    }
+    let more = summaries.len() > DDB_JOB_CAP;
+    summaries.truncate(DDB_JOB_CAP);
+    let mut out: Vec<DdbExport> = stream::iter(summaries)
+        .map(|s| {
+            let client = client.clone();
+            async move {
+                match client.describe_export().export_arn(s.export_arn().unwrap_or_default()).send().await {
+                    Ok(d) => d.export_description().map(DdbExport::from_sdk).unwrap_or_else(|| DdbExport::from_summary(&s)),
+                    Err(_) => DdbExport::from_summary(&s),
+                }
+            }
+        })
+        .buffered(5)
+        .collect()
+        .await;
+    out.sort_by_key(|e| std::cmp::Reverse(e.started_secs));
+    Ok((out, more))
+}
+
+/// `ListImports(TableArn)` — imports *into* this table, which is the table
+/// `ImportTable` created, so most tables have none.
+async fn fetch_ddb_imports(client: DdbClient, arn: String) -> std::result::Result<(Vec<DdbImport>, bool), String> {
+    use futures::stream::{self, StreamExt};
+    let mut summaries = Vec::new();
+    let mut token: Option<String> = None;
+    loop {
+        let resp = client
+            .list_imports()
+            .table_arn(&arn)
+            .set_next_token(token.clone())
+            .send()
+            .await
+            .map_err(|e| crate::error::sdk_error_message(&e))?;
+        summaries.extend(resp.import_summary_list().iter().map(DdbImport::from_summary));
+        token = crate::aws::pagination::next_page_token(resp.next_token(), &token);
+        if token.is_none() || summaries.len() > DDB_JOB_CAP {
+            break;
+        }
+    }
+    summaries.sort_by_key(|i| std::cmp::Reverse(i.started_secs));
+    let more = summaries.len() > DDB_JOB_CAP;
+    summaries.truncate(DDB_JOB_CAP);
+    let out = stream::iter(summaries)
+        .map(|s| {
+            let client = client.clone();
+            async move {
+                match client.describe_import().import_arn(&s.arn).send().await {
+                    Ok(d) => match d.import_table_description() {
+                        Some(desc) => s.with_description(desc),
+                        None => s,
+                    },
+                    Err(_) => s,
+                }
+            }
+        })
+        .buffered(5)
+        .collect()
+        .await;
+    Ok((out, more))
+}
+
+/// One direction's auto scaling (`AutoScalingSettingsDescription`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct DdbScaling {
+    pub min: Option<i64>,
+    pub max: Option<i64>,
+    pub disabled: bool,
+    /// The target-tracking policy's utilisation target, in percent.
+    pub target: Option<f64>,
+}
+
+impl DdbScaling {
+    fn from_sdk(s: &aws_sdk_dynamodb::types::AutoScalingSettingsDescription) -> Self {
+        Self {
+            min: s.minimum_units(),
+            max: s.maximum_units(),
+            disabled: s.auto_scaling_disabled().unwrap_or(false),
+            target: s
+                .scaling_policies()
+                .iter()
+                .find_map(|p| p.target_tracking_scaling_policy_configuration())
+                .map(|t| t.target_value()),
+        }
+    }
+}
+
+/// Auto scaling for one replica of a global table, and its indexes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DdbReplicaScaling {
+    pub region: String,
+    pub status: String,
+    pub read: Option<DdbScaling>,
+    pub write: Option<DdbScaling>,
+    /// (index, read, write).
+    pub indexes: Vec<(String, Option<DdbScaling>, Option<DdbScaling>)>,
+}
+
+/// `DescribeTableReplicaAutoScaling`. Only called for a provisioned global
+/// table: the API is documented for global tables (version 2019.11.21) only.
+pub async fn fetch_ddb_autoscaling(client: DdbClient, table: String) -> std::result::Result<Vec<DdbReplicaScaling>, String> {
+    let out = client
+        .describe_table_replica_auto_scaling()
+        .table_name(&table)
+        .send()
+        .await
+        .map_err(|e| crate::error::sdk_error_message(&e))?;
+    Ok(out
+        .table_auto_scaling_description()
+        .map(|t| t.replicas())
+        .unwrap_or_default()
+        .iter()
+        .map(|r| DdbReplicaScaling {
+            region: r.region_name().unwrap_or_default().to_string(),
+            status: r.replica_status().map(|s| s.as_str().to_string()).unwrap_or_default(),
+            read: r.replica_provisioned_read_capacity_auto_scaling_settings().map(DdbScaling::from_sdk),
+            write: r.replica_provisioned_write_capacity_auto_scaling_settings().map(DdbScaling::from_sdk),
+            indexes: r
+                .global_secondary_indexes()
+                .iter()
+                .map(|g| {
+                    (
+                        g.index_name().unwrap_or_default().to_string(),
+                        g.provisioned_read_capacity_auto_scaling_settings().map(DdbScaling::from_sdk),
+                        g.provisioned_write_capacity_auto_scaling_settings().map(DdbScaling::from_sdk),
+                    )
+                })
+                .collect(),
+        })
+        .collect())
 }
 
 // ── Lazy TTL + tags ───────────────────────────────────────────────────────────

@@ -125,3 +125,107 @@ async fn policy_is_pretty_printed_or_says_there_is_none() {
     app.lazy.ddb_policy.apply(T.into(), Ok(None));
     assert!(has(&app.get_detail_lines(), "", "No resource-based policy — IAM policies alone decide access"));
 }
+
+// ── Exports and replica auto scaling (#403) ─────────────────────────────────
+
+fn global(t: &mut DdbTable) {
+    t.replicas = vec![DdbReplica {
+        region: "us-east-2".into(),
+        status: "ACTIVE".into(),
+        detail: String::new(),
+        table_class: "STANDARD".into(),
+    }];
+}
+
+#[tokio::test]
+async fn exports_lists_export_and_import_jobs_and_each_half_fails_alone() {
+    let (mut app, body) = open(table(), DdbTableDetailSection::Exports).await;
+    assert!(matches!(app.lazy.ddb_jobs.get(T), Some(Lazy::Loading)), "entering Exports fetches");
+    assert!(matches!(app.lazy.ddb_pitr.get(T), Some(Lazy::Loading)), "and PITR, which an export needs");
+    assert!(body.iter().any(|(_, v)| v == "Loading…"), "{body:#?}");
+
+    app.lazy.ddb_jobs.apply(
+        T.into(),
+        Ok(DdbJobs {
+            exports: Ok(vec![DdbExport {
+                arn: "arn:aws:dynamodb:us-east-1:123456789012:table/orders/export/01".into(),
+                status: "FAILED".into(),
+                kind: "INCREMENTAL_EXPORT".into(),
+                destination: "s3://lake/orders/".into(),
+                window: Some("2026-12-01 00:00:00 → 2026-12-02 00:00:00".into()),
+                started: Some("2026-12-02 01:00:00".into()),
+                failure: "S3NoSuchBucket: The bucket does not exist".into(),
+                ..Default::default()
+            }]),
+            imports: Err("AccessDenied: not allowed".into()),
+            more_exports: true,
+            more_imports: false,
+        }),
+    );
+    let body = app.get_detail_lines();
+    assert!(has(&body, "Incremental export  ·  2026-12-02 01:00:00", ""), "{body:#?}");
+    assert!(has(&body, "Window", "2026-12-01 00:00:00 → 2026-12-02 00:00:00"), "{body:#?}");
+    assert!(has(&body, "Destination", "s3://lake/orders/"), "{body:#?}");
+    assert!(has(&body, "Failure", "⚠ S3NoSuchBucket: The bucket does not exist"), "{body:#?}");
+    assert!(has(&body, "", "· first 20 shown"), "{body:#?}");
+    assert!(body.iter().any(|(k, _)| k.contains("⚠ AccessDenied")), "the imports error stays inline: {body:#?}");
+
+    // No exports while PITR is off says why.
+    app.lazy.ddb_jobs.apply(
+        T.into(),
+        Ok(DdbJobs { exports: Ok(vec![]), imports: Ok(vec![]), more_exports: false, more_imports: false }),
+    );
+    app.lazy.ddb_pitr.apply(
+        T.into(),
+        Ok(DdbPitr { enabled: false, status: "DISABLED".into(), retention_days: None, earliest: None, latest: None }),
+    );
+    let body = app.get_detail_lines();
+    assert!(has(&body, "", "No exports — an export needs point-in-time recovery, which is off"), "{body:#?}");
+    assert!(has(&body, "", "None — this table wasn't created by an S3 import"), "{body:#?}");
+}
+
+#[tokio::test]
+async fn capacity_shows_replica_auto_scaling_for_a_provisioned_global_table() {
+    let mut t = table();
+    t.billing_mode = "PROVISIONED".into();
+    t.read_capacity = Some(5);
+    t.write_capacity = Some(5);
+    global(&mut t);
+    let (mut app, body) = open(t, DdbTableDetailSection::Capacity).await;
+    assert!(matches!(app.lazy.ddb_autoscaling.get(T), Some(Lazy::Loading)), "entering Capacity fetches");
+    assert!(body.iter().any(|(_, v)| v == "Loading…"), "{body:#?}");
+
+    let s = |min, max, target| DdbScaling { min: Some(min), max: Some(max), disabled: false, target: Some(target) };
+    app.lazy.ddb_autoscaling.apply(
+        T.into(),
+        Ok(vec![DdbReplicaScaling {
+            region: "us-east-2".into(),
+            status: "ACTIVE".into(),
+            read: Some(s(5, 100, 70.0)),
+            write: None,
+            indexes: vec![("by-customer".into(), Some(s(1, 10, 50.0)), None)],
+        }]),
+    );
+    let body = app.get_detail_lines();
+    assert!(has(&body, "us-east-2  ·  ACTIVE", ""), "{body:#?}");
+    assert!(has(&body, "Read", "5–100 units  ·  target 70% utilisation"), "{body:#?}");
+    assert!(has(&body, "Write", "not set — fixed capacity"), "{body:#?}");
+    assert!(has(&body, "  by-customer read", "1–10 units  ·  target 50% utilisation"), "{body:#?}");
+}
+
+#[tokio::test]
+async fn capacity_makes_no_auto_scaling_call_unless_provisioned_and_global() {
+    // On-demand global table: nothing to scale.
+    let mut t = table();
+    global(&mut t);
+    let (app, body) = open(t, DdbTableDetailSection::Capacity).await;
+    assert!(app.lazy.ddb_autoscaling.get(T).is_none());
+    assert!(!body.iter().any(|(k, _)| k.contains("auto scaling")), "{body:#?}");
+
+    // Provisioned single-Region table: a note, no call.
+    let mut t = table();
+    t.billing_mode = "PROVISIONED".into();
+    let (app, body) = open(t, DdbTableDetailSection::Capacity).await;
+    assert!(app.lazy.ddb_autoscaling.get(T).is_none());
+    assert!(body.iter().any(|(_, v)| v.contains("Application Auto Scaling")), "{body:#?}");
+}

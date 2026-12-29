@@ -62,7 +62,9 @@
 //!   `ORDER#…`) with a sparse `byStatus` GSI and a KEYS_ONLY `byEmail`; three
 //!   legacy-imported orders store `total` as a string, so `total > 100`
 //!   misses them. `catalog` is AppSync's `CatalogTable`. Query and Scan
-//!   evaluate their expressions, so the item browser's queries really filter
+//!   evaluate their expressions, so the item browser's queries really filter.
+//!   `orders`' Exports: last week's full export to the data lake completed;
+//!   yesterday's incremental one failed on a staging bucket that's gone
 //! - Cost's `5` / `6` pickers list the `team` tag (plus `env`, `CostCenter`)
 //!   and a `Team` cost category over the same three teams
 //!
@@ -414,6 +416,9 @@ pub static FIXTURES: &[Fixture] = &[
     fx!("dynamodb", "DescribeContinuousBackups", "DescribeContinuousBackups.json"),
     fx!("dynamodb", "ListBackups", when ["\"orders\""], "ListBackups-orders.json"),
     fx!("dynamodb", "ListBackups", "ListBackups.json"),
+    fx!("dynamodb", "ListExports", when ["table/orders\""], "ListExports-orders.json"),
+    fx!("dynamodb", "DescribeExport", when ["01734000000000"], "DescribeExport-full.json"),
+    fx!("dynamodb", "DescribeExport", when ["01734900000000"], "DescribeExport-incremental.json"),
     fx!("dynamodb", "ListTagsOfResource", when ["table/orders"], "ListTagsOfResource-orders.json"),
     fx!("dynamodb", "ListTagsOfResource", "ListTagsOfResource.json"),
 

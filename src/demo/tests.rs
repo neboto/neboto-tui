@@ -508,3 +508,15 @@ async fn dynamodb_tables_and_queries_through_the_sdk() {
     let next = read_page(&ddb, "orders", &plan, first.last_key.clone(), 50).await.expect("Scan page 2");
     assert!(next.items.iter().all(|i| !first.items.contains(i)));
 }
+
+#[tokio::test]
+async fn dynamodb_arn_calls_route_past_the_account_based_endpoint() {
+    // An ARN-addressed call goes to `<account>.ddb.<region>.amazonaws.com`;
+    // the `ddb` label must still find the `dynamodb` fixtures.
+    let ddb = aws_sdk_dynamodb::Client::new(&demo_config().await);
+    let arn = format!("arn:aws:dynamodb:us-east-1:{}:table/orders", super::ACCOUNT);
+    let jobs = crate::aws::services::dynamodb::fetch_ddb_jobs(ddb, arn).await.expect("jobs");
+    let exports = jobs.exports.expect("ListExports");
+    assert_eq!(exports.len(), 2);
+    assert!(exports.iter().any(|e| e.status == "COMPLETED" && e.item_count == Some(48211)));
+}
