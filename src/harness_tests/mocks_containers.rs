@@ -31,6 +31,30 @@ pub(super) fn mocks() -> Vec<Mock> {
         ),
         (
             ServiceType::ECS,
+            "EcsServiceInfo (Express)",
+            Box::new(svc::ecs::EcsServiceInfo::from_sdk(
+                &aws_sdk_ecs::types::Service::builder()
+                    .service_arn("arn:aws:ecs:us-east-1:123456789012:service/mock-cluster/mock-express")
+                    .service_name("mock-express")
+                    .cluster_arn("arn:aws:ecs:us-east-1:123456789012:cluster/mock-cluster")
+                    .status("ACTIVE")
+                    .resource_management_type(aws_sdk_ecs::types::ResourceManagementType::Ecs)
+                    .build(),
+            )),
+        ),
+        (
+            ServiceType::ECS,
+            "EcsDaemon",
+            Box::new(svc::ecs::EcsDaemon::from_sdk(
+                &aws_sdk_ecs::types::DaemonDetail::builder()
+                    .daemon_arn("arn:aws:ecs:us-east-1:123456789012:daemon/mock-cluster/mock-agent")
+                    .cluster_arn("arn:aws:ecs:us-east-1:123456789012:cluster/mock-cluster")
+                    .status(aws_sdk_ecs::types::DaemonStatus::Active)
+                    .build(),
+            )),
+        ),
+        (
+            ServiceType::ECS,
             "EcsTask",
             Box::new(svc::ecs::EcsTask::from_sdk(
                 &aws_sdk_ecs::types::Task::builder()

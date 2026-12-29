@@ -1789,6 +1789,10 @@ fn render_details_pane_inner(app: &App, area: Rect, frame: &mut Frame) {
         render_ecs_taskdef_split(app, td, area, frame);
         return;
     }
+    if let Some(d) = resource.and_then(|r| r.as_any().downcast_ref::<crate::aws::services::ecs::EcsDaemon>()) {
+        render_ecs_daemon_split(app, d, area, frame);
+        return;
+    }
     if let Some(task) = resource.and_then(|r| r.as_any().downcast_ref::<EcsTask>()) {
         render_ecs_task_split(app, task, area, frame);
         return;

@@ -1,0 +1,29 @@
+{"service": {
+  "cluster": "arn:aws:ecs:{{region}}:{{account}}:cluster/acme-prod",
+  "serviceName": "status-api",
+  "serviceArn": "arn:aws:ecs:{{region}}:{{account}}:service/acme-prod/status-api",
+  "infrastructureRoleArn": "arn:aws:iam::{{account}}:role/ecsInfrastructureRoleForExpressServices",
+  "status": {"statusCode": "ACTIVE"},
+  "currentDeployment": "arn:aws:ecs:{{region}}:{{account}}:service-deployment/acme-prod/status-api/Qm9vdHN0cmFwMDAx",
+  "activeConfigurations": [{
+    "serviceRevisionArn": "arn:aws:ecs:{{region}}:{{account}}:service-revision/acme-prod/status-api/4011876543210987654",
+    "executionRoleArn": "arn:aws:iam::{{account}}:role/ecsTaskExecutionRole",
+    "taskDefinitionArn": "arn:aws:ecs:{{region}}:{{account}}:task-definition/default-status-api:4",
+    "cpu": "256", "memory": "512", "cpuArchitecture": "ARM64",
+    "networkConfiguration": {"subnets": ["subnet-0a11prv00000001a", "subnet-0a11prv00000002b"], "securityGroups": ["sg-0web0000000000001"]},
+    "healthCheckPath": "/healthz",
+    "primaryContainer": {
+      "image": "{{account}}.dkr.ecr.{{region}}.amazonaws.com/status-api:2026.12.21",
+      "containerPort": 8080,
+      "awsLogsConfiguration": {"logGroup": "/aws/ecs/default/status-api", "logStreamPrefix": "ecs"},
+      "environment": [{"name": "LOG_LEVEL", "value": "info"}],
+      "secrets": [{"name": "STATUSPAGE_TOKEN", "valueFrom": "arn:aws:secretsmanager:{{region}}:{{account}}:secret:status-api/statuspage-AbCdEf"}]
+    },
+    "scalingTarget": {"minTaskCount": 2, "maxTaskCount": 10, "autoScalingMetric": "AVERAGE_CPU", "autoScalingTargetValue": 60},
+    "ingressPaths": [{"accessType": "PUBLIC", "endpoint": "https://st-1a2b3c4d5e6f.ecs.{{region}}.on.aws"}],
+    "createdAt": {{epoch:now-6d}}
+  }],
+  "tags": [{"key": "team", "value": "platform"}],
+  "createdAt": {{epoch:now-20d}},
+  "updatedAt": {{epoch:now-6d}}
+}}

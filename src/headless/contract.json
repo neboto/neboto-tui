@@ -835,6 +835,12 @@
       "Capacity Providers",
       "Container Instances"
     ],
+    "ECS Daemon": [
+      "Overview",
+      "Revisions",
+      "Deployments",
+      "Tags"
+    ],
     "ECS Service": [
       "Overview",
       "Deployments",

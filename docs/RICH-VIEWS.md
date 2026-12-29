@@ -40,7 +40,7 @@ checked before them; a view with a text input must report it in
   focus without the hook leaves the pane behind the overlay focused but
   untriggered, and closing the overlay then shows a spinner for a fetch that
   never started, forever (the contains-guard blocks any retry).
-  Covers EC2/EBS/Lambda/ECS (service + per-task)/RDS/ASG/CW-alarm/Cost/WAF/
+  Covers EC2/EBS/Lambda/ECS (service + per-task + daemon)/RDS/ASG/CW-alarm/Cost/WAF/
   API-GW (**flavor-aware**, one spec table per protocol: REST = `ApiName` dim,
   `4XXError`/`5XXError` + cache hit/miss; HTTP = `ApiId` dim, lowercase
   `4xx`/`5xx` + `DataProcessed`; WebSocket = `ApiId`,

@@ -4276,6 +4276,49 @@ Tasks sub-tab has an `f` status filter (All/Running/Stopped).
 past that, an ACTIVE service at 0/0 is `ResourceState::Idle` (muted `◌`,
 label `scaled to 0`, sorted next to stopped) — not a healthy green row.
 
+**Express Mode services** are ordinary rows in `ListServices` /
+`DescribeServices`; `resourceManagementType = ECS` is the only marker
+(`CUSTOMER` or absent means a standard service). There is no list call
+for them. Such a service gets `ECS_EXPRESS_SERVICE_SECTIONS` — the
+standard table plus `Express` at index 8, on the CloudFormation
+deleted-stack precedent of choosing the table per instance. The renderer
+reads indices 0–7 through `EcsServiceDetailSection` and only 8 as
+Express, so **the first eight entries must stay identical to
+`ECS_SERVICE_SECTIONS`** (`express_sections_extend_the_standard_table`).
+The Overview carries the same `DescribeExpressGatewayService` hook so it
+can show the endpoint. `C` copies `describe-express-gateway-service` for
+these. Two `activeConfigurations` while a deployment runs: the newest is
+"current". Container secrets are shown as their `valueFrom` reference.
+
+**Daemons** (key 5, Managed Daemons — Managed Instances capacity
+providers only): `ListDaemons` needs a cluster (it otherwise means the
+`default` cluster), so phase 5 loops the clusters already listed, then
+`DescribeDaemon` + `ListTagsForResource` per daemon (`buffered(5)`, 100 per
+cluster). `DaemonDetail` carries no tags, hence the tag call; failed tag
+calls are summed into one load warning. A list that is short (past the cap,
+or a daemon that couldn't be described) also warns: the hidden daemon can be
+the one missing from instances. The same error from several clusters (a
+denied `ecs:ListDaemons`) is one warning, not one per cluster.
+Mid-deployment both current revisions name the same capacity provider, so
+the Overview sums them. A daemon is yellow **missing on
+N** when `totalWithoutDaemonCount > 0` — instances of its capacity
+providers running without the daemon task (a non-critical daemon that
+failed leaves the instance in service), which is the number that matters.
+The daemon's name is the ARN's last segment; `DescribeDaemon` returns no
+name field. Revisions (`DescribeDaemonRevisions`, ≤ 20 ARNs) is one lazy
+fetch that also calls `DescribeDaemonTaskDefinition` per revision; a
+failure there keeps the revision and says only its definition's name is
+shown. Daemon task definitions are their own resource, not in the Task
+Definitions tab.
+
+**Daemon metrics** (`m`): AWS publishes them under the *service*
+metrics' dimensions — `AWS/ECS`, `ClusterName` + `ServiceName` =
+`daemon:<name>` — not a daemon dimension of their own. Only
+`CPUUtilization` and `MemoryUtilization`, each a percentage of the daemon
+task definition's size. Both are charted twice: Average (across the
+daemon's tasks) and Maximum (the hottest single task, which an average
+over many instances hides).
+
 ## AWS Backup
 
 - **Restore/Copy tab (key 5)** is one grouped tab (`Restore Job|Copy Job`), windowed to the same 7 days and 200-job cap as Backup Jobs (`by_created_after`). Both are later list phases that warn on failure. `Tab`/`Shift-Tab` cycle includes it; keys 1-4 did not move.

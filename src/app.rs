@@ -344,7 +344,7 @@ macro_rules! sub_tab_table {
     ($cb:ident!($($args:tt)*)) => {
         $cb!($($args)*;
             EC2 => ec2_view: Ec2View [Instances, SecurityGroups, EbsVolumes, NetworkInterfaces, Amis, Snapshots, LaunchTemplates, ElasticIps],
-            ECS => ecs_view: EcsView [Clusters, Services, TaskDefinitions, Tasks],
+            ECS => ecs_view: EcsView [Clusters, Services, TaskDefinitions, Tasks, Daemons],
             IdentityCenter => ic_view: IcView [Instance, PermissionSets, Users, Groups, Applications],
             VPC => vpc_view: VpcView [Vpcs, Subnets, Routing, Gateways, Peering, SecurityGroups, NetworkAcls, Endpoints, VpnConnections, DhcpOptions],
             TransitGateway => tgw_view: TgwView [TransitGateways, Attachments, RouteTables, PolicyTables],
@@ -507,7 +507,8 @@ pub enum EcsView {
     Clusters,
     Services,
     TaskDefinitions,
-    Tasks}
+    Tasks,
+    Daemons}
 
 impl EcsView {
     pub fn resource_type_filter(&self) -> &'static str {
@@ -515,7 +516,8 @@ impl EcsView {
             EcsView::Clusters => "ECS Cluster",
             EcsView::Services => "ECS Service",
             EcsView::TaskDefinitions => "Task Definition",
-            EcsView::Tasks => "ECS Task"}
+            EcsView::Tasks => "ECS Task",
+            EcsView::Daemons => "ECS Daemon"}
     }
 }
 
@@ -6528,21 +6530,28 @@ impl App {
                     self.update_search();
                     return Ok(());
                 }
+                KeyCode::Char('5') => {
+                    self.ecs_view = EcsView::Daemons;
+                    self.update_search();
+                    return Ok(());
+                }
                 KeyCode::Tab => {
                     self.ecs_view = match self.ecs_view {
                         EcsView::Clusters => EcsView::Services,
                         EcsView::Services => EcsView::TaskDefinitions,
                         EcsView::TaskDefinitions => EcsView::Tasks,
-                        EcsView::Tasks => EcsView::Clusters};
+                        EcsView::Tasks => EcsView::Daemons,
+                        EcsView::Daemons => EcsView::Clusters};
                     self.update_search();
                     return Ok(());
                 }
                 KeyCode::BackTab => {
                     self.ecs_view = match self.ecs_view {
-                        EcsView::Clusters => EcsView::Tasks,
+                        EcsView::Clusters => EcsView::Daemons,
                         EcsView::Services => EcsView::Clusters,
                         EcsView::TaskDefinitions => EcsView::Services,
-                        EcsView::Tasks => EcsView::TaskDefinitions};
+                        EcsView::Tasks => EcsView::TaskDefinitions,
+                        EcsView::Daemons => EcsView::Tasks};
                     self.update_search();
                     return Ok(());
                 }
@@ -16993,6 +17002,77 @@ impl App {
                 crate::aws::services::ecs::fetch_service_deployments(client, cluster, service)
                     .await
                     .map_err(|e| format!("Deployment history unavailable: {}", e.message()))
+            },
+        );
+    }
+
+    /// Lazy `DescribeExpressGatewayService` for an Express Mode service's
+    /// Overview and Express sections, keyed by service ARN. A standard
+    /// (customer-managed) service makes no call.
+    pub(crate) fn trigger_ecs_express_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        let Some(arn) = self.get_selected_resource().and_then(|r| {
+            r.as_any()
+                .downcast_ref::<crate::aws::services::ecs::EcsServiceInfo>()
+                .filter(|s| s.express)
+                .map(|s| s.service_arn.clone())
+        }) else {
+            return;
+        };
+        let client = self.aws_clients.ecs_client();
+        self.trigger_lazy(
+            |app| &mut app.lazy.ecs_express,
+            arn.clone(),
+            event_tx,
+            async move {
+                crate::aws::services::ecs::fetch_express_service(client, arn)
+                    .await
+                    .map_err(|e| format!("Express configuration unavailable: {}", e.message()))
+            },
+        );
+    }
+
+    /// Lazy `DescribeDaemonRevisions` (+ each revision's daemon task
+    /// definition) for the daemon pane's Revisions section, keyed by daemon ARN.
+    pub(crate) fn trigger_ecs_daemon_revisions_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        let Some((arn, revs)) = self.get_selected_resource().and_then(|r| {
+            r.as_any()
+                .downcast_ref::<crate::aws::services::ecs::EcsDaemon>()
+                .map(|d| (d.arn.clone(), d.revisions.iter().map(|r| r.arn.clone()).collect::<Vec<_>>()))
+        }) else {
+            return;
+        };
+        let client = self.aws_clients.ecs_client();
+        self.trigger_lazy(
+            |app| &mut app.lazy.ecs_daemon_revisions,
+            arn,
+            event_tx,
+            async move {
+                crate::aws::services::ecs::fetch_daemon_revisions(client, revs)
+                    .await
+                    .map_err(|e| format!("Daemon revisions unavailable: {}", e.message()))
+            },
+        );
+    }
+
+    /// Lazy daemon deployment history for the daemon pane's Deployments
+    /// section, keyed by daemon ARN.
+    pub(crate) fn trigger_ecs_daemon_deployments_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        let Some(arn) = self.get_selected_resource().and_then(|r| {
+            r.as_any()
+                .downcast_ref::<crate::aws::services::ecs::EcsDaemon>()
+                .map(|d| d.arn.clone())
+        }) else {
+            return;
+        };
+        let client = self.aws_clients.ecs_client();
+        self.trigger_lazy(
+            |app| &mut app.lazy.ecs_daemon_deployments,
+            arn.clone(),
+            event_tx,
+            async move {
+                crate::aws::services::ecs::fetch_daemon_deployments(client, arn)
+                    .await
+                    .map_err(|e| format!("Daemon deployments unavailable: {}", e.message()))
             },
         );
     }
@@ -31033,9 +31113,19 @@ impl App {
                 .as_any()
                 .downcast_ref::<crate::aws::services::ecs::EcsServiceInfo>()
             {
+                if svc.express
+                    && crate::aws::services::ecs::EcsExpressServiceDetailSection::from_index(self.detail_section_idx)
+                        == crate::aws::services::ecs::EcsExpressServiceDetailSection::Express
+                {
+                    return crate::ui::widgets::details_pane::ecs_express_lines(
+                        svc,
+                        self.lazy.ecs_express.get(&svc.service_arn),
+                    );
+                }
                 return crate::ui::widgets::details_pane::ecs_service_section_lines(
                     svc,
                     crate::aws::services::ecs::EcsServiceDetailSection::from_index(self.detail_section_idx),
+                    self.lazy.ecs_express.get(&svc.service_arn),
                     self.lazy.ecs_service_tasks.get(&svc.service_arn),
                     self.selected_optimizer_state(),
                     self.co_enrollment.as_ref(),
@@ -31044,6 +31134,17 @@ impl App {
                             && t.service_name.as_deref() == Some(svc.service_name.as_str())
                     }),
                     self.lazy.ecs_service_deployments.get(&svc.service_arn),
+                );
+            }
+            if let Some(daemon) = resource
+                .as_any()
+                .downcast_ref::<crate::aws::services::ecs::EcsDaemon>()
+            {
+                return crate::ui::widgets::details_pane::ecs_daemon_section_lines(
+                    daemon,
+                    crate::aws::services::ecs::EcsDaemonDetailSection::from_index(self.detail_section_idx),
+                    self.lazy.ecs_daemon_revisions.get(&daemon.arn),
+                    self.lazy.ecs_daemon_deployments.get(&daemon.arn),
                 );
             }
             if let Some(td) = resource
@@ -36313,6 +36414,17 @@ impl App {
             MetricTarget {
                 hint: Some("Nothing published yet; task counts need Container Insights on the cluster"),
                 ..target("ECS service", "AWS/ECS", dims, m::ECS_SERVICE)
+            }
+        } else if let Some(d) = is!(s::ecs::EcsDaemon) {
+            // Daemons publish under the service metrics' dimensions, told apart
+            // by a `daemon:` prefix on `ServiceName`.
+            let dims = vec![
+                ("ClusterName".to_string(), d.cluster_name.clone()),
+                ("ServiceName".to_string(), format!("daemon:{}", d.name)),
+            ];
+            MetricTarget {
+                hint: Some("Nothing published yet: the daemon has no running tasks in this range"),
+                ..target("ECS daemon", "AWS/ECS", dims, m::ECS_DAEMON)
             }
         } else if let Some(task) = is!(s::ecs::EcsTask) {
             // `task_definition` is `family:revision`; the dimension wants the family.
