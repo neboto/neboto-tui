@@ -217,9 +217,30 @@ pub(super) fn render_firehose_split(app: &App, st: &FirehoseStream, area: Rect, 
     render_split_section_body(app, chunks[4], frame);
 }
 
+/// The end-of-support rows of a destination AWS is retiring (Snowflake,
+/// #469); nothing for any other.
+fn destination_support_rows(st: &FirehoseStream, today: chrono::NaiveDate) -> Vec<(String, String)> {
+    let Some(end) = st.destination_support_ends() else {
+        return Vec::new();
+    };
+    let kind = &st.dest.kind;
+    let text = match (end - today).num_days() {
+        d if d < 0 => format!("⚠ Firehose ended support for {kind} destinations on {end}"),
+        0 => format!("⚠ Firehose support for {kind} destinations ends today ({end})"),
+        1 => format!("⚠ Firehose support for {kind} destinations ends {end} (in 1 day)"),
+        d => format!("⚠ Firehose support for {kind} destinations ends {end} (in {d} days)"),
+    };
+    vec![
+        ("Support".to_string(), text),
+        ("Migration".to_string(), crate::aws::services::kinesis::SNOWFLAKE_EOS_URL.to_string()),
+    ]
+}
+
+/// `today` is injected so the end-of-support countdown stays testable.
 pub fn firehose_section_lines(
     st: &FirehoseStream,
     section: FirehoseDetailSection,
+    today: chrono::NaiveDate,
     tags: Option<&Lazy<Vec<(String, String)>>>,
 ) -> Vec<(String, String)> {
     match section {
@@ -229,6 +250,7 @@ pub fn firehose_section_lines(
                 ("Status".to_string(), st.status.clone()),
                 ("Type".to_string(), st.stream_type.clone()),
             ];
+            rows.extend(destination_support_rows(st, today));
             if let Some(src) = &st.source {
                 rows.push(("Source".to_string(), src.clone())); // jumpable (Kinesis/MSK ARN)
             }
@@ -318,6 +340,7 @@ pub fn firehose_section_lines(
         FirehoseDetailSection::Destination => {
             let d = &st.dest;
             let mut rows = vec![("Destination".to_string(), d.kind.clone())];
+            rows.extend(destination_support_rows(st, today));
             if let Some(arn) = &d.arn {
                 rows.push(("Target ARN".to_string(), arn.clone())); // jumpable (bucket/domain)
             }
@@ -398,5 +421,52 @@ pub fn firehose_section_lines(
                 list.iter().map(|(k, v)| (k.clone(), v.clone())).collect()
             }
         },
+    }
+}
+
+#[cfg(test)]
+mod firehose_support_tests {
+    use super::*;
+    use aws_sdk_firehose::types as t;
+
+    fn snowflake() -> FirehoseStream {
+        FirehoseStream::from_sdk(
+            &t::DeliveryStreamDescription::builder()
+                .delivery_stream_name("orders")
+                .delivery_stream_arn("arn:aws:firehose:us-east-1:1:deliverystream/orders")
+                .delivery_stream_status(t::DeliveryStreamStatus::Active)
+                .delivery_stream_type(t::DeliveryStreamType::DirectPut)
+                .version_id("1")
+                .destinations(
+                    t::DestinationDescription::builder()
+                        .destination_id("d-1")
+                        .snowflake_destination_description(t::SnowflakeDestinationDescription::builder().build())
+                        .build()
+                        .unwrap(),
+                )
+                .has_more_destinations(false)
+                .build()
+                .unwrap(),
+        )
+    }
+
+    #[test]
+    fn a_snowflake_stream_counts_down_on_overview_and_destination() {
+        let day = |s: &str| s.parse::<chrono::NaiveDate>().unwrap();
+        for section in [FirehoseDetailSection::Overview, FirehoseDetailSection::Destination] {
+            let support = |today: &str| {
+                let rows = firehose_section_lines(&snowflake(), section, day(today), None);
+                assert!(rows.iter().any(|(k, v)| k == "Migration" && v.starts_with("https://")), "{rows:?}");
+                rows.into_iter().find(|(k, _)| k == "Support").unwrap().1
+            };
+            assert!(support("2027-12-05").contains("ends 2027-12-15 (in 10 days)"));
+            assert!(support("2027-12-15").contains("ends today"));
+            assert!(support("2027-12-16").contains("ended support for Snowflake destinations on 2027-12-15"));
+            assert!(support("2027-12-16").starts_with('⚠'), "drawn in the warning colour");
+        }
+        let mut s3 = snowflake();
+        s3.dest.kind = "Amazon S3".into();
+        let rows = firehose_section_lines(&s3, FirehoseDetailSection::Overview, day("2027-12-05"), None);
+        assert!(rows.iter().all(|(k, _)| k != "Support" && k != "Migration"), "{rows:?}");
     }
 }

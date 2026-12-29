@@ -86,7 +86,7 @@ the service you're touching.
   list's second column is `list_note` via `resource_list::id_cell`. `⏎` jumps
   through `jump_to_cached_resource` (list row, or the pane's `Resource ID`
   row); `l` reads the finding. `neboto audit` loads `audit::SOURCES` (EC2,
-  RDS, S3, EKS, IAM, KMS, API Portal; `@vpc` is skipped as a duplicate), then the facts, and exits 3 on a finding
+  RDS, S3, EKS, IAM, KMS, API Portal, Kinesis; `@vpc` is skipped as a duplicate), then the facts, and exits 3 on a finding
   at or above `--fail-on`. A failed load prints a stderr warning and turns into
   "not checked" rows. **API Portal** (#369) reads the warm inventory only:
   `MANAGED_ORPHANED` items are skipped (a last-known snapshot of an API the
@@ -1501,7 +1501,15 @@ the service you're touching.
   `cloud_watch_logging_options`, resolved synchronously like Lambda/RDS). `m`
   metrics (`AWS/Firehose`, dim `DeliveryStreamName`): incoming records/bytes,
   delivered records, DeliveryToS3.Success, **DataFreshness** (delivery-lag
-  health signal), throttled records.
+  health signal), throttled records. **Snowflake end of support** (#469): AWS
+  retires the destination on 2027-12-15 (new customers from 2027-01-14). The
+  date is a constant (`snowflake_support_ends`), since no API returns it; it
+  feeds the `Support` / `Migration` rows and the `@audit` check
+  `firehose-snowflake-eos` (low, medium in the last 90 days, high once ended).
+  AWS doesn't say what happens to a stream after the date, so the text doesn't
+  either. That check put Kinesis in `audit::SOURCES`, and is why a failed
+  `DescribeDeliveryStream` warns instead of dropping the stream silently.
+  Remove all of it once the destination type is gone.
 - **Athena** (`@athena`, `athena.rs`) — browse-only, one `ServiceType`, five
   sub-tabs streamed as sequential error-tolerant batches (a permission gap or a
   federated-catalog failure records a status message and moves on):

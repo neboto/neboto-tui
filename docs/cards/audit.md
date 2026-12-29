@@ -11,7 +11,7 @@ Audit is neboto's own check of common security problems: open security groups, u
 
 ## In neboto
 
-- The rows come from the warm caches of the services the checks read (EC2, RDS, S3, EKS, IAM, KMS, API Portal and others). Visiting them fills the cache; **r** in Audit loads what is missing and then reads the account facts.
+- The rows come from the warm caches of the services the checks read (EC2, RDS, S3, EKS, IAM, KMS, API Portal, Kinesis and others). Visiting them fills the cache; **r** in Audit loads what is missing and then reads the account facts.
 - The checks themselves never call AWS. They are plain functions over already fetched data, which keeps the read-only guarantee and makes each one testable.
 - A missing permission or an unloaded service becomes a "not checked" note, never a clean result. An unknown setting is never reported as a finding.
 - **⏎** jumps to the resource and the section that shows the problem; **l** reads the finding.

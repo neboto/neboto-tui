@@ -1,0 +1,27 @@
+{
+  "DeliveryStreamDescription": {
+    "DeliveryStreamName": "orders-to-snowflake",
+    "DeliveryStreamARN": "arn:aws:firehose:{{region}}:{{account}}:deliverystream/orders-to-snowflake",
+    "DeliveryStreamStatus": "ACTIVE",
+    "DeliveryStreamType": "DirectPut",
+    "DeliveryStreamEncryptionConfiguration": {"KeyType": "AWS_OWNED_CMK", "Status": "ENABLED"},
+    "VersionId": "3",
+    "CreateTimestamp": {{epoch:now-310d}},
+    "Destinations": [
+      {
+        "DestinationId": "destinationId-000000000001",
+        "SnowflakeDestinationDescription": {
+          "AccountUrl": "acme-prod.snowflakecomputing.com",
+          "User": "FIREHOSE_LOADER",
+          "Database": "ANALYTICS",
+          "Schema": "ORDERS",
+          "Table": "ORDER_EVENTS",
+          "DataLoadingOption": "JSON_MAPPING",
+          "RoleARN": "arn:aws:iam::{{account}}:role/firehose-orders-to-snowflake",
+          "S3BackupMode": "FailedDataOnly"
+        }
+      }
+    ],
+    "HasMoreDestinations": false
+  }
+}

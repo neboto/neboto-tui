@@ -17,6 +17,7 @@ use crate::aws::services::ec2::{Ami, EbsSnapshot, EbsVolume, Ec2Instance, Securi
 use crate::aws::services::eks::EksCluster;
 use crate::aws::services::iam::{AccessAnalyzerFinding, IamAccountSettings, IamRole, IamUser};
 use crate::aws::services::rds::{RdsCluster, RdsInstance, RdsSnapshot};
+use crate::aws::services::kinesis::FirehoseStream;
 use crate::aws::services::kms::KmsKey;
 use crate::aws::services::s3::{PublicAccessBlockConfig, S3Bucket};
 use crate::aws::services::vpc::VpcSecurityGroup;
@@ -71,7 +72,7 @@ pub struct Check {
 
 /// The checks, in display order. The `facts: true` ones (#206) also read
 /// `AuditFacts`, which `r` fetches after the source lists land.
-static CHECKS: [Check; 28] = [
+static CHECKS: [Check; 29] = [
     Check {
         id: "sg-open-world",
         title: "Security group open to the world",
@@ -330,6 +331,16 @@ static CHECKS: [Check; 28] = [
         facts: false,
         run: check_iam_oidc_trust,
     },
+    // Remove once the date has passed and the destination type is gone (#469).
+    Check {
+        id: "firehose-snowflake-eos",
+        title: "Firehose stream delivers to Snowflake, which AWS is retiring",
+        why: "Amazon Data Firehose supports Snowflake as a destination until December 15, 2027; new customers lose it from January 14, 2027. A stream that still points at Snowflake needs another route by then. AWS's guide lists one per source, such as the Snowpipe Streaming SDK, or S3 with Snowpipe auto-ingest: https://docs.aws.amazon.com/firehose/latest/dev/firehose-snowflake-end-of-support.html",
+        sources: &[ServiceType::Kinesis],
+        section: Some("Destination"),
+        facts: false,
+        run: check_firehose_snowflake,
+    },
 ];
 
 // The Access Analyzer pass-through isn't a `Check` row of its own design —
@@ -354,6 +365,7 @@ pub const SOURCES: &[ServiceType] = &[
     ServiceType::IAM,
     ServiceType::Kms,
     ServiceType::ApiPortal,
+    ServiceType::Kinesis,
 ];
 
 /// Every check, the Access Analyzer relay included.
@@ -914,11 +926,35 @@ fn check_rds_unencrypted(check: &'static Check, input: &AuditInput, out: &mut Ve
 /// Standard support ending within this many days is a low-severity heads-up.
 const SUPPORT_ENDS_SOON_DAYS: i64 = 90;
 
+/// The day `input` was taken, for checks against a support date.
+fn audit_day(input: &AuditInput) -> chrono::NaiveDate {
+    chrono::DateTime::from_timestamp(input.now_secs, 0)
+        .map(|d| d.date_naive())
+        .unwrap_or_default()
+}
+
+/// Low while there's time to plan, medium in the last
+/// `SUPPORT_ENDS_SOON_DAYS`, high once support has ended.
+fn check_firehose_snowflake(check: &'static Check, input: &AuditInput, out: &mut Vec<AuditFinding>) {
+    let today = audit_day(input);
+    for st in input.of::<FirehoseStream>(ServiceType::Kinesis) {
+        let Some(end) = st.destination_support_ends() else { continue };
+        let left = (end - today).num_days();
+        let kind = &st.dest.kind;
+        let (severity, reason) = match left {
+            d if d < 0 => (Severity::High, format!("{kind} destination: support ended {end}")),
+            d if d <= SUPPORT_ENDS_SOON_DAYS => {
+                (Severity::Medium, format!("{kind} destination: support ends {end} (in {d} day{})", plural(d as usize)))
+            }
+            d => (Severity::Low, format!("{kind} destination: support ends {end} (in {d} days)")),
+        };
+        out.push(AuditFinding::new(check, severity, ServiceType::Kinesis, st, reason));
+    }
+}
+
 fn check_rds_extended_support(check: &'static Check, input: &AuditInput, out: &mut Vec<AuditFinding>) {
     use crate::aws::services::rds::{EngineSupportDates, SupportStatus};
-    let today = chrono::DateTime::from_timestamp(input.now_secs, 0)
-        .map(|d| d.date_naive())
-        .unwrap_or_default();
+    let today = audit_day(input);
     let mut judge = |r: &dyn Resource, version: String, dates: Option<&EngineSupportDates>, setting: Option<&str>| {
         let Some(dates) = dates else { return };
         match dates.status(setting, today) {
@@ -2139,6 +2175,50 @@ mod tests {
         assert_eq!(f.len(), 2, "{f:?}");
         assert!(f.iter().any(|f| f.1 == Severity::Medium && f.2.contains("Extended Support since 1972-09-18")), "{f:?}");
         assert!(f.iter().any(|f| f.1 == Severity::Low && f.2.contains("ends 1972-10-27")), "{f:?}");
+    }
+
+    fn firehose(name: &str, snowflake: bool) -> Box<dyn Resource> {
+        use aws_sdk_firehose::types as t;
+        let d = t::DestinationDescription::builder().destination_id("d-1");
+        let d = if snowflake {
+            d.snowflake_destination_description(t::SnowflakeDestinationDescription::builder().build())
+        } else {
+            d.iceberg_destination_description(t::IcebergDestinationDescription::builder().build())
+        };
+        Box::new(FirehoseStream::from_sdk(
+            &t::DeliveryStreamDescription::builder()
+                .delivery_stream_name(name)
+                .delivery_stream_arn(format!("arn:aws:firehose:us-east-1:1:deliverystream/{name}"))
+                .delivery_stream_status(t::DeliveryStreamStatus::Active)
+                .delivery_stream_type(t::DeliveryStreamType::DirectPut)
+                .version_id("1")
+                .destinations(d.build().unwrap())
+                .has_more_destinations(false)
+                .build()
+                .unwrap(),
+        ))
+    }
+
+    #[test]
+    fn firehose_snowflake_severity_rises_as_support_ends() {
+        let list = vec![firehose("orders", true), firehose("lake", false)];
+        let end = crate::aws::services::kinesis::snowflake_support_ends();
+        let on = |days_left: i64| {
+            let mut input = AuditInput::new("us-east-1");
+            input.add(ServiceType::Kinesis, &list);
+            let day = end - chrono::Duration::days(days_left);
+            input.now_secs = day.and_hms_opt(12, 0, 0).unwrap().and_utc().timestamp();
+            let f: Vec<_> =
+                findings(&run(&input)).into_iter().filter(|f| f.0 == "firehose-snowflake-eos").collect();
+            assert_eq!(f.len(), 1, "only the Snowflake stream: {f:?}");
+            assert!(f[0].2.contains("2027-12-15"), "{f:?}");
+            f[0].1
+        };
+        assert_eq!(on(351), Severity::Low);
+        assert_eq!(on(91), Severity::Low);
+        assert_eq!(on(90), Severity::Medium);
+        assert_eq!(on(0), Severity::Medium, "supported through the day itself");
+        assert_eq!(on(-1), Severity::High);
     }
 
     #[test]

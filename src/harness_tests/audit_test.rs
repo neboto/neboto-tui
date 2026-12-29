@@ -153,7 +153,8 @@ async fn r_loads_the_missing_sources_into_the_cache_and_re_audits() {
             ServiceType::Eks,
             ServiceType::IAM,
             ServiceType::Kms,
-            ServiceType::ApiPortal
+            ServiceType::ApiPortal,
+            ServiceType::Kinesis
         ]
     );
     assert!(app.cache.get(&ServiceType::EC2, &app.current_region, None).is_some());
@@ -178,7 +179,7 @@ async fn r_loads_the_missing_sources_into_the_cache_and_re_audits() {
 
     // The last list in starts the account facts (#206): those checks say
     // "loading…" until they land.
-    for svc in [ServiceType::S3, ServiceType::Eks, ServiceType::IAM, ServiceType::Kms, ServiceType::ApiPortal] {
+    for svc in [ServiceType::S3, ServiceType::Eks, ServiceType::IAM, ServiceType::Kms, ServiceType::ApiPortal, ServiceType::Kinesis] {
         let result = if svc == ServiceType::S3 { Err("AccessDenied".to_string()) } else { Ok((vec![], vec![])) };
         app.handle_event(Event::AuditSourceLoaded { generation, service: svc, result }, &tx)
             .await
@@ -234,7 +235,7 @@ async fn a_switch_aborts_audit_loads_still_in_flight() {
 async fn r_with_every_source_cached_fetches_only_the_facts() {
     let (mut app, tx, _rx) = audit_over_warm_ec2().await;
     let region = app.current_region;
-    for svc in [ServiceType::RDS, ServiceType::S3, ServiceType::Eks, ServiceType::IAM, ServiceType::Kms, ServiceType::ApiPortal] {
+    for svc in [ServiceType::RDS, ServiceType::S3, ServiceType::Eks, ServiceType::IAM, ServiceType::Kms, ServiceType::ApiPortal, ServiceType::Kinesis] {
         app.cache.insert(svc, region, None, vec![]);
     }
     app.handle_key(key(KeyCode::Char('r')), &tx).await.unwrap();
@@ -392,4 +393,41 @@ async fn enter_on_an_apiportal_finding_lands_on_the_inventory_item() {
     assert_eq!(app.current_service, Some(ServiceType::ApiPortal));
     assert_eq!(app.get_selected_resource_id().as_deref(), Some(id.as_str()));
     assert!(app.details_focused);
+}
+
+#[tokio::test]
+async fn enter_on_a_snowflake_finding_lands_on_the_streams_destination() {
+    use aws_sdk_firehose::types as t;
+    let (mut app, tx, _rx) = test_app().await;
+    let region = app.current_region;
+    let stream = crate::aws::services::kinesis::FirehoseStream::from_sdk(
+        &t::DeliveryStreamDescription::builder()
+            .delivery_stream_name("orders")
+            .delivery_stream_arn("arn:aws:firehose:us-east-1:1:deliverystream/orders")
+            .delivery_stream_status(t::DeliveryStreamStatus::Active)
+            .delivery_stream_type(t::DeliveryStreamType::DirectPut)
+            .version_id("1")
+            .destinations(
+                t::DestinationDescription::builder()
+                    .destination_id("d-1")
+                    .snowflake_destination_description(t::SnowflakeDestinationDescription::builder().build())
+                    .build()
+                    .unwrap(),
+            )
+            .has_more_destinations(false)
+            .build()
+            .unwrap(),
+    );
+    app.cache.insert(ServiceType::Kinesis, region, None, vec![Box::new(stream)]);
+    app.switch_service(ServiceType::Audit);
+    app.update_search();
+    assert_eq!(finding_ids(&app), vec!["firehose-snowflake-eos:orders".to_string()]);
+
+    app.selected_index = Some(0);
+    app.handle_key(key(KeyCode::Enter), &tx).await.unwrap();
+    assert_eq!(app.current_service, Some(ServiceType::Kinesis));
+    let selected = app.get_selected_resource().expect("the stream is on the list, so its sub-tab is open");
+    assert_eq!(selected.id(), "orders");
+    let labels = selected.detail_sections().unwrap().sections;
+    assert_eq!(labels[app.detail_section_idx].label, "Destination");
 }
