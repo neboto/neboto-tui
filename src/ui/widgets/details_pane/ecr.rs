@@ -205,6 +205,7 @@ pub fn ecr_image_section_lines(
     findings: Option<&crate::lazy::Lazy<crate::aws::services::ecr::EcrScanFindings>>,
     users: Option<(&[crate::aws::services::ecr::EcrImageUser], bool)>,
     drift: &[crate::aws::services::ecr::DigestDrift],
+    clusters: Option<&crate::lazy::Lazy<Vec<crate::aws::services::inspector::InspImageCluster>>>,
 ) -> Vec<(String, String)> {
     use crate::aws::services::ecr::EcrImageDetailSection as S;
     use crate::lazy::Lazy;
@@ -287,6 +288,8 @@ pub fn ecr_image_section_lines(
                 rows.push((" · ECS not loaded — open @ecs, then come back to search its tasks".to_string(), String::new()));
             }
             rows.push((" · task definitions count once their details have been opened".to_string(), String::new()));
+            rows.push((String::new(), String::new()));
+            rows.extend(image_cluster_rows(clusters));
             rows
         }
     }
@@ -527,6 +530,54 @@ pub(super) fn ecr_findings_rows(f: &crate::aws::services::ecr::EcrScanFindings) 
             rows.push(("  Description".to_string(), format!("{}{}", short, ell)));
         }
         rows.push((String::new(), String::new()));
+    }
+    rows
+}
+
+/// Used By's Inspector block: every ECS / EKS cluster Inspector has seen
+/// running the image (`GetClustersForImage`), across the account, with the
+/// running and stopped counts.
+fn image_cluster_rows(
+    clusters: Option<&crate::lazy::Lazy<Vec<crate::aws::services::inspector::InspImageCluster>>>,
+) -> Vec<(String, String)> {
+    use crate::lazy::Lazy;
+    let mut rows = Vec::new();
+    match clusters {
+        None | Some(Lazy::Loading) => {
+            rows.push(("Clusters (Inspector)".to_string(), String::new()));
+            rows.push((String::new(), "Loading…".to_string()));
+        }
+        Some(Lazy::Error(e)) => {
+            rows.push(("Clusters (Inspector)".to_string(), String::new()));
+            rows.extend(error_rows(e));
+            rows.push((String::new(), "· needs Amazon Inspector with ECR scanning on in this Region".to_string()));
+        }
+        Some(Lazy::Loaded(list)) => {
+            rows.push((format!("Clusters (Inspector) ({})", list.len()), String::new()));
+            if list.is_empty() {
+                rows.push((String::new(), "No ECS or EKS cluster Inspector has seen running this image".to_string()));
+            }
+            for c in list {
+                rows.push((String::new(), String::new()));
+                let name = c.cluster_arn.rsplit('/').next().unwrap_or(&c.cluster_arn).to_string();
+                let head = if c.kind.is_empty() { name } else { format!("{name}  ·  {}", c.kind) };
+                rows.push((head, String::new()));
+                rows.push(("Cluster".to_string(), c.cluster_arn.clone()));
+                if !c.group.is_empty() {
+                    let key = if c.kind == "EKS" { "Namespace" } else { "Group" };
+                    rows.push((key.to_string(), c.group.clone()));
+                }
+                if !c.detail.is_empty() {
+                    let key = if c.kind == "EKS" { "Workloads" } else { "Task definition" };
+                    rows.push((key.to_string(), c.detail.clone()));
+                }
+                rows.push((
+                    "Tasks / pods".to_string(),
+                    format!("{} running · {} stopped", c.running.unwrap_or(0), c.stopped.unwrap_or(0)),
+                ));
+                rows.push(("Last in use".to_string(), c.last_in_use.clone()));
+            }
+        }
     }
     rows
 }

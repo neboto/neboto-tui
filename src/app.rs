@@ -366,7 +366,7 @@ macro_rules! sub_tab_table {
             GuardDuty => guardduty_view: GuardDutyView [Findings, Summary, Coverage, Filters, Lists, Accounts, Malware, Detectors],
             SecurityHub => securityhub_view: SecurityHubView [Overview, Findings, Controls, Standards, Insights, Automations, Integrations, Configuration, Accounts],
             Cognito => cognito_view: CognitoView [UserPools, IdentityPools, Users],
-            Inspector => inspector_view: InspectorView [Findings, Resources, Coverage, Filters, Members],
+            Inspector => inspector_view: InspectorView [Findings, Resources, Coverage, Filters, Members, Cis],
             Fsx => fsx_view: FsxView [FileSystems, Volumes, Svms, Snapshots, DataRepos],
             S3Tables => s3tables_view: S3TablesView [Buckets, Tables],
             Bedrock => bedrock_view: BedrockView [FoundationModels, InferenceProfiles, Guardrails, KnowledgeBases, Agents, Prompts, Flows, CustomModels, ImportedModels],
@@ -2204,7 +2204,8 @@ pub enum InspectorView {
     Resources,
     Coverage,
     Filters,
-    Members}
+    Members,
+    Cis}
 
 impl InspectorView {
     pub fn resource_type_filter(&self) -> &'static str {
@@ -2213,7 +2214,8 @@ impl InspectorView {
             InspectorView::Resources => "Inspector Resource",
             InspectorView::Coverage => "Inspector Coverage",
             InspectorView::Filters => "Inspector Filter",
-            InspectorView::Members => "Inspector Member"}
+            InspectorView::Members => "Inspector Member",
+            InspectorView::Cis => "Inspector CIS Scan|Inspector CIS Configuration"}
     }
 }
 
@@ -7830,23 +7832,30 @@ impl App {
                     self.update_search();
                     return Ok(());
                 }
+                KeyCode::Char('6') => {
+                    self.inspector_view = InspectorView::Cis;
+                    self.update_search();
+                    return Ok(());
+                }
                 KeyCode::Tab => {
                     self.inspector_view = match self.inspector_view {
                         InspectorView::Findings => InspectorView::Resources,
                         InspectorView::Resources => InspectorView::Coverage,
                         InspectorView::Coverage => InspectorView::Filters,
                         InspectorView::Filters => InspectorView::Members,
-                        InspectorView::Members => InspectorView::Findings};
+                        InspectorView::Members => InspectorView::Cis,
+                        InspectorView::Cis => InspectorView::Findings};
                     self.update_search();
                     return Ok(());
                 }
                 KeyCode::BackTab => {
                     self.inspector_view = match self.inspector_view {
-                        InspectorView::Findings => InspectorView::Members,
+                        InspectorView::Findings => InspectorView::Cis,
                         InspectorView::Resources => InspectorView::Findings,
                         InspectorView::Coverage => InspectorView::Resources,
                         InspectorView::Filters => InspectorView::Coverage,
-                        InspectorView::Members => InspectorView::Filters};
+                        InspectorView::Members => InspectorView::Filters,
+                        InspectorView::Cis => InspectorView::Members};
                     self.update_search();
                     return Ok(());
                 }
@@ -16607,6 +16616,60 @@ impl App {
         self.get_selected_resource()
             .map(|r| r.as_any().downcast_ref::<crate::aws::services::ecr::EcrRepository>().is_some())
             .unwrap_or(false)
+    }
+
+    /// Used By: the ECS / EKS clusters Inspector sees running the image
+    /// (`GetClustersForImage`), beside the rows from the warm ECS cache.
+    pub(crate) fn trigger_ecr_image_clusters_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        if let Some(img) = self
+            .get_selected_resource()
+            .and_then(|r| r.as_any().downcast_ref::<crate::aws::services::ecr::EcrImage>())
+        {
+            let key = img.key.clone();
+            let resource_id = format!(
+                "{}ecr:{}:{}:repository/{}/{}",
+                self.current_region.partition().arn_prefix(),
+                self.current_region.as_str(),
+                img.registry_id,
+                img.repo_name,
+                img.digest
+            );
+            let client = self.aws_clients.inspector2_client();
+            self.trigger_lazy(|app| &mut app.lazy.ecr_image_clusters, key, event_tx, async move {
+                crate::aws::services::inspector::fetch_insp_image_clusters(client, resource_id).await
+            });
+        }
+    }
+
+    /// A finding's threat intel (CISA KEV, exploit observed, TTPs): the
+    /// Overview's KEV row and the Threat Intel section. Only CVE findings
+    /// have any.
+    pub(crate) fn trigger_insp_threat_intel_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        if let Some(f) = self
+            .get_selected_resource()
+            .and_then(|r| r.as_any().downcast_ref::<crate::aws::services::inspector::InspFinding>())
+            .filter(|f| !f.cve.is_empty())
+        {
+            let arn = f.arn.clone();
+            let client = self.aws_clients.inspector2_client();
+            self.trigger_lazy(|app| &mut app.lazy.insp_threat_intel, arn.clone(), event_tx, async move {
+                crate::aws::services::inspector::fetch_insp_threat_intel(client, arn).await
+            });
+        }
+    }
+
+    /// A CIS scan's checks, failed first — the Overview previews them.
+    pub(crate) fn trigger_insp_cis_checks_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        if let Some(scan) = self
+            .get_selected_resource()
+            .and_then(|r| r.as_any().downcast_ref::<crate::aws::services::inspector::InspCisScan>())
+        {
+            let arn = scan.arn.clone();
+            let client = self.aws_clients.inspector2_client();
+            self.trigger_lazy(|app| &mut app.lazy.insp_cis_checks, arn.clone(), event_tx, async move {
+                crate::aws::services::inspector::fetch_insp_cis_checks(client, arn).await
+            });
+        }
     }
 
     pub(crate) fn trigger_ecr_image_findings_load(
@@ -30255,6 +30318,7 @@ impl App {
                     self.lazy.ecr_image_findings.get(&img.key),
                     users.as_ref().map(|(u, warm)| (u.as_slice(), *warm)),
                     &drift,
+                    self.lazy.ecr_image_clusters.get(&img.key),
                 );
             }
             if let Some(repo) = resource
@@ -30284,6 +30348,17 @@ impl App {
                 return crate::ui::widgets::details_pane::insp_finding_section_lines(
                     finding,
                     crate::aws::services::inspector::InspFindingDetailSection::from_index(self.detail_section_idx),
+                    self.lazy.insp_threat_intel.get(&finding.arn),
+                );
+            }
+            if let Some(scan) = resource
+                .as_any()
+                .downcast_ref::<crate::aws::services::inspector::InspCisScan>()
+            {
+                return crate::ui::widgets::details_pane::insp_cis_scan_section_lines(
+                    scan,
+                    crate::aws::services::inspector::InspCisScanDetailSection::from_index(self.detail_section_idx),
+                    self.lazy.insp_cis_checks.get(&scan.arn),
                 );
             }
             if let Some(vault) = resource

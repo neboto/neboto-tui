@@ -38,7 +38,8 @@
 //! - `legacy-admin-alb` has no targets; IAM has a stale `legacy-reporting-role`
 //! - ECR: `storefront-web:v2.31.0` (running) has an unfixed HIGH openssl
 //!   finding; `orders-worker:v1.19.0`'s Used By lists the stopped tasks of
-//!   the failed deployment (matched by the digest they pinned)
+//!   the failed deployment (matched by the digest they pinned); storefront's
+//!   Used By also lists Inspector's view: 3 running tasks on `acme-prod`
 //! - Beanstalk app `acme-portal` runs one Standard and one Cluster Mode
 //!   environment: `portal-legacy` is Red (it sits behind the target-less
 //!   `legacy-admin-alb`), `portal-next` is Green on a shared EKS cluster
@@ -278,6 +279,8 @@ pub static FIXTURES: &[Fixture] = &[
     fx!("ecr", "DescribeImageScanFindings", when ["storefront-web", "a3f1c9e2b7d4058c6e91f2a7b3d8c4e5f60718293a4b5c6d7e8f9012a3b4c5d6"], "DescribeImageScanFindings-storefront-web.json"),
     fx!("ecr", "DescribeImageScanFindings", "ScanNotFound.json"),
     fx!("ecr", "GetLifecyclePolicy", when ["orders-worker"], "GetLifecyclePolicy-orders-worker.json"),
+    // Inspector (restJson): only the clusters behind ECR's Used By so far.
+    fx!("inspector2", "POST /cluster/get", when ["storefront-web/sha256:a3f1c9e2"], "GetClustersForImage-storefront-web.json"),
     // ── Lambda (restJson: the operation is `METHOD /path`) ───────────────────
     fx!("lambda", "GET /2015-03-31/functions", "ListFunctions.json"),
     fx!("lambda", "GET /2015-03-31/functions/orders-api", "GetFunction-orders-api.json"),

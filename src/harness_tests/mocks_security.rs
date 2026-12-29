@@ -412,6 +412,32 @@ pub(super) fn mocks() -> Vec<Mock> {
             )),
         ),
         (
+            ServiceType::Inspector,
+            "InspCisScan",
+            Box::new(svc::inspector::InspCisScan::from_sdk(
+                &aws_sdk_inspector2::types::CisScan::builder()
+                    .scan_arn("arn:aws:inspector2:us-east-1:123456789012:owner/123456789012/cis-scan/mock")
+                    .scan_configuration_arn("arn:aws:inspector2:us-east-1:123456789012:owner/123456789012/cis-configuration/mock")
+                    .scan_name("mock-cis")
+                    .status(aws_sdk_inspector2::types::CisScanStatus::Completed)
+                    .failed_checks(3)
+                    .total_checks(120)
+                    .build()
+                    .unwrap(),
+            )),
+        ),
+        (
+            ServiceType::Inspector,
+            "InspCisConfig",
+            Box::new(svc::inspector::InspCisConfig::from_sdk(
+                &aws_sdk_inspector2::types::CisScanConfiguration::builder()
+                    .scan_configuration_arn("arn:aws:inspector2:us-east-1:123456789012:owner/123456789012/cis-configuration/mock")
+                    .scan_name("mock-cis-config")
+                    .build()
+                    .unwrap(),
+            )),
+        ),
+        (
             ServiceType::SecurityHub,
             "ShFinding",
             Box::new(svc::security_hub::ShFinding {
