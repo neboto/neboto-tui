@@ -279,21 +279,32 @@ the service you're touching.
   the Layers tab **only when the layer ARN's account is the function's**
   (`function_layer_row_target`); AWS-managed / vendor layers get a dim
   "external layer" note instead, and `arn_jump_target` declines `layer:`
-  ARNs so they can't fall through to a "function named layer" jump. Not
-  fetched: `GetLayerVersionPolicy` (who a version is shared with) — one call
-  per version; a follow-up if wanted.
+  ARNs so they can't fall through to a "function named layer" jump.
+  **Sharing** (`GetLayerVersionPolicy`, `lazy.lambda_layer_sharing`) is a
+  section of its own, not rows in Versions, because permissions are per
+  version: one call each, newest `MAX_LAYER_SHARING_VERSIONS` only, and the
+  rest are said to be unchecked.
   **Access section (#397)** — one lazy bundle (`fetch_lambda_access`,
   `lazy.lambda_access`, ARN-keyed), each call best-effort: function URLs
   (`ListFunctionUrlConfigs` — the unqualified URL plus one per alias; auth
-  `NONE` = public, flagged `⚠` here and on the Overview, which shares the
-  hook for that reason), the resource policy (`GetPolicy`, unqualified
-  function only — alias policies are not read; `ResourceNotFound` = none,
-  shown pretty-printed, with a `⚠` when a statement allows `*` with no
-  Condition — the URL's own `FunctionUrlAuthType` grant has a Condition so
-  it isn't double-flagged), runtime update mode, recursive-loop guard and
+  `NONE` is public **only if** the policy of the function or alias the URL is
+  on grants `lambda:InvokeFunctionUrl` to everyone; Lambda answers 403
+  without it, so `LambdaAccess::url_exposure` joins the two, here and on
+  the Overview, which shares the hook for that reason), the resource
+  policies (`GetPolicy` for the function, then `ListAliases` and one
+  `GetPolicy` per alias, up to `MAX_ALIAS_POLICIES` — an alias's policy is
+  its own, and an event source is often granted only `live`, so reading just
+  the function's used to say "only the function's own account can invoke
+  it" about functions S3 and EventBridge could. A published version can have
+  one too; those aren't read. `ResourceNotFound` = none, shown
+  pretty-printed, with a `⚠` when a statement allows `*` with no Condition —
+  the URL's own `FunctionUrlAuthType` grant has a Condition so it isn't
+  double-flagged), runtime update mode, recursive-loop guard and
   code signing (`GetFunctionCodeSigningConfig` + `GetCodeSigningConfig`).
-  Appended last so existing section digits don't move. Not built: layer
-  version policies, account settings, capacity providers (#397).
+  Appended last so existing section digits don't move.
+  **Account limits** (`GetAccountSettings`, `lazy.lambda_account`) are the
+  Region's, not a function's, so they sit under one constant key and load
+  once however many functions you open.
   - **`d` download menu** (`lambda_download_menu.rs`, either pane, any
     section): a version line (`$LATEST`, then aliases by name, then
     published versions newest first — `ListAliases` +

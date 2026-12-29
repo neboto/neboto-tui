@@ -1,0 +1,2 @@
+!status 404
+{"__type":"ResourceNotFoundException","Type":"User","Message":"No policy is associated with the given resource."}

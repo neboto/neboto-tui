@@ -1,0 +1,20 @@
+{
+ "FunctionUrlConfigs": [
+  {
+   "FunctionUrl": "https://demo7thumbnailresizer00000000.lambda-url.{{region}}.on.aws/",
+   "FunctionArn": "arn:aws:lambda:{{region}}:{{account}}:function:thumbnail-resizer",
+   "AuthType": "NONE",
+   "InvokeMode": "BUFFERED",
+   "CreationTime": "{{iso:now-90d}}",
+   "LastModifiedTime": "{{iso:now-90d}}",
+   "Cors": {
+    "AllowOrigins": [
+     "*"
+    ],
+    "AllowMethods": [
+     "GET"
+    ]
+   }
+  }
+ ]
+}

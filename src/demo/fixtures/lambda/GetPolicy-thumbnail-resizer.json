@@ -1,0 +1,4 @@
+{
+ "Policy": "{\"Version\": \"2012-10-17\", \"Id\": \"default\", \"Statement\": [{\"Sid\": \"UrlPolicyInvokeURL\", \"Effect\": \"Allow\", \"Principal\": \"*\", \"Action\": \"lambda:InvokeFunctionUrl\", \"Resource\": \"arn:aws:lambda:{{region}}:{{account}}:function:thumbnail-resizer\", \"Condition\": {\"StringEquals\": {\"lambda:FunctionUrlAuthType\": \"NONE\"}}}, {\"Sid\": \"UrlPolicyInvokeFunction\", \"Effect\": \"Allow\", \"Principal\": \"*\", \"Action\": \"lambda:InvokeFunction\", \"Resource\": \"arn:aws:lambda:{{region}}:{{account}}:function:thumbnail-resizer\", \"Condition\": {\"Bool\": {\"lambda:InvokedViaFunctionUrl\": \"true\"}}}]}",
+ "RevisionId": "0d7a6f1e-demo-4c3b-9a8e-policy000000"
+}

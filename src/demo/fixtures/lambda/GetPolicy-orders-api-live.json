@@ -1,0 +1,4 @@
+{
+ "Policy": "{\"Version\": \"2012-10-17\", \"Id\": \"default\", \"Statement\": [{\"Sid\": \"apigateway-orders\", \"Effect\": \"Allow\", \"Principal\": {\"Service\": \"apigateway.amazonaws.com\"}, \"Action\": \"lambda:InvokeFunction\", \"Resource\": \"arn:aws:lambda:{{region}}:{{account}}:function:orders-api:live\", \"Condition\": {\"StringEquals\": {\"AWS:SourceAccount\": \"{{account}}\"}}}]}",
+ "RevisionId": "0d7a6f1e-demo-4c3b-9a8e-policy000000"
+}
