@@ -37,7 +37,7 @@ pub static CARDS: &[Card] = &[
     },
     Card {
         label: "ECS",
-        at: |_, v| matches!(v, JumpView::Ecs(EcsView::Clusters | EcsView::Services | EcsView::TaskDefinitions | EcsView::Tasks)),
+        at: |_, v| matches!(v, JumpView::Ecs(EcsView::Clusters | EcsView::Services | EcsView::TaskDefinitions | EcsView::Tasks | EcsView::Daemons)),
         source: include_str!("../docs/cards/ecs.md"),
     },
     Card { label: "Cost", at: |s, _| s == ServiceType::Cost, source: include_str!("../docs/cards/cost.md") },

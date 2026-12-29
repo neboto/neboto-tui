@@ -1,0 +1,19 @@
+{"daemonTaskDefinition": {
+  "daemonTaskDefinitionArn": "arn:aws:ecs:{{region}}:{{account}}:daemon-task-definition/log-router:3",
+  "family": "log-router", "revision": 3,
+  "executionRoleArn": "arn:aws:iam::{{account}}:role/ecsTaskExecutionRole",
+  "taskRoleArn": "arn:aws:iam::{{account}}:role/log-router-task",
+  "cpu": "256", "memory": "512",
+  "status": "ACTIVE",
+  "registeredAt": {{epoch:now-12d}},
+  "registeredBy": "arn:aws:sts::{{account}}:assumed-role/ci-deployer/github-actions",
+  "pidMode": "shared",
+  "containerDefinitions": [{
+    "name": "fluent-bit",
+    "image": "public.ecr.aws/aws-observability/aws-for-fluent-bit:2.34.0",
+    "cpu": 256, "memory": 512, "essential": true, "privileged": false, "readonlyRootFilesystem": true,
+    "environment": [{"name": "FLB_LOG_LEVEL", "value": "warn"}],
+    "logConfiguration": {"logDriver": "awslogs", "options": {"awslogs-group": "/ecs/daemons/log-router"}}
+  }],
+  "volumes": []
+}}

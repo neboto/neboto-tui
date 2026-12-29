@@ -876,3 +876,28 @@ async fn a_click_on_a_rule_selects_it_and_a_double_click_charts_it() {
     let st = app.spec_metrics.as_ref().unwrap();
     assert_eq!((st.table_cursor, st.selected), (None, 1));
 }
+
+/// Daemons chart under the service metrics' dimensions, told apart by a
+/// `daemon:` prefix on `ServiceName` — without it the query names a service
+/// that doesn't exist and every series comes back empty, not as an error.
+#[tokio::test]
+async fn an_ecs_daemon_charts_under_its_daemon_prefixed_service_name() {
+    let mut app = App::new_for_test().await;
+    let daemon = crate::aws::services::ecs::EcsDaemon::from_sdk(
+        &aws_sdk_ecs::types::DaemonDetail::builder()
+            .daemon_arn("arn:aws:ecs:us-east-1:123456789012:daemon/prod/log-router")
+            .cluster_arn("arn:aws:ecs:us-east-1:123456789012:cluster/prod")
+            .build(),
+    );
+    select_mock(&mut app, ServiceType::ECS, Box::new(daemon));
+    let t = app.selected_metric_target().expect("a daemon charts");
+    assert_eq!(t.namespace, "AWS/ECS");
+    assert_eq!(
+        t.dimensions,
+        [
+            ("ClusterName".to_string(), "prod".to_string()),
+            ("ServiceName".to_string(), "daemon:log-router".to_string()),
+        ]
+    );
+    assert!(app.supports_metrics_overlay());
+}

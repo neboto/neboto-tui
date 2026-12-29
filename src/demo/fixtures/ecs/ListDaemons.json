@@ -1,0 +1,3 @@
+{"daemonSummariesList": [
+  {"daemonArn": "arn:aws:ecs:{{region}}:{{account}}:daemon/acme-prod/log-router", "status": "ACTIVE", "createdAt": {{epoch:now-40d}}, "updatedAt": {{epoch:now-2d}}}
+]}

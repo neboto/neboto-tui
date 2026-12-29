@@ -851,6 +851,12 @@ pub struct LazyStore {
     pub ecs_container_instances: LazyMap<crate::aws::services::ecs::EcsContainerInstances>,
     /// A service's deployment history, newest first, keyed by service ARN.
     pub ecs_service_deployments: LazyMap<Vec<crate::aws::services::ecs::EcsServiceDeployment>>,
+    /// An Express Mode service's ECS-managed config, keyed by service ARN.
+    pub ecs_express: LazyMap<crate::aws::services::ecs::EcsExpressService>,
+    /// A daemon's current revisions with their task definitions, keyed by daemon ARN.
+    pub ecs_daemon_revisions: LazyMap<Vec<crate::aws::services::ecs::EcsDaemonRevision>>,
+    /// A daemon's deployment history, newest first, keyed by daemon ARN.
+    pub ecs_daemon_deployments: LazyMap<Vec<crate::aws::services::ecs::EcsDaemonDeployment>>,
 
     // ── FSx ──────────────────────────────────────────────────────────────
     /// A file system's volumes, keyed by file-system id.
