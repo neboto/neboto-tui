@@ -2198,8 +2198,11 @@ pub fn rds_event_subscription_section_lines(
         S::Overview => {
             let mut rows = vec![(String::new(), String::new())];
             rows.push(("Name".to_string(), sub.name.clone()));
-            rows.push(("ARN".to_string(), sub.arn.clone()));
+            if !sub.arn.is_empty() {
+                rows.push(("ARN".to_string(), sub.arn.clone()));
+            }
             let status = match sub.status_problem() {
+                None if sub.status.is_empty() => "—".to_string(),
                 Some(why) => format!("✗ {} — {why}", sub.status),
                 None if !sub.enabled => format!("{} · disabled — sends nothing", sub.status),
                 None => format!("✓ {}", sub.status),

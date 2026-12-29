@@ -33436,12 +33436,10 @@ impl App {
         let Some((arn, filter, id)) = self.get_selected_resource().and_then(|r| {
             if let Some(i) = r.as_any().downcast_ref::<RdsInstance>() {
                 (i.engine_family() == RdsFamily::Rds)
-                    .then(|| i.dbi_resource_id.clone().map(|id| (i.arn.clone(), "dbi-resource-id", id)))
-                    .flatten()
+                    .then(|| (i.arn.clone(), "dbi-resource-id", i.dbi_resource_id.clone()))
             } else if let Some(c) = r.as_any().downcast_ref::<RdsCluster>() {
                 (c.engine_family() == RdsFamily::Rds)
-                    .then(|| c.resource_id.clone().map(|id| (c.arn.clone(), "cluster-resource-id", id)))
-                    .flatten()
+                    .then(|| (c.arn.clone(), "cluster-resource-id", c.resource_id.clone()))
             } else {
                 None
             }
@@ -33454,6 +33452,11 @@ impl App {
             arn,
             event_tx,
             async move {
+                // Without the id there is nothing to filter on. Say so: a
+                // trigger that just returned would read "Loading…" forever.
+                let Some(id) = id else {
+                    return Err("Recommendations unavailable: RDS returned no resource id for this database".to_string());
+                };
                 crate::aws::services::rds::fetch_rds_recommendations(client, filter, id)
                     .await
                     .map_err(|e| format!("Recommendations unavailable: {}", e.message()))

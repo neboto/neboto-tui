@@ -112,3 +112,22 @@ async fn an_instance_without_pi_says_so_and_never_fetches() {
     let body = app.get_detail_lines();
     assert!(body.iter().any(|(k, _)| k.contains("Performance Insights is not enabled")), "{body:#?}");
 }
+
+/// A database RDS returns without its resource id has nothing to filter
+/// recommendations on: the section must say so, not read "Loading…" forever.
+#[tokio::test]
+async fn recommendations_without_a_resource_id_say_so() {
+    let (mut app, tx, mut rx) = test_app().await;
+    let bare = RdsInstance::from_sdk(
+        &aws_sdk_rds::types::DbInstance::builder().db_instance_identifier("bare").engine("postgres").build(),
+    );
+    let arn = bare.arn.clone();
+    select_mock(&mut app, ServiceType::RDS, Box::new(bare));
+    app.trigger_rds_recommendations_load(&tx);
+    let event = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv()).await.unwrap().unwrap();
+    app.handle_event(event, &tx).await.unwrap();
+    match app.lazy.rds_recommendations.get(&arn) {
+        Some(crate::lazy::Lazy::Error(e)) => assert!(e.contains("no resource id"), "{e}"),
+        other => panic!("expected a failure, got loaded/loading: {}", other.is_some()),
+    }
+}

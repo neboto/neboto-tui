@@ -2376,7 +2376,8 @@ impl RdsEventSubscription {
             name: e.cust_subscription_id().unwrap_or_default().to_string(),
             arn: e.event_subscription_arn().unwrap_or_default().to_string(),
             status: e.status().unwrap_or_default().to_string(),
-            enabled: e.enabled().unwrap_or(false),
+            // Only an explicit `false` is disabled; absent isn't.
+            enabled: e.enabled() != Some(false),
             sns_topic_arn: e.sns_topic_arn().map(str::to_string),
             source_type: e.source_type().filter(|s| !s.is_empty()).map(str::to_string),
             source_ids: e.source_ids_list().to_vec(),
@@ -4547,6 +4548,11 @@ mod tests {
         assert_eq!(sub("no-permission", true).state(), ResourceState::Unavailable);
         // Source rows are keyed for the RDS jump classifier.
         assert_eq!(sub("active", true).source_key(), "Source Cluster");
+        // `Enabled` left out of the answer isn't "disabled".
+        let unstated = RdsEventSubscription::from_sdk(
+            &aws_sdk_rds::types::EventSubscription::builder().status("active").build(),
+        );
+        assert_eq!(unstated.state(), ResourceState::Available);
     }
 
     #[test]
