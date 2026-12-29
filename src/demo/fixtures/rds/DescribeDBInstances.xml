@@ -4,6 +4,12 @@
       <DBInstance>
         <DBInstanceIdentifier>orders-db</DBInstanceIdentifier>
         <DBInstanceArn>arn:aws:rds:{{region}}:{{account}}:db:orders-db</DBInstanceArn>
+        <DbiResourceId>db-ORDERSDB0000000000000000001</DbiResourceId>
+        <DBInstanceAutomatedBackupsReplications>
+          <DBInstanceAutomatedBackupsReplication>
+            <DBInstanceAutomatedBackupsArn>arn:aws:rds:us-west-2:{{account}}:auto-backup:ab-ordersdbdr00000000000000001</DBInstanceAutomatedBackupsArn>
+          </DBInstanceAutomatedBackupsReplication>
+        </DBInstanceAutomatedBackupsReplications>
         <DBInstanceClass>db.m6g.large</DBInstanceClass>
         <Engine>mysql</Engine>
         <EngineVersion>8.0.35</EngineVersion>
@@ -26,6 +32,7 @@
       <DBInstance>
         <DBInstanceIdentifier>analytics-pg</DBInstanceIdentifier>
         <DBInstanceArn>arn:aws:rds:{{region}}:{{account}}:db:analytics-pg</DBInstanceArn>
+        <DbiResourceId>db-ANALYTICSPG000000000000000001</DbiResourceId>
         <DBInstanceClass>db.r6g.large</DBInstanceClass>
         <Engine>postgres</Engine>
         <EngineVersion>14.10</EngineVersion>

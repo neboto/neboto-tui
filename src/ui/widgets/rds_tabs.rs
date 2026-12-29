@@ -13,6 +13,7 @@ pub fn render_rds_tabs(app: &App, area: Rect, frame: &mut Frame) {
         ('6', "Subnet Groups", v == RdsView::SubnetGroups),
         ('7', "Proxies", v == RdsView::Proxies),
         ('8', "Global", v == RdsView::Global),
+        ('9', "Subscriptions", v == RdsView::Subscriptions),
     ];
     render_subtab_bar(app, area, frame, &tabs);
 }

@@ -1,0 +1,58 @@
+<DescribeDBRecommendationsResponse xmlns="http://rds.amazonaws.com/doc/2014-10-31/">
+  <DescribeDBRecommendationsResult>
+    <DBRecommendations>
+      <member>
+        <RecommendationId>a1b2c3d4-0000-4000-8000-00000000r001</RecommendationId>
+        <TypeId>config_recommendation::rds_extended_support</TypeId>
+        <Severity>high</Severity>
+        <ResourceArn>arn:aws:rds:{{region}}:{{account}}:db:analytics-pg</ResourceArn>
+        <Status>active</Status>
+        <CreatedTime>{{iso:now-20d}}</CreatedTime>
+        <UpdatedTime>{{iso:now-1d}}</UpdatedTime>
+        <Detection>**PostgreSQL 14** reaches the end of standard support soon</Detection>
+        <Recommendation>Upgrade to a major version in standard support</Recommendation>
+        <Reason>After standard support ends, the instance moves to RDS Extended Support, which is charged per vCPU-hour.</Reason>
+        <Category>cost optimization</Category>
+        <Source>RDS</Source>
+        <Impact>Extended Support charges from the end of standard support</Impact>
+        <RecommendedActions>
+          <member>
+            <ActionId>upgrade-major-version</ActionId>
+            <Title>Upgrade the engine major version</Title>
+            <Description>Test the upgrade on a snapshot restore or a blue/green deployment first.</Description>
+            <Operation>ModifyDbInstance</Operation>
+          </member>
+        </RecommendedActions>
+        <Links>
+          <member>
+            <Text>RDS Extended Support</Text>
+            <Url>https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/extended-support.html</Url>
+          </member>
+        </Links>
+      </member>
+      <member>
+        <RecommendationId>a1b2c3d4-0000-4000-8000-00000000r002</RecommendationId>
+        <TypeId>config_recommendation::multi_az</TypeId>
+        <Severity>medium</Severity>
+        <ResourceArn>arn:aws:rds:{{region}}:{{account}}:db:analytics-pg</ResourceArn>
+        <Status>active</Status>
+        <CreatedTime>{{iso:now-60d}}</CreatedTime>
+        <UpdatedTime>{{iso:now-1d}}</UpdatedTime>
+        <Detection>The DB instance isn't Multi-AZ</Detection>
+        <Recommendation>Turn on Multi-AZ</Recommendation>
+        <Reason>A single-AZ instance is unavailable while its Availability Zone or host is.</Reason>
+        <Category>reliability</Category>
+        <Source>RDS</Source>
+        <Impact>Downtime during an AZ outage or host failure</Impact>
+        <RecommendedActions>
+          <member>
+            <ActionId>enable-multi-az</ActionId>
+            <Title>Convert to a Multi-AZ deployment</Title>
+            <Operation>ModifyDbInstance</Operation>
+          </member>
+        </RecommendedActions>
+      </member>
+    </DBRecommendations>
+  </DescribeDBRecommendationsResult>
+  <ResponseMetadata><RequestId>00000000-0000-4000-8000-0000000a0b04</RequestId></ResponseMetadata>
+</DescribeDBRecommendationsResponse>

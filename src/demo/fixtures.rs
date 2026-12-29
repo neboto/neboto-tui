@@ -367,6 +367,17 @@ pub static FIXTURES: &[Fixture] = &[
     // third on another source that the client-side source filter must drop.
     fx!("rds", "DescribeDBClusters", "DescribeDBClusters.xml"),
     fx!("rds", "DescribeIntegrations", "DescribeIntegrations.xml"),
+    // #401: `billing-legacy` was deleted with its backups kept (Snapshots
+    // tab, grey `retained`) and so was the `reports-aurora` cluster;
+    // `payments-db` replicates its backups here from eu-west-1; orders-db's
+    // own `active` backup is dropped (its pane already covers it).
+    fx!("rds", "DescribeDBInstanceAutomatedBackups", "DescribeDBInstanceAutomatedBackups.xml"),
+    fx!("rds", "DescribeDBClusterAutomatedBackups", "DescribeDBClusterAutomatedBackups.xml"),
+    // `aurora-maintenance` points at a deleted topic (red); `prod-db-failover`
+    // sends failovers for both instances to ops-alerts.
+    fx!("rds", "DescribeEventSubscriptions", "DescribeEventSubscriptions.xml"),
+    // analytics-pg's Recommendations: support ending (high) and single-AZ.
+    fx!("rds", "DescribeDBRecommendations", when ["db-ANALYTICSPG"], "DescribeDBRecommendations-analytics-pg.xml"),
     // ── Elastic Beanstalk (awsQuery) ─────────────────────────────────────────
     // One app, two environments: `portal-legacy` (Standard, Red — its ALB is
     // the target-less `legacy-admin-alb`) and `portal-next` (Cluster Mode, on
