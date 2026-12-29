@@ -1,0 +1,1 @@
+{"ExportSummaries":[{"ExportArn":"arn:aws:dynamodb:{{region}}:{{account}}:table/orders/export/01734900000000-e5f6a7b8","ExportStatus":"FAILED","ExportType":"INCREMENTAL_EXPORT"},{"ExportArn":"arn:aws:dynamodb:{{region}}:{{account}}:table/orders/export/01734000000000-a1b2c3d4","ExportStatus":"COMPLETED","ExportType":"FULL_EXPORT"}]}

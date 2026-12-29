@@ -13,7 +13,7 @@ Elastic Container Registry stores your container images. ECS, EKS and Lambda pul
 
 - **Repositories**: the pane has Overview, Images, Lifecycle and Tags. Images lists that repository's loaded images. Lifecycle is fetched when you open it.
 - **Images**: every image across all repositories, newest push first. A row reads repo:tag, or repo@digest when untagged. A repository with a lot of images keeps only the newest 100, and says so.
-- **Image pane**: Overview, Findings and Used By. Findings are the scan results for one image, fetched on first view. An image never scanned shows that, not an error. Used By shows which ECS tasks and task definitions use the image, taken from ECS data already loaded. It makes no extra calls.
+- **Image pane**: Overview, Findings and Used By. Findings are the scan results for one image, fetched on first view. An image never scanned shows that, not an error. Used By shows which ECS tasks and task definitions use the image, taken from ECS data already loaded, and then the ECS and EKS clusters Amazon Inspector has seen running it, with running and stopped counts. That part needs Inspector's ECR scanning on.
 
 ## Learn more
 

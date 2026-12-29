@@ -1,0 +1,1 @@
+{"cluster":[{"clusterArn":"arn:aws:ecs:{{region}}:{{account}}:cluster/acme-prod","clusterDetails":[{"lastInUse":{{epoch:now-2m}},"runningUnitCount":3,"stoppedUnitCount":1,"clusterMetadata":{"awsEcsMetadataDetails":{"detailsGroup":"service:storefront-web","taskDefinitionArn":"arn:aws:ecs:{{region}}:{{account}}:task-definition/storefront-web:42"}}}]}]}

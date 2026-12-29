@@ -1230,8 +1230,9 @@ crate::sections! {
     pub static ECR_IMAGE_SECTIONS = [
         Overview "Overview",
         Findings "Findings" => crate::app::App::trigger_ecr_image_findings_load,
-        // Computed from the warm ECS cache at render time — no fetch, no hook.
-        UsedBy "Used By",
+        // The warm ECS cache at render time, plus Inspector's
+        // `GetClustersForImage` (ECS and EKS) on the hook.
+        UsedBy "Used By" => crate::app::App::trigger_ecr_image_clusters_load,
     ]
 }
 

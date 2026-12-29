@@ -1,0 +1,12 @@
+{"daemonRevisions": [{
+  "daemonRevisionArn": "arn:aws:ecs:{{region}}:{{account}}:daemon-revision/acme-prod/log-router/3",
+  "clusterArn": "arn:aws:ecs:{{region}}:{{account}}:cluster/acme-prod",
+  "daemonArn": "arn:aws:ecs:{{region}}:{{account}}:daemon/acme-prod/log-router",
+  "daemonTaskDefinitionArn": "arn:aws:ecs:{{region}}:{{account}}:daemon-task-definition/log-router:3",
+  "createdAt": {{epoch:now-12d}},
+  "containerImages": [{"containerName": "fluent-bit", "image": "public.ecr.aws/aws-observability/aws-for-fluent-bit:2.34.0", "imageDigest": "sha256:9a4c2e7b1f3d5a6c8e0b2d4f6a8c0e2b4d6f8a0c2e4b6d8f0a2c4e6b8d0f2a4c"}],
+  "propagateTags": "DAEMON",
+  "enableEcsManagedTags": true,
+  "enableExecuteCommand": false,
+  "critical": false
+}], "failures": []}

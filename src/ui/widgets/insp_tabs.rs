@@ -16,7 +16,8 @@ pub fn render_insp_tabs(app: &App, area: Rect, frame: &mut Frame) {
         ('2', "By Resource", v == InspectorView::Resources),
         ('3', "Coverage", v == InspectorView::Coverage),
         ('4', "Filters", v == InspectorView::Filters),
-        ('5', "Members", v == InspectorView::Members),
+        ('5', "Accounts", v == InspectorView::Members),
+        ('6', "CIS", v == InspectorView::Cis),
     ];
     let mut spans = subtab_bar_spans(app, area, &tabs);
 

@@ -110,7 +110,13 @@ impl DemoRequest {
         if labels.peek().is_some_and(|l| !l.is_empty() && l.bytes().all(|b| b.is_ascii_digit())) {
             labels.next();
         }
-        let service = labels.next().unwrap_or_default().to_string();
+        let service = match labels.next().unwrap_or_default() {
+            // DynamoDB's account-based endpoint (`<account>.ddb.<region>…`),
+            // which the SDK picks for a call addressed by ARN (`ListExports`,
+            // `GetResourcePolicy`).
+            "ddb" => "dynamodb".to_string(),
+            other => other.to_string(),
+        };
         let region = labels
             .next()
             .filter(|l| l.contains('-'))

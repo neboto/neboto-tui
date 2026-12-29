@@ -72,6 +72,8 @@ pub struct DdbLazy<'a> {
     pub kinesis: Option<&'a crate::lazy::Lazy<Vec<crate::aws::services::dynamodb::DdbKinesisDestination>>>,
     pub insights: Option<&'a crate::lazy::Lazy<Vec<crate::aws::services::dynamodb::DdbInsights>>>,
     pub policy: Option<&'a crate::lazy::Lazy<Option<String>>>,
+    pub jobs: Option<&'a crate::lazy::Lazy<crate::aws::services::dynamodb::DdbJobs>>,
+    pub autoscaling: Option<&'a crate::lazy::Lazy<Vec<crate::aws::services::dynamodb::DdbReplicaScaling>>>,
 }
 
 pub fn ddb_table_section_lines(table: &DdbTable, section: DdbTableDetailSection, lz: &DdbLazy) -> Vec<(String, String)> {
@@ -80,6 +82,7 @@ pub fn ddb_table_section_lines(table: &DdbTable, section: DdbTableDetailSection,
         DdbTableDetailSection::Streams => ddb_streams_lines(table, lz.kinesis),
         DdbTableDetailSection::Insights => ddb_insights_lines(table, lz.insights),
         DdbTableDetailSection::Policy => ddb_policy_lines(lz.policy),
+        DdbTableDetailSection::Exports => ddb_jobs_lines(lz.jobs, pitr),
         DdbTableDetailSection::Overview => {
             let mut rows = vec![
                 ("Name".to_string(), table.name.clone()),
@@ -214,6 +217,8 @@ pub fn ddb_table_section_lines(table: &DdbTable, section: DdbTableDetailSection,
                         ));
                     }
                 }
+                rows.push((String::new(), String::new()));
+                rows.extend(ddb_autoscaling_rows(table, lz.autoscaling));
             }
             rows
         }
@@ -420,6 +425,196 @@ fn ddb_policy_lines(state: Option<&crate::lazy::Lazy<Option<String>>>) -> Vec<(S
             .map(|l| (format!(" {l}"), String::new()))
             .collect(),
     }
+}
+
+/// One direction's auto scaling: `5–100 units  ·  target 70%`.
+fn scaling_line(s: Option<&crate::aws::services::dynamodb::DdbScaling>) -> String {
+    let Some(s) = s else {
+        return "not set — fixed capacity".to_string();
+    };
+    if s.disabled {
+        return "disabled — fixed capacity".to_string();
+    }
+    let range = match (s.min, s.max) {
+        (Some(a), Some(b)) => format!("{a}–{b} units"),
+        (Some(a), None) => format!("min {a} units"),
+        (None, Some(b)) => format!("max {b} units"),
+        (None, None) => "—".to_string(),
+    };
+    match s.target {
+        Some(t) => format!("{range}  ·  target {}% utilisation", (t * 10.0).round() / 10.0),
+        None => range,
+    }
+}
+
+/// Capacity's auto scaling block for a provisioned table. A global table's
+/// comes from `DescribeTableReplicaAutoScaling`; a single-Region table's lives
+/// in Application Auto Scaling, which neboto doesn't call.
+fn ddb_autoscaling_rows(
+    table: &DdbTable,
+    state: Option<&crate::lazy::Lazy<Vec<crate::aws::services::dynamodb::DdbReplicaScaling>>>,
+) -> Vec<(String, String)> {
+    if !table.has_replica_autoscaling() {
+        return vec![
+            ("Auto scaling".to_string(), String::new()),
+            (String::new(), "· set in Application Auto Scaling for a single-Region table — not shown here".to_string()),
+        ];
+    }
+    let mut rows = vec![("Replica auto scaling".to_string(), String::new())];
+    let list = match state {
+        None | Some(crate::lazy::Lazy::Loading) => {
+            rows.push((String::new(), "Loading…".to_string()));
+            return rows;
+        }
+        Some(crate::lazy::Lazy::Error(e)) => {
+            rows.extend(error_rows(e));
+            return rows;
+        }
+        Some(crate::lazy::Lazy::Loaded(l)) => l,
+    };
+    if list.is_empty() {
+        rows.push((String::new(), "No replicas reported".to_string()));
+    }
+    for r in list {
+        rows.push((String::new(), String::new()));
+        let head = if r.status.is_empty() { r.region.clone() } else { format!("{}  ·  {}", r.region, r.status) };
+        rows.push((head, String::new()));
+        rows.push(("Read".to_string(), scaling_line(r.read.as_ref())));
+        rows.push(("Write".to_string(), scaling_line(r.write.as_ref())));
+        for (name, read, write) in &r.indexes {
+            rows.push((format!("  {name} read"), scaling_line(read.as_ref())));
+            rows.push((format!("  {name} write"), scaling_line(write.as_ref())));
+        }
+    }
+    rows
+}
+
+fn export_kind(kind: &str) -> &str {
+    match kind {
+        "FULL_EXPORT" => "Full export",
+        "INCREMENTAL_EXPORT" => "Incremental export",
+        "" => "Export",
+        other => other,
+    }
+}
+
+fn dash(s: &str) -> String {
+    if s.is_empty() { "—".to_string() } else { s.to_string() }
+}
+
+/// Exports: the table's S3 export jobs, then the import that created it.
+fn ddb_jobs_lines(
+    state: Option<&crate::lazy::Lazy<crate::aws::services::dynamodb::DdbJobs>>,
+    pitr: Option<&crate::lazy::Lazy<crate::aws::services::dynamodb::DdbPitr>>,
+) -> Vec<(String, String)> {
+    use crate::aws::services::dynamodb::DDB_JOB_CAP;
+    let jobs = match state {
+        None | Some(crate::lazy::Lazy::Loading) => return vec![("Exports to S3".to_string(), "Loading…".to_string())],
+        Some(crate::lazy::Lazy::Error(e)) => return error_rows(e),
+        Some(crate::lazy::Lazy::Loaded(j)) => j,
+    };
+    let mut rows = Vec::new();
+    match &jobs.exports {
+        Err(e) => {
+            rows.push(("Exports to S3".to_string(), String::new()));
+            rows.extend(error_rows(e));
+        }
+        Ok(list) => {
+            rows.push((format!("Exports to S3 ({})", list.len()), String::new()));
+            if list.is_empty() {
+                let pitr_off = matches!(pitr, Some(crate::lazy::Lazy::Loaded(p)) if !p.enabled);
+                rows.push((
+                    String::new(),
+                    if pitr_off {
+                        "No exports — an export needs point-in-time recovery, which is off".to_string()
+                    } else {
+                        "No exports".to_string()
+                    },
+                ));
+            }
+            for x in list {
+                rows.push((String::new(), String::new()));
+                let head = match &x.started {
+                    Some(t) => format!("{}  ·  {}", export_kind(&x.kind), t),
+                    None => export_kind(&x.kind).to_string(),
+                };
+                rows.push((head, String::new()));
+                rows.push(("Status".to_string(), dash(&x.status)));
+                if let Some(t) = &x.export_time {
+                    rows.push(("Data as of".to_string(), t.clone()));
+                }
+                if let Some(w) = &x.window {
+                    rows.push(("Window".to_string(), w.clone()));
+                }
+                if !x.destination.is_empty() {
+                    rows.push(("Destination".to_string(), x.destination.clone()));
+                }
+                if !x.format.is_empty() {
+                    rows.push(("Format".to_string(), x.format.clone()));
+                }
+                if let Some(n) = x.item_count {
+                    rows.push(("Items".to_string(), n.to_string()));
+                }
+                if let Some(b) = x.billed_bytes {
+                    rows.push(("Billed size".to_string(), fmt_bytes(b)));
+                }
+                if let Some(e) = &x.ended {
+                    rows.push(("Ended".to_string(), e.clone()));
+                }
+                if !x.failure.is_empty() {
+                    rows.push(("Failure".to_string(), format!("⚠ {}", x.failure)));
+                }
+                rows.push(("ARN".to_string(), x.arn.clone()));
+            }
+            if jobs.more_exports {
+                rows.push((String::new(), format!("· first {DDB_JOB_CAP} shown")));
+            }
+        }
+    }
+    rows.push((String::new(), String::new()));
+    match &jobs.imports {
+        Err(e) => {
+            rows.push(("Imports from S3".to_string(), String::new()));
+            rows.extend(error_rows(e));
+        }
+        Ok(list) => {
+            rows.push((format!("Imports from S3 ({})", list.len()), String::new()));
+            if list.is_empty() {
+                rows.push((String::new(), "None — this table wasn't created by an S3 import".to_string()));
+            }
+            for i in list {
+                rows.push((String::new(), String::new()));
+                rows.push((format!("Import  ·  {}", i.started.clone().unwrap_or_else(|| "—".to_string())), String::new()));
+                rows.push(("Status".to_string(), dash(&i.status)));
+                if !i.source.is_empty() {
+                    rows.push(("Source".to_string(), i.source.clone()));
+                }
+                if !i.format.is_empty() {
+                    rows.push(("Format".to_string(), i.format.clone()));
+                }
+                if let (Some(imp), Some(proc)) = (i.imported, i.processed) {
+                    rows.push(("Items".to_string(), format!("{imp} imported of {proc} processed")));
+                }
+                if i.errors > 0 {
+                    rows.push(("Errors".to_string(), format!("⚠ {} items failed — see the log group", i.errors)));
+                }
+                if !i.log_group.is_empty() {
+                    rows.push(("Log group".to_string(), i.log_group.clone()));
+                }
+                if let Some(e) = &i.ended {
+                    rows.push(("Ended".to_string(), e.clone()));
+                }
+                if !i.failure.is_empty() {
+                    rows.push(("Failure".to_string(), format!("⚠ {}", i.failure)));
+                }
+                rows.push(("ARN".to_string(), i.arn.clone()));
+            }
+            if jobs.more_imports {
+                rows.push((String::new(), format!("· newest {DDB_JOB_CAP} shown")));
+            }
+        }
+    }
+    rows
 }
 
 /// One line for the Overview's PITR row.

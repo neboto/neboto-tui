@@ -794,6 +794,7 @@
       "Streams",
       "Insights",
       "Policy",
+      "Exports",
       "Tags"
     ],
     "EBS Snapshot": [
@@ -835,6 +836,12 @@
       "Tags",
       "Capacity Providers",
       "Container Instances"
+    ],
+    "ECS Daemon": [
+      "Overview",
+      "Revisions",
+      "Deployments",
+      "Tags"
     ],
     "ECS Service": [
       "Overview",
@@ -1145,9 +1152,17 @@
       "Overview",
       "Tags"
     ],
+    "Inspector CIS Configuration": [
+      "Details"
+    ],
+    "Inspector CIS Scan": [
+      "Overview",
+      "Checks"
+    ],
     "Inspector Finding": [
       "Overview",
       "Vulnerability",
+      "Threat Intel",
       "Resource",
       "Remediation"
     ],

@@ -780,6 +780,10 @@ pub struct LazyStore {
     pub ddb_insights: LazyMap<Vec<crate::aws::services::dynamodb::DdbInsights>>,
     /// A table's resource-based policy (`None`: it has none), keyed by table name.
     pub ddb_policy: LazyMap<Option<String>>,
+    /// A table's S3 export and import jobs (Exports section), keyed by table name.
+    pub ddb_jobs: LazyMap<crate::aws::services::dynamodb::DdbJobs>,
+    /// A provisioned global table's per-replica auto scaling, keyed by table name.
+    pub ddb_autoscaling: LazyMap<Vec<crate::aws::services::dynamodb::DdbReplicaScaling>>,
     /// A table's tags, keyed by table name.
     pub ddb_tags: LazyMap<HashMap<String, String>>,
 
@@ -849,6 +853,12 @@ pub struct LazyStore {
     pub ecs_container_instances: LazyMap<crate::aws::services::ecs::EcsContainerInstances>,
     /// A service's deployment history, newest first, keyed by service ARN.
     pub ecs_service_deployments: LazyMap<Vec<crate::aws::services::ecs::EcsServiceDeployment>>,
+    /// An Express Mode service's ECS-managed config, keyed by service ARN.
+    pub ecs_express: LazyMap<crate::aws::services::ecs::EcsExpressService>,
+    /// A daemon's current revisions with their task definitions, keyed by daemon ARN.
+    pub ecs_daemon_revisions: LazyMap<Vec<crate::aws::services::ecs::EcsDaemonRevision>>,
+    /// A daemon's deployment history, newest first, keyed by daemon ARN.
+    pub ecs_daemon_deployments: LazyMap<Vec<crate::aws::services::ecs::EcsDaemonDeployment>>,
 
     // ── FSx ──────────────────────────────────────────────────────────────
     /// A file system's volumes, keyed by file-system id.
@@ -897,6 +907,12 @@ pub struct LazyStore {
     pub ecr_lifecycle: LazyMap<String>,
     /// An image's scan findings, keyed by `EcrImage::key` (`repo@digest`).
     pub ecr_image_findings: LazyMap<crate::aws::services::ecr::EcrScanFindings>,
+    /// The ECS / EKS clusters Inspector sees running an image (Used By), keyed by image key.
+    pub ecr_image_clusters: LazyMap<Vec<crate::aws::services::inspector::InspImageCluster>>,
+    /// A finding's `BatchGetFindingDetails` threat intel (`None`: Inspector has none), keyed by finding ARN.
+    pub insp_threat_intel: LazyMap<Option<crate::aws::services::inspector::InspThreatIntel>>,
+    /// A CIS scan's checks (failed first) and whether more existed, keyed by scan ARN.
+    pub insp_cis_checks: LazyMap<(Vec<crate::aws::services::inspector::InspCisCheck>, bool)>,
     /// A user pool's app clients, keyed by pool id.
     pub cognito_clients: LazyMap<Vec<crate::aws::services::cognito::CognitoAppClient>>,
     /// A user pool's groups and their members, keyed by pool id.

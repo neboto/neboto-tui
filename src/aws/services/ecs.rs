@@ -305,6 +305,53 @@ impl AwsService for EcsService {
                 progress: LoadProgress {
                     loaded_count: total,
                     total_count: None,
+                    status_message: Some("Loading daemons...".to_string()),
+                },
+            });
+        }
+
+        // Phase 5: daemons, per cluster. A cluster with none answers an empty
+        // list, so a failure here is unusual and warns.
+        let mut daemon_resources: Vec<Box<dyn Resource>> = Vec::new();
+        let mut tag_failures = 0usize;
+        // A denied `ecs:ListDaemons` fails the same way for every cluster.
+        let mut failures: Vec<(String, String)> = Vec::new();
+        for cluster_arn in &cluster_arns {
+            match fetch_cluster_daemons(&self.client, cluster_arn).await {
+                Ok(list) => {
+                    tag_failures += list.tag_failures;
+                    if let Some(gap) = list.gap() {
+                        let _ = event_tx.send(Event::ResourceLoadWarning {
+                            service: service_type,
+                            warning: format!("daemons in {}: {}", short_arn(cluster_arn), gap),
+                        });
+                    }
+                    for d in list.daemons {
+                        daemon_resources.push(Box::new(d));
+                    }
+                }
+                Err(e) => failures.push((short_arn(cluster_arn).to_string(), e)),
+            }
+        }
+        for warning in daemon_failure_warnings(&failures) {
+            let _ = event_tx.send(Event::ResourceLoadWarning { service: service_type, warning });
+        }
+        if tag_failures > 0 {
+            let _ = event_tx.send(Event::ResourceLoadWarning {
+                service: service_type,
+                warning: format!("tags of {tag_failures} daemon(s) unavailable (ecs:ListTagsForResource)"),
+            });
+        }
+
+        total += daemon_resources.len();
+
+        if !daemon_resources.is_empty() {
+            let _ = event_tx.send(Event::ResourcesPartiallyLoaded {
+                service: service_type,
+                resources: daemon_resources,
+                progress: LoadProgress {
+                    loaded_count: total,
+                    total_count: None,
                     status_message: None,
                 },
             });
@@ -595,6 +642,11 @@ pub struct EcsServiceInfo {
     pub capacity_provider_strategy: Vec<String>,
     pub events: Vec<EcsServiceEvent>,
     pub tags: HashMap<String, String>,
+    /// An **Express Mode** service (`resourceManagementType = ECS`): ECS
+    /// owns its load balancer, scaling and networking, and
+    /// `DescribeExpressGatewayService` holds that config. These get
+    /// `ECS_EXPRESS_SERVICE_SECTIONS` (an extra Express section).
+    pub express: bool,
 }
 
 impl EcsServiceInfo {
@@ -759,6 +811,8 @@ impl EcsServiceInfo {
             capacity_provider_strategy,
             events,
             tags,
+            express: svc.resource_management_type()
+                == Some(&aws_sdk_ecs::types::ResourceManagementType::Ecs),
         }
     }
 }
@@ -774,6 +828,26 @@ crate::sections! {
         Tags "Tags",
         Optimizer "Optimizer" => crate::app::App::trigger_optimizer_load,
         History "Deploy History" => crate::app::App::trigger_ecs_service_history_load,
+    ]
+}
+
+// An Express Mode service's table: the standard one, then `Express`. The
+// first eight entries must match `ECS_SERVICE_SECTIONS` (a test holds
+// that), because the renderer reads indices 0–7 through
+// `EcsServiceDetailSection` and only index 8 as Express. The Overview
+// shares the Express hook so it can show the service's endpoint.
+crate::sections! {
+    pub enum EcsExpressServiceDetailSection,
+    pub static ECS_EXPRESS_SERVICE_SECTIONS = [
+        Overview "Overview" => crate::app::App::trigger_ecs_express_load,
+        Deployments "Deployments",
+        Tasks "Tasks" => crate::app::App::trigger_ecs_service_tasks_load,
+        Networking "Networking",
+        Events "Events",
+        Tags "Tags",
+        Optimizer "Optimizer" => crate::app::App::trigger_optimizer_load,
+        History "Deploy History" => crate::app::App::trigger_ecs_service_history_load,
+        Express "Express" => crate::app::App::trigger_ecs_express_load,
     ]
 }
 
@@ -818,9 +892,19 @@ impl Resource for EcsServiceInfo {
     }
 
     fn detail_sections(&self) -> Option<&'static crate::sections::SectionDescriptor> {
-        Some(&ECS_SERVICE_SECTIONS)
+        if self.express {
+            Some(&ECS_EXPRESS_SERVICE_SECTIONS)
+        } else {
+            Some(&ECS_SERVICE_SECTIONS)
+        }
     }
     fn cli_command(&self) -> Option<String> {
+        if self.express {
+            return Some(format!(
+                "aws ecs describe-express-gateway-service --service-arn {}",
+                crate::aws::resource::shell_quote(&self.service_arn)
+            ));
+        }
         Some(format!(
             "aws ecs describe-services --cluster {} --services {}",
             crate::aws::resource::shell_quote(&self.cluster_name),
@@ -929,6 +1013,9 @@ impl Resource for EcsServiceInfo {
             self.task_definition.clone(),
             self.launch_type.clone(),
         ];
+        if self.express {
+            parts.push("express".to_string());
+        }
         for (k, v) in &self.tags {
             parts.push(format!("{}:{}", k, v));
         }
@@ -1459,6 +1546,726 @@ pub async fn fetch_service_deployments(
             }
         }
     }
+    Ok(out)
+}
+
+// ── Express Mode (DescribeExpressGatewayService) ────────────────────────────
+
+/// One active configuration (service revision) of an Express service.
+/// There are two while a deployment replaces one with the next.
+#[derive(Debug, Clone, Default)]
+pub struct EcsExpressConfig {
+    pub revision_arn: Option<String>,
+    pub task_definition_arn: Option<String>,
+    pub execution_role_arn: Option<String>,
+    pub task_role_arn: Option<String>,
+    pub cpu: Option<String>,
+    pub memory: Option<String>,
+    pub cpu_architecture: Option<String>,
+    pub image: Option<String>,
+    pub container_port: Option<i32>,
+    pub log_group: Option<String>,
+    pub health_check_path: Option<String>,
+    /// `(access type, endpoint)`: `PUBLIC` / `PRIVATE` and the URL.
+    pub ingress: Vec<(String, String)>,
+    pub subnets: Vec<String>,
+    pub security_groups: Vec<String>,
+    /// `(min, max, metric, target value)`.
+    pub scaling: Option<(Option<i32>, Option<i32>, Option<String>, Option<i32>)>,
+    pub environment: Vec<(String, String)>,
+    /// `(name, value_from)`: a Secrets Manager / Parameter Store reference,
+    /// never a value.
+    pub secrets: Vec<(String, String)>,
+    pub created_secs: Option<i64>,
+}
+
+/// An Express service's ECS-managed side, for the Express section.
+#[derive(Debug, Clone, Default)]
+pub struct EcsExpressService {
+    pub status: Option<String>,
+    pub status_reason: Option<String>,
+    pub infrastructure_role_arn: Option<String>,
+    pub current_deployment: Option<String>,
+    pub configs: Vec<EcsExpressConfig>,
+    pub created_secs: Option<i64>,
+    pub updated_secs: Option<i64>,
+}
+
+impl EcsExpressService {
+    pub fn from_sdk(s: &aws_sdk_ecs::types::EcsExpressGatewayService) -> Self {
+        let configs = s
+            .active_configurations()
+            .iter()
+            .map(|c| {
+                let container = c.primary_container();
+                EcsExpressConfig {
+                    revision_arn: c.service_revision_arn().map(str::to_string),
+                    task_definition_arn: c.task_definition_arn().map(str::to_string),
+                    execution_role_arn: c.execution_role_arn().map(str::to_string),
+                    task_role_arn: c.task_role_arn().map(str::to_string),
+                    cpu: c.cpu().map(str::to_string),
+                    memory: c.memory().map(str::to_string),
+                    cpu_architecture: c.cpu_architecture().map(|a| a.as_str().to_string()),
+                    image: container.map(|p| p.image().to_string()),
+                    container_port: container.and_then(|p| p.container_port()),
+                    log_group: container
+                        .and_then(|p| p.aws_logs_configuration())
+                        .map(|l| l.log_group().to_string()),
+                    health_check_path: c.health_check_path().map(str::to_string),
+                    ingress: c
+                        .ingress_paths()
+                        .iter()
+                        .map(|i| (i.access_type().as_str().to_string(), i.endpoint().to_string()))
+                        .collect(),
+                    subnets: c
+                        .network_configuration()
+                        .map(|n| n.subnets().to_vec())
+                        .unwrap_or_default(),
+                    security_groups: c
+                        .network_configuration()
+                        .map(|n| n.security_groups().to_vec())
+                        .unwrap_or_default(),
+                    scaling: c.scaling_target().map(|t| {
+                        (
+                            t.min_task_count(),
+                            t.max_task_count(),
+                            t.auto_scaling_metric().map(|m| m.as_str().to_string()),
+                            t.auto_scaling_target_value(),
+                        )
+                    }),
+                    environment: container
+                        .map(|p| {
+                            p.environment()
+                                .iter()
+                                .map(|kv| {
+                                    (
+                                        kv.name().unwrap_or_default().to_string(),
+                                        kv.value().unwrap_or_default().to_string(),
+                                    )
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                    secrets: container
+                        .map(|p| {
+                            p.secrets()
+                                .iter()
+                                .map(|s| (s.name().to_string(), s.value_from().to_string()))
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                    created_secs: c.created_at().map(|d| d.secs()),
+                }
+            })
+            .collect();
+        Self {
+            status: s
+                .status()
+                .and_then(|st| st.status_code())
+                .map(|c| c.as_str().to_string()),
+            status_reason: s
+                .status()
+                .and_then(|st| st.status_reason())
+                .filter(|r| !r.is_empty())
+                .map(str::to_string),
+            infrastructure_role_arn: s.infrastructure_role_arn().map(str::to_string),
+            current_deployment: s.current_deployment().map(str::to_string),
+            configs,
+            created_secs: s.created_at().map(|d| d.secs()),
+            updated_secs: s.updated_at().map(|d| d.secs()),
+        }
+    }
+
+    /// The configuration serving the current deployment: the newest one.
+    pub fn current(&self) -> Option<&EcsExpressConfig> {
+        self.configs.iter().max_by_key(|c| c.created_secs.unwrap_or(0))
+    }
+}
+
+/// `DescribeExpressGatewayService` for an Express service's ARN.
+pub async fn fetch_express_service(client: EcsClient, service_arn: String) -> Result<EcsExpressService> {
+    let resp = client
+        .describe_express_gateway_service()
+        .service_arn(&service_arn)
+        .send()
+        .await
+        .map_err(|e| crate::error::Error::AwsSdk(crate::error::sdk_error_message(&e)))?;
+    Ok(resp.service().map(EcsExpressService::from_sdk).unwrap_or_default())
+}
+
+// ── ECS Daemons ───────────────────────────────────────────────────────────────
+
+/// One capacity provider's coverage under a daemon revision.
+#[derive(Debug, Clone)]
+pub struct EcsDaemonProvider {
+    pub arn: String,
+    pub running: i32,
+    pub without: i32,
+}
+
+/// One of a daemon's current revisions (two while a deployment replaces
+/// one), with its per-capacity-provider coverage.
+#[derive(Debug, Clone)]
+pub struct EcsDaemonCurrentRevision {
+    pub arn: String,
+    pub running: i32,
+    pub without: i32,
+    pub providers: Vec<EcsDaemonProvider>,
+}
+
+/// A daemon (`DescribeDaemon`): one task on every instance of its
+/// capacity providers. Listed per cluster on the Daemons tab.
+#[derive(Debug, Clone)]
+pub struct EcsDaemon {
+    pub arn: String,
+    pub name: String,
+    pub cluster_arn: String,
+    pub cluster_name: String,
+    pub status: String,
+    pub revisions: Vec<EcsDaemonCurrentRevision>,
+    pub deployment_arn: Option<String>,
+    pub created_secs: Option<i64>,
+    pub updated_secs: Option<i64>,
+    pub tags: HashMap<String, String>,
+}
+
+impl EcsDaemon {
+    pub fn from_sdk(d: &aws_sdk_ecs::types::DaemonDetail) -> Self {
+        let arn = d.daemon_arn().unwrap_or_default().to_string();
+        let cluster_arn = d.cluster_arn().unwrap_or_default().to_string();
+        Self {
+            name: short_arn(&arn),
+            cluster_name: short_arn(&cluster_arn),
+            arn,
+            cluster_arn,
+            status: d.status().map(|s| s.as_str().to_string()).unwrap_or_default(),
+            revisions: d
+                .current_revisions()
+                .iter()
+                .map(|r| EcsDaemonCurrentRevision {
+                    arn: r.arn().unwrap_or_default().to_string(),
+                    running: r.total_running_count(),
+                    without: r.total_without_daemon_count(),
+                    providers: r
+                        .capacity_providers()
+                        .iter()
+                        .map(|p| EcsDaemonProvider {
+                            arn: p.arn().unwrap_or_default().to_string(),
+                            running: p.running_count(),
+                            without: p.without_daemon_count(),
+                        })
+                        .collect(),
+                })
+                .collect(),
+            deployment_arn: d.deployment_arn().map(str::to_string),
+            created_secs: d.created_at().map(|t| t.secs()),
+            updated_secs: d.updated_at().map(|t| t.secs()),
+            tags: HashMap::new(),
+        }
+    }
+
+    /// `(provider ARN, running, without)`, summed over the current revisions:
+    /// mid-deployment both the old and the new one name the same provider.
+    pub fn provider_coverage(&self) -> Vec<(&str, i32, i32)> {
+        let mut out: Vec<(&str, i32, i32)> = Vec::new();
+        for p in self.revisions.iter().flat_map(|r| &r.providers) {
+            match out.iter_mut().find(|(arn, ..)| *arn == p.arn) {
+                Some((_, running, without)) => {
+                    *running += p.running;
+                    *without += p.without;
+                }
+                None => out.push((&p.arn, p.running, p.without)),
+            }
+        }
+        out
+    }
+
+    /// Instances running the daemon, across every current revision.
+    pub fn running(&self) -> i32 {
+        self.revisions.iter().map(|r| r.running).sum()
+    }
+
+    /// Instances of its capacity providers *without* the daemon task: a
+    /// non-critical daemon that failed to start leaves the instance in
+    /// service, so this is the number that says the daemon is missing.
+    pub fn without(&self) -> i32 {
+        self.revisions.iter().map(|r| r.without).sum()
+    }
+}
+
+crate::sections! {
+    pub enum EcsDaemonDetailSection,
+    pub static ECS_DAEMON_SECTIONS = [
+        Overview "Overview",
+        Revisions "Revisions" => crate::app::App::trigger_ecs_daemon_revisions_load,
+        Deployments "Deployments" => crate::app::App::trigger_ecs_daemon_deployments_load,
+        Tags "Tags",
+    ]
+}
+
+impl Resource for EcsDaemon {
+    fn detail_sections(&self) -> Option<&'static crate::sections::SectionDescriptor> {
+        Some(&ECS_DAEMON_SECTIONS)
+    }
+
+    fn list_summary(&self) -> Option<String> {
+        let mut s = format!("{} running", self.running());
+        if self.without() > 0 {
+            s.push_str(&format!(" · {} without", self.without()));
+        }
+        Some(s)
+    }
+
+    fn references(&self) -> Vec<(String, String)> {
+        vec![
+            ("Cluster".to_string(), self.cluster_arn.clone()),
+            ("Cluster".to_string(), self.cluster_name.clone()),
+        ]
+    }
+
+    fn cli_command(&self) -> Option<String> {
+        Some(format!(
+            "aws ecs describe-daemon --daemon-arn {}",
+            crate::aws::resource::shell_quote(&self.arn)
+        ))
+    }
+
+    fn id(&self) -> &str {
+        &self.arn
+    }
+
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn resource_type(&self) -> &str {
+        "ECS Daemon"
+    }
+
+    fn state(&self) -> ResourceState {
+        match self.status.as_str() {
+            "ACTIVE" if self.without() > 0 => ResourceState::Pending,
+            "ACTIVE" => ResourceState::Available,
+            "DELETE_IN_PROGRESS" => ResourceState::Deleting,
+            _ => ResourceState::Unknown(self.status.clone()),
+        }
+    }
+
+    fn state_label(&self) -> String {
+        if self.status == "ACTIVE" && self.without() > 0 {
+            return format!("missing on {}", self.without());
+        }
+        native_state_label(&self.status, || self.state())
+    }
+
+    fn tags(&self) -> &HashMap<String, String> {
+        &self.tags
+    }
+
+    fn search_text(&self) -> String {
+        let mut parts = vec![
+            self.arn.clone(),
+            self.name.clone(),
+            self.cluster_name.clone(),
+            self.status.clone(),
+            "daemon".to_string(),
+        ];
+        for (k, v) in &self.tags {
+            parts.push(format!("{}:{}", k, v));
+        }
+        parts.join(" ")
+    }
+
+    fn details(&self) -> Vec<(String, String)> {
+        vec![
+            ("Daemon ARN".to_string(), self.arn.clone()),
+            ("Name".to_string(), self.name.clone()),
+            ("Cluster".to_string(), self.cluster_name.clone()),
+            ("Status".to_string(), self.status.clone()),
+            ("Running".to_string(), self.running().to_string()),
+            ("Without Daemon".to_string(), self.without().to_string()),
+        ]
+    }
+
+    fn console_url(&self, region: &str) -> Option<String> {
+        Some(format!(
+            "https://{region}.console.aws.amazon.com/ecs/v2/clusters/{}/daemons?region={region}",
+            self.cluster_name
+        ))
+    }
+
+    fn clone_box(&self) -> Box<dyn Resource> {
+        Box::new(self.clone())
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+/// Most daemons one cluster lists, and how many are described at once.
+pub const MAX_DAEMONS_PER_CLUSTER: usize = 100;
+
+/// One warning per distinct error, naming the cluster, or how many clusters
+/// gave the same one.
+fn daemon_failure_warnings(failures: &[(String, String)]) -> Vec<String> {
+    let mut groups: Vec<(&str, Vec<&str>)> = Vec::new();
+    for (cluster, error) in failures {
+        match groups.iter_mut().find(|(e, _)| e == error) {
+            Some((_, clusters)) => clusters.push(cluster),
+            None => groups.push((error, vec![cluster])),
+        }
+    }
+    groups
+        .into_iter()
+        .map(|(error, clusters)| match clusters.as_slice() {
+            [one] => format!("daemons in {one}: {error}"),
+            many => format!("daemons in {} clusters: {error}", many.len()),
+        })
+        .collect()
+}
+
+/// One cluster's daemons, and what is missing from them.
+#[derive(Debug, Default)]
+pub struct ClusterDaemons {
+    pub daemons: Vec<EcsDaemon>,
+    /// Daemons whose tag call failed.
+    pub tag_failures: usize,
+    /// One message per daemon that couldn't be described.
+    pub errors: Vec<String>,
+    /// The cluster has more than [`MAX_DAEMONS_PER_CLUSTER`].
+    pub truncated: bool,
+}
+
+impl ClusterDaemons {
+    /// Why the list is short, if it is. A daemon that isn't listed can be the
+    /// one that is missing from instances, so this must reach the user.
+    pub fn gap(&self) -> Option<String> {
+        let mut parts = Vec::new();
+        if self.truncated {
+            parts.push(format!("showing the first {MAX_DAEMONS_PER_CLUSTER} — more exist"));
+        }
+        if let Some(first) = self.errors.first() {
+            parts.push(format!("{} not described — {first}", self.errors.len()));
+        }
+        (!parts.is_empty()).then(|| parts.join("; "))
+    }
+}
+
+/// `ListDaemons` for one cluster, then `DescribeDaemon` and
+/// `ListTagsForResource` per daemon. `Err` when nothing could be read.
+pub async fn fetch_cluster_daemons(
+    client: &EcsClient,
+    cluster_arn: &str,
+) -> std::result::Result<ClusterDaemons, String> {
+    use futures::StreamExt;
+    let mut arns: Vec<String> = Vec::new();
+    let mut token: Option<String> = None;
+    loop {
+        let resp = client
+            .list_daemons()
+            .cluster_arn(cluster_arn)
+            .set_next_token(token.clone())
+            .send()
+            .await
+            .map_err(|e| crate::error::sdk_error_message(&e))?;
+        arns.extend(resp.daemon_summaries_list().iter().filter_map(|d| d.daemon_arn().map(str::to_string)));
+        token = crate::aws::pagination::next_page_token(resp.next_token(), &token);
+        if token.is_none() || arns.len() >= MAX_DAEMONS_PER_CLUSTER {
+            break;
+        }
+    }
+    let truncated = token.is_some() || arns.len() > MAX_DAEMONS_PER_CLUSTER;
+    arns.truncate(MAX_DAEMONS_PER_CLUSTER);
+    let results: Vec<std::result::Result<(EcsDaemon, bool), String>> = futures::stream::iter(arns)
+        .map(|arn| {
+            let client = client.clone();
+            async move {
+                let resp = client
+                    .describe_daemon()
+                    .daemon_arn(&arn)
+                    .send()
+                    .await
+                    .map_err(|e| format!("{}: {}", short_arn(&arn), crate::error::sdk_error_message(&e)))?;
+                let mut daemon = resp
+                    .daemon()
+                    .map(EcsDaemon::from_sdk)
+                    .ok_or_else(|| format!("{}: DescribeDaemon returned nothing", short_arn(&arn)))?;
+                let tags_ok = match client.list_tags_for_resource().resource_arn(&arn).send().await {
+                    Ok(t) => {
+                        for tag in t.tags() {
+                            if let (Some(k), Some(v)) = (tag.key(), tag.value()) {
+                                daemon.tags.insert(k.to_string(), v.to_string());
+                            }
+                        }
+                        true
+                    }
+                    Err(_) => false,
+                };
+                Ok((daemon, tags_ok))
+            }
+        })
+        .buffered(5)
+        .collect()
+        .await;
+    let mut out = ClusterDaemons { truncated, ..Default::default() };
+    for r in results {
+        match r {
+            Ok((d, tags_ok)) => {
+                if !tags_ok {
+                    out.tag_failures += 1;
+                }
+                out.daemons.push(d);
+            }
+            Err(e) => out.errors.push(e),
+        }
+    }
+    if out.daemons.is_empty() {
+        if let Some(gap) = out.gap().filter(|_| !out.errors.is_empty()) {
+            return Err(gap);
+        }
+    }
+    Ok(out)
+}
+
+/// One container of a daemon task definition.
+#[derive(Debug, Clone)]
+pub struct EcsDaemonContainer {
+    pub name: String,
+    pub image: String,
+    pub cpu: i32,
+    pub memory: Option<i32>,
+    pub essential: bool,
+    pub privileged: bool,
+    pub readonly_root: bool,
+    pub log_driver: Option<String>,
+    pub environment: Vec<(String, String)>,
+    /// `(name, value_from)` references, never values.
+    pub secrets: Vec<(String, String)>,
+}
+
+/// A daemon task definition (`DescribeDaemonTaskDefinition`).
+#[derive(Debug, Clone)]
+pub struct EcsDaemonTaskDefinition {
+    pub arn: String,
+    pub family: String,
+    pub revision: i32,
+    pub status: Option<String>,
+    pub cpu: Option<String>,
+    pub memory: Option<String>,
+    pub task_role_arn: Option<String>,
+    pub execution_role_arn: Option<String>,
+    pub pid_mode: Option<String>,
+    pub ipc_mode: Option<String>,
+    pub containers: Vec<EcsDaemonContainer>,
+    pub registered_secs: Option<i64>,
+}
+
+impl EcsDaemonTaskDefinition {
+    pub fn from_sdk(t: &aws_sdk_ecs::types::DaemonTaskDefinition) -> Self {
+        Self {
+            arn: t.daemon_task_definition_arn().unwrap_or_default().to_string(),
+            family: t.family().unwrap_or_default().to_string(),
+            revision: t.revision(),
+            status: t.status().map(|s| s.as_str().to_string()),
+            cpu: t.cpu().map(str::to_string),
+            memory: t.memory().map(str::to_string),
+            task_role_arn: t.task_role_arn().map(str::to_string),
+            execution_role_arn: t.execution_role_arn().map(str::to_string),
+            pid_mode: t.pid_mode().map(|m| m.as_str().to_string()),
+            ipc_mode: t.ipc_mode().map(|m| m.as_str().to_string()),
+            containers: t
+                .container_definitions()
+                .iter()
+                .map(|c| EcsDaemonContainer {
+                    name: c.name().unwrap_or_default().to_string(),
+                    image: c.image().to_string(),
+                    cpu: c.cpu(),
+                    memory: c.memory(),
+                    essential: c.essential().unwrap_or(true),
+                    privileged: c.privileged().unwrap_or(false),
+                    readonly_root: c.readonly_root_filesystem().unwrap_or(false),
+                    log_driver: c.log_configuration().map(|l| l.log_driver().as_str().to_string()),
+                    environment: c
+                        .environment()
+                        .iter()
+                        .map(|kv| {
+                            (
+                                kv.name().unwrap_or_default().to_string(),
+                                kv.value().unwrap_or_default().to_string(),
+                            )
+                        })
+                        .collect(),
+                    secrets: c
+                        .secrets()
+                        .iter()
+                        .map(|s| (s.name().to_string(), s.value_from().to_string()))
+                        .collect(),
+                })
+                .collect(),
+            registered_secs: t.registered_at().map(|d| d.secs()),
+        }
+    }
+}
+
+/// A daemon revision (`DescribeDaemonRevisions`) with its task definition.
+#[derive(Debug, Clone)]
+pub struct EcsDaemonRevision {
+    pub arn: String,
+    pub task_definition_arn: Option<String>,
+    /// `(container, image, digest)`: what the revision actually pinned.
+    pub images: Vec<(String, String, Option<String>)>,
+    pub critical: Option<bool>,
+    pub execute_command: Option<bool>,
+    pub propagate_tags: Option<String>,
+    pub created_secs: Option<i64>,
+    /// `None` when `DescribeDaemonTaskDefinition` failed (the rest still shows).
+    pub task_definition: Option<EcsDaemonTaskDefinition>,
+}
+
+/// The daemon's current revisions (`DescribeDaemonRevisions`, ≤ 20), each
+/// with its daemon task definition. A failed task-definition call leaves
+/// that revision's definition empty rather than failing the section.
+pub async fn fetch_daemon_revisions(
+    client: EcsClient,
+    revision_arns: Vec<String>,
+) -> Result<Vec<EcsDaemonRevision>> {
+    if revision_arns.is_empty() {
+        return Ok(Vec::new());
+    }
+    let resp = client
+        .describe_daemon_revisions()
+        .set_daemon_revision_arns(Some(revision_arns.iter().take(20).cloned().collect()))
+        .send()
+        .await
+        .map_err(|e| crate::error::Error::AwsSdk(crate::error::sdk_error_message(&e)))?;
+    let mut out: Vec<EcsDaemonRevision> = resp
+        .daemon_revisions()
+        .iter()
+        .map(|r| EcsDaemonRevision {
+            arn: r.daemon_revision_arn().unwrap_or_default().to_string(),
+            task_definition_arn: r.daemon_task_definition_arn().map(str::to_string),
+            images: r
+                .container_images()
+                .iter()
+                .map(|i| {
+                    (
+                        i.container_name().unwrap_or_default().to_string(),
+                        i.image().unwrap_or_default().to_string(),
+                        i.image_digest().map(str::to_string),
+                    )
+                })
+                .collect(),
+            critical: r.critical(),
+            execute_command: r.enable_execute_command(),
+            propagate_tags: r.propagate_tags().map(|p| p.as_str().to_string()),
+            created_secs: r.created_at().map(|d| d.secs()),
+            task_definition: None,
+        })
+        .collect();
+    // Newest revision first.
+    out.sort_by_key(|r| std::cmp::Reverse(r.created_secs.unwrap_or(0)));
+    for r in &mut out {
+        if let Some(td) = &r.task_definition_arn {
+            if let Ok(t) = client.describe_daemon_task_definition().daemon_task_definition(td).send().await {
+                r.task_definition = t.daemon_task_definition().map(EcsDaemonTaskDefinition::from_sdk);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Most deployments one daemon's Deployments section shows.
+pub const MAX_DAEMON_DEPLOYMENTS: usize = 20;
+
+/// One daemon deployment: status, what it replaced, and why it stopped.
+#[derive(Debug, Clone)]
+pub struct EcsDaemonDeployment {
+    pub arn: String,
+    pub status: String,
+    pub status_reason: Option<String>,
+    pub target_revision_arn: Option<String>,
+    /// `(running, without, draining)` instances on the target revision.
+    pub target_counts: (Option<i32>, Option<i32>, Option<i32>),
+    pub source_revisions: usize,
+    pub circuit_breaker: Option<String>,
+    pub triggered_alarms: Vec<String>,
+    /// `(reason, rolled back to)`.
+    pub rollback: Option<(Option<String>, Option<String>)>,
+    pub drain_percent: Option<f64>,
+    pub bake_minutes: Option<i32>,
+    pub created_secs: Option<i64>,
+    pub finished_secs: Option<i64>,
+}
+
+impl EcsDaemonDeployment {
+    pub fn from_sdk(d: &aws_sdk_ecs::types::DaemonDeployment) -> Self {
+        let target = d.target_daemon_revision();
+        Self {
+            arn: d.daemon_deployment_arn().unwrap_or_default().to_string(),
+            status: d.status().map(|s| s.as_str().to_string()).unwrap_or_default(),
+            status_reason: d.status_reason().filter(|r| !r.is_empty()).map(str::to_string),
+            target_revision_arn: target.and_then(|t| t.arn()).map(str::to_string),
+            target_counts: (
+                target.and_then(|t| t.total_running_instance_count()),
+                target.and_then(|t| t.total_without_daemon_instance_count()),
+                target.and_then(|t| t.total_draining_instance_count()),
+            ),
+            source_revisions: d.source_daemon_revisions().len(),
+            circuit_breaker: d.circuit_breaker().and_then(|cb| {
+                let status = cb.status()?.as_str();
+                Some(if status == "DISABLED" {
+                    "disabled".to_string()
+                } else {
+                    format!("{status} · {} of {} failures", cb.failure_count(), cb.threshold())
+                })
+            }),
+            triggered_alarms: d
+                .alarms()
+                .map(|a| a.triggered_alarm_names().to_vec())
+                .unwrap_or_default(),
+            rollback: d.rollback().map(|r| {
+                (
+                    r.reason().map(str::to_string),
+                    r.rollback_target_daemon_revision_arn().map(str::to_string),
+                )
+            }),
+            drain_percent: d.deployment_configuration().and_then(|c| c.drain_percent()),
+            bake_minutes: d.deployment_configuration().map(|c| c.bake_time_in_minutes()),
+            created_secs: d.created_at().map(|t| t.secs()),
+            finished_secs: d.finished_at().or(d.stopped_at()).map(|t| t.secs()),
+        }
+    }
+}
+
+/// A daemon's newest [`MAX_DAEMON_DEPLOYMENTS`] deployments, newest first:
+/// `ListDaemonDeployments`, then `DescribeDaemonDeployments` (≤ 20 a call).
+pub async fn fetch_daemon_deployments(client: EcsClient, daemon_arn: String) -> Result<Vec<EcsDaemonDeployment>> {
+    let list = client
+        .list_daemon_deployments()
+        .daemon_arn(&daemon_arn)
+        .max_results(MAX_DAEMON_DEPLOYMENTS as i32)
+        .send()
+        .await
+        .map_err(|e| crate::error::Error::AwsSdk(crate::error::sdk_error_message(&e)))?;
+    let arns: Vec<String> = list
+        .daemon_deployments()
+        .iter()
+        .filter_map(|d| d.daemon_deployment_arn().map(str::to_string))
+        .take(MAX_DAEMON_DEPLOYMENTS)
+        .collect();
+    if arns.is_empty() {
+        return Ok(Vec::new());
+    }
+    let resp = client
+        .describe_daemon_deployments()
+        .set_daemon_deployment_arns(Some(arns))
+        .send()
+        .await
+        .map_err(|e| crate::error::Error::AwsSdk(crate::error::sdk_error_message(&e)))?;
+    let mut out: Vec<EcsDaemonDeployment> =
+        resp.daemon_deployments().iter().map(EcsDaemonDeployment::from_sdk).collect();
+    out.sort_by_key(|d| std::cmp::Reverse(d.created_secs.unwrap_or(0)));
     Ok(out)
 }
 
@@ -2205,6 +3012,116 @@ mod tests {
     use super::*;
     use aws_sdk_ecs::types::{Deployment, DeploymentRolloutState, Service};
     use crate::ui::theme;
+
+    /// The renderer reads an Express service's indices 0–7 through
+    /// `EcsServiceDetailSection`, so the Express table must be the
+    /// standard one plus `Express` at the end.
+    #[test]
+    fn express_sections_extend_the_standard_table() {
+        let std = &ECS_SERVICE_SECTIONS.sections;
+        let exp = &ECS_EXPRESS_SERVICE_SECTIONS.sections;
+        assert_eq!(exp.len(), std.len() + 1);
+        for (a, b) in std.iter().zip(exp.iter()) {
+            assert_eq!(a.label, b.label);
+        }
+        assert_eq!(exp[std.len()].label, "Express");
+        assert_eq!(
+            EcsExpressServiceDetailSection::from_index(std.len()),
+            EcsExpressServiceDetailSection::Express
+        );
+    }
+
+    #[test]
+    fn express_services_get_the_express_table() {
+        let plain = EcsServiceInfo::from_sdk(&Service::builder().service_name("a").build());
+        assert!(!plain.express);
+        assert_eq!(plain.detail_sections().unwrap().len(), ECS_SERVICE_SECTIONS.len());
+        let customer = EcsServiceInfo::from_sdk(
+            &Service::builder()
+                .service_name("b")
+                .resource_management_type(aws_sdk_ecs::types::ResourceManagementType::Customer)
+                .build(),
+        );
+        assert!(!customer.express);
+        let express = EcsServiceInfo::from_sdk(
+            &Service::builder()
+                .service_name("c")
+                .resource_management_type(aws_sdk_ecs::types::ResourceManagementType::Ecs)
+                .build(),
+        );
+        assert!(express.express);
+        assert_eq!(express.detail_sections().unwrap().len(), ECS_EXPRESS_SERVICE_SECTIONS.len());
+        assert!(express.search_text().contains("express"));
+    }
+
+    fn daemon(without: i32) -> EcsDaemon {
+        use aws_sdk_ecs::types::{DaemonCapacityProvider, DaemonDetail, DaemonRevisionDetail, DaemonStatus};
+        EcsDaemon::from_sdk(
+            &DaemonDetail::builder()
+                .daemon_arn("arn:aws:ecs:us-east-1:111122223333:daemon/prod/log-agent")
+                .cluster_arn("arn:aws:ecs:us-east-1:111122223333:cluster/prod")
+                .status(DaemonStatus::Active)
+                .current_revisions(
+                    DaemonRevisionDetail::builder()
+                        .arn("arn:aws:ecs:us-east-1:111122223333:daemon-revision/prod/log-agent/1")
+                        .total_running_count(4)
+                        .total_without_daemon_count(without)
+                        .capacity_providers(
+                            DaemonCapacityProvider::builder()
+                                .arn("arn:aws:ecs:us-east-1:111122223333:capacity-provider/mi-general")
+                                .running_count(4)
+                                .without_daemon_count(without)
+                                .build(),
+                        )
+                        .build(),
+                )
+                .build(),
+        )
+    }
+
+    #[test]
+    fn a_daemon_missing_from_instances_reads_yellow() {
+        let ok = daemon(0);
+        assert_eq!(ok.name, "log-agent");
+        assert_eq!(ok.cluster_name, "prod");
+        assert_eq!(ok.state(), ResourceState::Available);
+        assert_eq!(ok.list_summary().as_deref(), Some("4 running"));
+        let missing = daemon(2);
+        assert_eq!(missing.state(), ResourceState::Pending);
+        assert_eq!(missing.state_label(), "missing on 2");
+        assert_eq!(missing.list_summary().as_deref(), Some("4 running · 2 without"));
+    }
+
+    #[test]
+    fn a_daemon_mid_deployment_lists_each_provider_once() {
+        let mut d = daemon(1);
+        let mut old = d.revisions[0].clone();
+        old.providers[0].running = 2;
+        old.providers[0].without = 0;
+        d.revisions.push(old);
+        let rows = d.provider_coverage();
+        assert_eq!(rows.len(), 1);
+        assert_eq!((rows[0].1, rows[0].2), (6, 1));
+    }
+
+    #[test]
+    fn a_short_daemon_list_says_so() {
+        assert_eq!(ClusterDaemons::default().gap(), None);
+        let cut = ClusterDaemons { truncated: true, ..Default::default() };
+        assert_eq!(cut.gap().as_deref(), Some("showing the first 100 — more exist"));
+        let failed = ClusterDaemons {
+            errors: vec!["a: denied".to_string(), "b: denied".to_string()],
+            ..Default::default()
+        };
+        assert_eq!(failed.gap().as_deref(), Some("2 not described — a: denied"));
+    }
+
+    #[test]
+    fn a_denied_daemon_list_warns_once_not_per_cluster() {
+        let f = |c: &str, e: &str| (c.to_string(), e.to_string());
+        let warnings = daemon_failure_warnings(&[f("a", "denied"), f("b", "throttled"), f("c", "denied")]);
+        assert_eq!(warnings, ["daemons in 2 clusters: denied", "daemons in b: throttled"]);
+    }
 
     fn service(desired: i32, running: i32, rollout: Option<DeploymentRolloutState>) -> EcsServiceInfo {
         let mut primary = Deployment::builder().status("PRIMARY");

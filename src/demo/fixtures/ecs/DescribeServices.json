@@ -72,5 +72,26 @@
     "loadBalancers": [], "schedulingStrategy": "REPLICA", "enableExecuteCommand": false,
     "createdAt": {{epoch:now-30d}},
     "tags": [{"key": "team", "value": "storefront"}, {"key": "ManagedBy", "value": "terraform"}]
+  },
+  {
+    "serviceArn": "arn:aws:ecs:{{region}}:{{account}}:service/acme-prod/status-api",
+    "serviceName": "status-api", "clusterArn": "arn:aws:ecs:{{region}}:{{account}}:cluster/acme-prod", "status": "ACTIVE",
+    "resourceManagementType": "ECS",
+    "desiredCount": 2, "runningCount": 2, "pendingCount": 0, "launchType": "FARGATE", "platformVersion": "LATEST",
+    "taskDefinition": "arn:aws:ecs:{{region}}:{{account}}:task-definition/default-status-api:4",
+    "deploymentConfiguration": {"deploymentCircuitBreaker": {"enable": true, "rollback": true}, "maximumPercent": 200, "minimumHealthyPercent": 100},
+    "deployments": [{
+      "id": "ecs-svc/4444444444444444444", "status": "PRIMARY", "taskDefinition": "arn:aws:ecs:{{region}}:{{account}}:task-definition/default-status-api:4",
+      "desiredCount": 2, "pendingCount": 0, "runningCount": 2, "failedTasks": 0,
+      "createdAt": {{epoch:now-6d}}, "updatedAt": {{epoch:now-6d}}, "launchType": "FARGATE",
+      "rolloutState": "COMPLETED", "rolloutStateReason": "ECS deployment ecs-svc/4444444444444444444 completed."
+    }],
+    "events": [
+      {"id": "e-sa-1", "createdAt": {{epoch:now-6d}}, "message": "(service status-api) has reached a steady state."}
+    ],
+    "networkConfiguration": {"awsvpcConfiguration": {"subnets": ["subnet-0a11prv00000001a", "subnet-0a11prv00000002b"], "securityGroups": ["sg-0web0000000000001"], "assignPublicIp": "DISABLED"}},
+    "loadBalancers": [], "schedulingStrategy": "REPLICA", "enableExecuteCommand": false,
+    "createdAt": {{epoch:now-20d}},
+    "tags": [{"key": "team", "value": "platform"}]
   }
 ], "failures": []}
