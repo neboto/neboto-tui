@@ -131,3 +131,46 @@ async fn recommendations_without_a_resource_id_say_so() {
         other => panic!("expected a failure, got loaded/loading: {}", other.is_some()),
     }
 }
+
+/// A backup's pane offers no jump that can only land on an empty list: a
+/// retained backup's database is deleted, a replicated one's VPC is in the
+/// source's Region. The rest of its links stay.
+#[tokio::test]
+async fn automated_backup_links_lead_somewhere() {
+    use crate::aws::services::rds::RdsAutomatedBackup;
+    use crate::ui::widgets::details_pane::resource_jump_target;
+    let arn = "arn:aws:rds:us-east-1:123456789012:db:orders";
+    let key = "arn:aws:kms:us-east-1:123456789012:key/11111111-2222-3333-4444-555555555555";
+    for (status, source, vpc) in [("retained", false, true), ("replicating", true, false)] {
+        let (mut app, _tx, _rx) = test_app().await;
+        let b = RdsAutomatedBackup::from_instance(
+            &aws_sdk_rds::types::DbInstanceAutomatedBackup::builder()
+                .db_instance_automated_backups_arn("arn:aws:rds:us-east-1:123456789012:auto-backup:ab-x")
+                .db_instance_identifier("orders")
+                .status(status)
+                .build(),
+        );
+        select_mock(&mut app, ServiceType::RDS, Box::new(b));
+        let allowed = |k: &str, v: &str| {
+            let t = resource_jump_target(k, v, ServiceType::RDS).expect(k);
+            app.generic_jump_allowed(&t, v)
+        };
+        assert_eq!(allowed("  Source ARN", arn), source, "{status} source");
+        assert_eq!(allowed("  VPC", "vpc-0123456789abcdef0"), vpc, "{status} VPC");
+        assert!(allowed("  KMS Key", key), "{status} key");
+    }
+}
+
+/// What the answer leaves out reads as unknown, not as "unencrypted".
+#[test]
+fn a_bare_automated_backup_claims_nothing() {
+    use crate::aws::services::rds::{RdsAutomatedBackup, RdsAutomatedBackupDetailSection as S};
+    use crate::ui::widgets::details_pane::rds_automated_backup_section_lines;
+    let b = RdsAutomatedBackup::from_instance(
+        &aws_sdk_rds::types::DbInstanceAutomatedBackup::builder().status("retained").build(),
+    );
+    let rows = rds_automated_backup_section_lines(&b, S::Overview);
+    let row = |k: &str| rows.iter().find(|(rk, _)| rk.trim() == k).map(|(_, v)| v.as_str());
+    assert_eq!(row("Engine"), Some("—"));
+    assert_eq!(row("Encrypted"), Some("—"));
+}

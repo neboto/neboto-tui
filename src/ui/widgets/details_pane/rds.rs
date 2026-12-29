@@ -2046,7 +2046,7 @@ pub(super) fn render_rds_automated_backup_split(
     area: Rect,
     frame: &mut Frame,
 ) {
-    let subtitle = format!("{} {} · {}", b.engine, b.engine_version, b.status);
+    let subtitle = format!("{} · {}", b.engine_label(), b.status);
     render_simple_split(
         app,
         area,
@@ -2083,7 +2083,7 @@ pub fn rds_automated_backup_section_lines(
                 other => other.to_string(),
             };
             rows.push(("Status".to_string(), status));
-            rows.push(("Engine".to_string(), format!("{} {}", b.engine, b.engine_version)));
+            rows.push(("Engine".to_string(), b.engine_label()));
             rows.push((String::new(), String::new()));
             // What people open it for: how far back can it restore?
             rows.push(("Restore Window".to_string(), String::new()));
@@ -2121,7 +2121,12 @@ pub fn rds_automated_backup_section_lines(
             }
             rows.push((
                 "  Encrypted".to_string(),
-                if b.encrypted { "✓ yes".to_string() } else { "✗ no".to_string() },
+                match b.encrypted {
+                    Some(true) => "✓ yes",
+                    Some(false) => "✗ no",
+                    None => "—",
+                }
+                .to_string(),
             ));
             if let Some(k) = &b.kms_key_id {
                 rows.push(("  KMS Key".to_string(), k.clone()));

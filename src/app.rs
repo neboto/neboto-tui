@@ -25186,7 +25186,8 @@ impl App {
     /// Whether a target the generic id/ARN classifier found is worth
     /// offering on the row: not the resource on screen, and not an endpoint
     /// in a consumer's account (an endpoint service's connections) — those
-    /// ids are only jumpable when the endpoint is one of the loaded rows.
+    /// ids are only jumpable when the endpoint is one of the loaded rows —
+    /// nor what an RDS automated backup's source left behind.
     pub(crate) fn generic_jump_allowed(&self, t: &JumpTarget, value: &str) -> bool {
         if self.names_selected_resource(&t.id) || self.names_selected_resource(value.trim()) {
             return false;
@@ -25197,7 +25198,9 @@ impl App {
         if on_endpoint_service && t.id.starts_with("vpce-") && !t.id.starts_with("vpce-svc-") {
             return self.resources.iter().any(|r| r.id() == t.id);
         }
-        true
+        self.get_selected_resource()
+            .and_then(|r| r.as_any().downcast_ref::<crate::aws::services::rds::RdsAutomatedBackup>())
+            .is_none_or(|b| b.jump_can_land(t.service))
     }
 
     fn trigger_jump(

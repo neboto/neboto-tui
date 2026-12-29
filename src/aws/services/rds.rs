@@ -2167,8 +2167,10 @@ pub struct RdsAutomatedBackup {
     pub retention_days: Option<i32>,
     pub allocated_storage: Option<i32>,
     pub storage_type: Option<String>,
-    pub encrypted: bool,
+    /// `None` when the answer doesn't say — not the same as unencrypted.
+    pub encrypted: Option<bool>,
     pub kms_key_id: Option<String>,
+    /// The source database's VPC: for `replicating`, one in another Region.
     pub vpc_id: Option<String>,
     pub port: Option<i32>,
     pub source_created: Option<String>,
@@ -2200,7 +2202,7 @@ impl RdsAutomatedBackup {
             retention_days: b.backup_retention_period(),
             allocated_storage: b.allocated_storage(),
             storage_type: b.storage_type().map(str::to_string),
-            encrypted: b.encrypted().unwrap_or(false),
+            encrypted: b.encrypted(),
             kms_key_id: b.kms_key_id().map(str::to_string),
             vpc_id: b.vpc_id().map(str::to_string),
             port: b.port(),
@@ -2227,7 +2229,7 @@ impl RdsAutomatedBackup {
             retention_days: b.backup_retention_period(),
             allocated_storage: b.allocated_storage(),
             storage_type: b.storage_type().map(str::to_string),
-            encrypted: b.storage_encrypted().unwrap_or(false),
+            encrypted: b.storage_encrypted(),
             kms_key_id: b.kms_key_id().map(str::to_string),
             vpc_id: b.vpc_id().map(str::to_string),
             port: b.port(),
@@ -2243,6 +2245,25 @@ impl RdsAutomatedBackup {
     /// is on that database's pane already.
     pub fn is_restore_source(&self) -> bool {
         matches!(self.status.as_str(), "retained" | "replicating")
+    }
+
+    /// `postgres 16.3`, or `—` when the answer names no engine.
+    pub fn engine_label(&self) -> String {
+        match format!("{} {}", self.engine, self.engine_version).trim() {
+            "" => "—".to_string(),
+            s => s.to_string(),
+        }
+    }
+
+    /// Whether a jump from this pane into `service` can land. A retained
+    /// backup's database is deleted (one of that name now is a different
+    /// one), and a replicated backup's VPC is in the source's Region.
+    pub fn jump_can_land(&self, service: ServiceType) -> bool {
+        match self.status.as_str() {
+            "retained" => service != ServiceType::RDS,
+            "replicating" => service != ServiceType::VPC,
+            _ => true,
+        }
     }
 }
 
@@ -2328,7 +2349,7 @@ impl Resource for RdsAutomatedBackup {
             ("Automated Backup ARN".to_string(), self.arn.clone()),
             (if self.is_cluster { "Source Cluster" } else { "Source DB" }.to_string(), self.source.clone()),
             ("Status".to_string(), self.status.clone()),
-            ("Engine".to_string(), format!("{} {}", self.engine, self.engine_version)),
+            ("Engine".to_string(), self.engine_label()),
         ]
     }
 

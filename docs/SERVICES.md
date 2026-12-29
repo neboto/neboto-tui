@@ -4303,6 +4303,10 @@ automated snapshots, because a retained backup is often the only copy.
 A live instance's cross-Region replication comes free on
 `DescribeDBInstances` (`DBInstanceAutomatedBackupsReplications`; the
 region is the ARN's fourth field) and shows as `Replicated To`.
+Two rows on a backup's pane name things a jump can't reach, so
+`jump_can_land` refuses them: a retained backup's `Source ARN` (deleted; a
+database of that name now is a different one) and a replicating one's `VPC`
+(it's in the source's Region, and a VPC id carries no Region to follow).
 
 **Event subscriptions** (key 9): account-level, so a tab rather than a
 section on any database. Red when `status` is `no-permission` (the topic's
