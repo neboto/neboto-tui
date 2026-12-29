@@ -1,0 +1,4 @@
+{
+  "DeliveryStreamNames": ["orders-to-snowflake"],
+  "HasMoreDeliveryStreams": false
+}

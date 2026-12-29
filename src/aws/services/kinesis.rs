@@ -62,18 +62,15 @@ impl AwsService for KinesisService {
         // ListStreams (paginated) → stream names. Error-tolerant: a failure here
         // records the error but still lets Firehose load.
         let mut names: Vec<String> = Vec::new();
+        let mut streams_error: Option<String> = None;
         let mut paginator = self.client.list_streams().into_paginator().send();
         while let Some(page) = paginator.next().await {
             match page {
                 Ok(p) => names.extend(p.stream_names().iter().cloned()),
                 Err(e) => {
-                    let _ = event_tx.send(Event::ResourceLoadWarning {
-                        service: service_type,
-                        warning: format!(
-                            "Kinesis streams: {}",
-                            crate::error::sdk_error_message(&e)
-                        ),
-                    });
+                    let warning = format!("Kinesis streams: {}", crate::error::sdk_error_message(&e));
+                    streams_error = Some(warning.clone());
+                    let _ = event_tx.send(Event::ResourceLoadWarning { service: service_type, warning });
                     break;
                 }
             }
@@ -138,13 +135,17 @@ impl AwsService for KinesisService {
                     }
                 }
                 Err(e) => {
-                    let _ = event_tx.send(Event::ResourceLoadWarning {
-                        service: service_type,
-                        warning: format!(
-                            "Firehose delivery streams: {}",
-                            crate::error::sdk_error_message(&e)
-                        ),
-                    });
+                    let warning = format!("Firehose delivery streams: {}", crate::error::sdk_error_message(&e));
+                    // Neither list answered: a failed load, not an empty
+                    // one — `@audit` would read the empty list as clean.
+                    if let (Some(streams), 0, true) = (&streams_error, total, fh_names.is_empty()) {
+                        let _ = event_tx.send(Event::ResourceLoadError {
+                            service: service_type,
+                            error: format!("{streams} · {warning}"),
+                        });
+                        return Ok(());
+                    }
+                    let _ = event_tx.send(Event::ResourceLoadWarning { service: service_type, warning });
                     fh_list_ok = false;
                     break;
                 }
@@ -152,8 +153,10 @@ impl AwsService for KinesisService {
         }
 
         if fh_list_ok && !fh_names.is_empty() {
-            // DescribeDeliveryStream per stream, bounded concurrency.
-            let fh_streams: Vec<FirehoseStream> = stream::iter(fh_names)
+            // DescribeDeliveryStream per stream, bounded concurrency. A stream
+            // that can't be described is counted and warned about: dropped
+            // silently, `@audit` would read clean without having looked.
+            let described: Vec<std::result::Result<FirehoseStream, String>> = stream::iter(fh_names)
                 .map(|name| {
                     let client = self.firehose.clone();
                     async move {
@@ -162,15 +165,23 @@ impl AwsService for KinesisService {
                             .delivery_stream_name(&name)
                             .send()
                             .await
-                            .ok()
-                            .and_then(|r| r.delivery_stream_description().cloned())
-                            .map(|d| FirehoseStream::from_sdk(&d))
+                            .map_err(|e| crate::error::sdk_error_message(&e))?
+                            .delivery_stream_description()
+                            .map(FirehoseStream::from_sdk)
+                            .ok_or_else(|| format!("{name}: empty description"))
                     }
                 })
                 .buffer_unordered(8)
-                .filter_map(|s| async move { s })
                 .collect()
                 .await;
+            let (ok, failed): (Vec<_>, Vec<_>) = described.into_iter().partition(|r| r.is_ok());
+            let fh_streams: Vec<FirehoseStream> = ok.into_iter().flatten().collect();
+            if let Some(Err(first)) = failed.first() {
+                let _ = event_tx.send(Event::ResourceLoadWarning {
+                    service: service_type,
+                    warning: format!("Firehose: {} stream(s) not described: {first}", failed.len()),
+                });
+            }
 
             total += fh_streams.len();
             let batch: Vec<Box<dyn Resource>> = fh_streams
@@ -823,7 +834,7 @@ fn parse_destination(d: &aws_sdk_firehose::types::DestinationDescription) -> Fir
         out.log_group = g;
         out.log_stream = s;
     } else if d.snowflake_destination_description().is_some() {
-        out.kind = "Snowflake".to_string();
+        out.kind = SNOWFLAKE.to_string();
     } else if d.iceberg_destination_description().is_some() {
         out.kind = "Apache Iceberg".to_string();
     } else if let Some(es) = d.elasticsearch_destination_description() {
@@ -841,6 +852,27 @@ fn parse_destination(d: &aws_sdk_firehose::types::DestinationDescription) -> Fir
     }
 
     out
+}
+
+/// `FirehoseDestination::kind` of a Snowflake destination.
+const SNOWFLAKE: &str = "Snowflake";
+
+/// AWS's notice and migration guide for the Snowflake destination.
+pub const SNOWFLAKE_EOS_URL: &str =
+    "https://docs.aws.amazon.com/firehose/latest/dev/firehose-snowflake-end-of-support.html";
+
+/// The last day Firehose supports a Snowflake destination (#469). New
+/// customers lose it earlier, on 2027-01-14, which no existing stream feels.
+pub fn snowflake_support_ends() -> chrono::NaiveDate {
+    chrono::NaiveDate::from_ymd_opt(2027, 12, 15).expect("a real date")
+}
+
+impl FirehoseStream {
+    /// The day support for this stream's destination ends, if AWS has
+    /// announced one.
+    pub fn destination_support_ends(&self) -> Option<chrono::NaiveDate> {
+        (self.dest.kind == SNOWFLAKE).then(snowflake_support_ends)
+    }
 }
 
 crate::sections! {
@@ -981,6 +1013,21 @@ mod firehose_tests {
                 .build()
                 .unwrap(),
         )
+    }
+
+    #[test]
+    fn only_a_snowflake_destination_has_an_end_of_support_date() {
+        let dest = |b: t::builders::DestinationDescriptionBuilder| b.destination_id("d-1").build().unwrap();
+        let snow = dest(
+            t::DestinationDescription::builder()
+                .snowflake_destination_description(t::SnowflakeDestinationDescription::builder().build()),
+        );
+        assert_eq!(stream(None, snow).destination_support_ends().unwrap().to_string(), "2027-12-15");
+        let iceberg = dest(
+            t::DestinationDescription::builder()
+                .iceberg_destination_description(t::IcebergDestinationDescription::builder().build()),
+        );
+        assert_eq!(stream(None, iceberg).destination_support_ends(), None);
     }
 
     #[test]

@@ -73,7 +73,7 @@ events / template / drift, ECS deployments, …). Up to 50 ids per call.
 
 ## `audit` — security findings
 
-`neboto audit -o json` loads EC2, RDS, S3, EKS, IAM, KMS and API Portal, reads a few
+`neboto audit -o json` loads EC2, RDS, S3, EKS, IAM, KMS, API Portal and Kinesis, reads a few
 account facts and capped per-resource settings, then runs neboto's built-in
 checks. Examples: security groups open to `0.0.0.0/0` (high on admin and
 database ports), public RDS, unencrypted EBS and RDS, IMDSv1, public AMIs,
@@ -81,7 +81,8 @@ the S3 public access block (bucket and account), root MFA and keys, the
 password policy, CloudTrail / Config / GuardDuty / Access Analyzer being off,
 KMS rotation, IAM users with a console password but no MFA, old access keys,
 public or shared snapshots, public shadow APIs without WAF and zombie APIs
-(API Portal), and Access Analyzer's public findings.
+(API Portal), Firehose streams delivering to Snowflake (support ends
+2027-12-15), and Access Analyzer's public findings.
 
 - Each resource finding names its `service` and `resource_id`, so `neboto get`
   on that pair gives the full detail. Account-level findings (GuardDuty off,

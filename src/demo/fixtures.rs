@@ -354,6 +354,10 @@ pub static FIXTURES: &[Fixture] = &[
     fx!("autoscaling", "DescribeInstanceRefreshes", "DescribeInstanceRefreshes.xml"),
     fx!("autoscaling", "DescribeNotificationConfigurations", "DescribeNotificationConfigurations.xml"),
     fx!("rds", "DescribeEvents", "DescribeEvents.xml"),
+    // #469: one Firehose stream still delivering to Snowflake, whose support
+    // ends 2027-12-15 (`@audit` firehose-snowflake-eos).
+    fx!("firehose", "ListDeliveryStreams", "ListDeliveryStreams.json"),
+    fx!("firehose", "DescribeDeliveryStream", when ["orders-to-snowflake"], "DescribeDeliveryStream-orders-to-snowflake.json"),
     // #438: orders-db is on paid Extended Support (MySQL 8.0), analytics-pg's
     // standard support ends in ~45 days (the `@audit` low-severity case).
     fx!("rds", "DescribeDBInstances", "DescribeDBInstances.xml"),

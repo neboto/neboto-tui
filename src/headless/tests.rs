@@ -249,6 +249,11 @@ async fn audit_loads_its_sources_and_reports_worst_first() {
     assert!(found.contains(&("low", "sg-open-world", "storefront-alb-sg")), "{found:?}");
     assert!(found.contains(&("medium", "ec2-imdsv1", "web-2")), "{found:?}");
     assert!(found.contains(&("high", "iam-oidc-trust-open", "ci-preview-deploy")), "{found:?}");
+    // No severity: it rises with the real date (#469).
+    assert!(
+        found.iter().any(|f| (f.1, f.2) == ("firehose-snowflake-eos", "orders-to-snowflake")),
+        "{found:?}"
+    );
     // Account facts and per-resource reads (#206) ran too.
     assert!(found.contains(&("medium", "iam-access-key-old", "deploy-bot")), "{found:?}");
     assert!(found.contains(&("medium", "guardduty-off", "GuardDuty (us-east-1)")), "{found:?}");

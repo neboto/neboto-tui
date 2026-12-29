@@ -16,6 +16,7 @@ Kinesis moves streaming data. Data Streams hold records for consumers to read, i
 - A data stream pane shows Overview, Consumers and Tags.
 - A Firehose pane has Overview, Destination, Processing and Tags. It shows the source, the destination, any data format conversion, dynamic partitioning and the Lambda transforms. The failure reason shows when the stream is in a failed state.
 - ARNs for the source, destination bucket and transform Lambda are jumpable.
+- A stream that delivers to Snowflake shows when support ends: AWS retires that destination on December 15, 2027. **@audit** lists every such stream in the region.
 - **t** tails the Firehose error log group. **m** charts delivery metrics, including data freshness.
 - Records are never read from a stream.
 

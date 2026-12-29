@@ -29548,6 +29548,7 @@ impl App {
                 return crate::ui::widgets::details_pane::firehose_section_lines(
                     s,
                     crate::aws::services::kinesis::FirehoseDetailSection::from_index(self.detail_section_idx),
+                    chrono::Utc::now().date_naive(),
                     self.lazy.firehose_tags.get(&s.name),
                 );
             }
