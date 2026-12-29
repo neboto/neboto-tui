@@ -16,6 +16,7 @@ pub fn render_ecs_tabs(app: &App, area: Rect, frame: &mut Frame) {
         ('2', "Services", v == EcsView::Services),
         ('3', "Task Definitions", v == EcsView::TaskDefinitions),
         ('4', "Tasks", v == EcsView::Tasks),
+        ('5', "Daemons", v == EcsView::Daemons),
     ];
     let mut spans = subtab_bar_spans(app, area, &tabs);
 

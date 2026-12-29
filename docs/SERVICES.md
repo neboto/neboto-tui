@@ -838,7 +838,13 @@ the service you're touching.
   same-named repo in another region or account never matches; task
   definitions only once their details have been opened —
   their image refs are tags, so they match current tags only. The section
-  states its coverage so an empty list never reads as "unused").
+  states its coverage so an empty list never reads as "unused"). Below
+  that, Used By's hook asks Inspector (`GetClustersForImage`, #408) for every
+  ECS / EKS cluster it has seen running the image — account-wide, EKS
+  included, with running/stopped counts. Its filter is the image's
+  Inspector resource id, `<arn prefix>ecr:<region>:<registry>:repository/<repo>/<digest>`,
+  built with the partition's prefix. Without Inspector's ECR scanning it
+  errors inline with a note; the ECS rows above still stand.
   **Digest drift (#156)**: a running task's pulled digest that is
   **untagged** (a re-pushed mutable tag moved on — an untagged-expiry rule
   can now delete it) or **missing** from its repo (the next placement fails
@@ -3692,7 +3698,7 @@ the service you're touching.
   `associatedStandards` value and the control's already-trimmed one
   resolve). Those two labels are load-bearing — keep the rows' key text in
   step with the table. No CloudWatch namespace → no `m`.
-- **Inspector** (`@inspector`) — sub-tabs Findings / By Resource / Coverage.
+- **Inspector** (`@inspector`) — sub-tabs Findings / By Resource / Coverage / Filters / Accounts / CIS.
   "By Resource" aggregates all findings into one row per scanned resource;
   `Enter` on a finding's header jumps to that finding in the Findings sub-tab
   (`arn_for_header`; headers get a ` #N` suffix on repeats so two findings
@@ -3718,8 +3724,26 @@ the service you're touching.
     (key 5, `ListMembers` with `only_associated(false)`) is administrator-only;
     a not-the-administrator answer is recognised by its wording
     (`is_not_admin_error`) and stays silent, the tab's empty state explains it.
-    EPSS / exploit-observed are already on the finding from `ListFindings`
-    (`epss`, `exploitabilityDetails`), so `BatchGetFindingDetails` was not added.
+    The tab's label is **Accounts** (the view is still `InspectorView::Members`,
+    the type still `Inspector Member`): `BatchGetAccountStatus` with no ids
+    answers for the caller, which is the first row (`(this account)`), then
+    members are asked 10 ids per call; each row lists every `ResourceState`
+    scan type. A not-the-administrator `ListMembers` puts a note on the
+    caller's row instead of a warning.
+  - **Threat Intel** (#408) is `BatchGetFindingDetails` for one finding, on
+    the Overview's and its own section's hook, CVE findings only. EPSS and
+    the last exploit time were already on `ListFindings`, which is why it
+    was skipped at first — but only this call returns **CISA KEV** (added,
+    due, required action), exploit first/last seen, TTPs, tools and
+    evidence. `FINDING_DETAILS_NOT_FOUND` is `None`: "Inspector has no
+    threat intel", never "not on KEV" (it answers that for Log4Shell too).
+  - **CIS** (key 6, `Inspector CIS Scan|Inspector CIS Configuration`):
+    configurations (`ListCisScanConfigurations`) then the newest 50 scans
+    (`ListCisScans`, `SCAN_START_DATE` desc); each phase warns on failure. A
+    COMPLETED scan with failed checks reads as a warning. A scan's Checks is
+    `ListCisScanResultsAggregatedByChecks` (failed first, cap 300), and the
+    Overview previews the failing ones. `GetCisScanReport` isn't called: it
+    returns a download URL.
   - `e` (raw) is the whole finding as API-shaped camelCase JSON (`raw_json`),
     hand-built because the SDK type isn't `Serialize` — add new SDK fields
     there too.
@@ -4283,6 +4307,49 @@ Tasks sub-tab has an `f` status filter (All/Running/Stopped).
 `EcsServiceInfo::state()` reflects rollout health (FAILED→red, IN_PROGRESS→yellow);
 past that, an ACTIVE service at 0/0 is `ResourceState::Idle` (muted `◌`,
 label `scaled to 0`, sorted next to stopped) — not a healthy green row.
+
+**Express Mode services** are ordinary rows in `ListServices` /
+`DescribeServices`; `resourceManagementType = ECS` is the only marker
+(`CUSTOMER` or absent means a standard service). There is no list call
+for them. Such a service gets `ECS_EXPRESS_SERVICE_SECTIONS` — the
+standard table plus `Express` at index 8, on the CloudFormation
+deleted-stack precedent of choosing the table per instance. The renderer
+reads indices 0–7 through `EcsServiceDetailSection` and only 8 as
+Express, so **the first eight entries must stay identical to
+`ECS_SERVICE_SECTIONS`** (`express_sections_extend_the_standard_table`).
+The Overview carries the same `DescribeExpressGatewayService` hook so it
+can show the endpoint. `C` copies `describe-express-gateway-service` for
+these. Two `activeConfigurations` while a deployment runs: the newest is
+"current". Container secrets are shown as their `valueFrom` reference.
+
+**Daemons** (key 5, Managed Daemons — Managed Instances capacity
+providers only): `ListDaemons` needs a cluster (it otherwise means the
+`default` cluster), so phase 5 loops the clusters already listed, then
+`DescribeDaemon` + `ListTagsForResource` per daemon (`buffered(5)`, 100 per
+cluster). `DaemonDetail` carries no tags, hence the tag call; failed tag
+calls are summed into one load warning. A list that is short (past the cap,
+or a daemon that couldn't be described) also warns: the hidden daemon can be
+the one missing from instances. The same error from several clusters (a
+denied `ecs:ListDaemons`) is one warning, not one per cluster.
+Mid-deployment both current revisions name the same capacity provider, so
+the Overview sums them. A daemon is yellow **missing on
+N** when `totalWithoutDaemonCount > 0` — instances of its capacity
+providers running without the daemon task (a non-critical daemon that
+failed leaves the instance in service), which is the number that matters.
+The daemon's name is the ARN's last segment; `DescribeDaemon` returns no
+name field. Revisions (`DescribeDaemonRevisions`, ≤ 20 ARNs) is one lazy
+fetch that also calls `DescribeDaemonTaskDefinition` per revision; a
+failure there keeps the revision and says only its definition's name is
+shown. Daemon task definitions are their own resource, not in the Task
+Definitions tab.
+
+**Daemon metrics** (`m`): AWS publishes them under the *service*
+metrics' dimensions — `AWS/ECS`, `ClusterName` + `ServiceName` =
+`daemon:<name>` — not a daemon dimension of their own. Only
+`CPUUtilization` and `MemoryUtilization`, each a percentage of the daemon
+task definition's size. Both are charted twice: Average (across the
+daemon's tasks) and Maximum (the hottest single task, which an average
+over many instances hides).
 
 ## AWS Backup
 
