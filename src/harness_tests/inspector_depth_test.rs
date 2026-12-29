@@ -52,7 +52,7 @@ async fn a_kev_finding_says_so_on_the_overview_and_in_threat_intel() {
 
     app.lazy.insp_threat_intel.apply(
         arn.clone(),
-        Ok(InspThreatIntel {
+        Ok(Some(InspThreatIntel {
             cisa_added: Some("2024-04-01 00:00 UTC".into()),
             cisa_due: Some("2024-04-22 00:00 UTC".into()),
             cisa_action: "Apply mitigations per vendor instructions".into(),
@@ -60,7 +60,7 @@ async fn a_kev_finding_says_so_on_the_overview_and_in_threat_intel() {
             ttps: vec!["T1190".into()],
             evidence: vec![("Exploit".into(), "Public PoC".into(), "HIGH".into())],
             ..Default::default()
-        }),
+        })),
     );
     let body = app.get_detail_lines();
     assert!(has(&body, "CISA KEV", "⚠ known exploited · remediation due 2024-04-22 00:00 UTC"), "{body:#?}");
@@ -73,10 +73,18 @@ async fn a_kev_finding_says_so_on_the_overview_and_in_threat_intel() {
     assert!(has(&body, "Exploit", "HIGH · Public PoC"), "{body:#?}");
 
     // Not listed reads as such, not as an empty section.
-    app.lazy.insp_threat_intel.apply(arn, Ok(InspThreatIntel::default()));
+    app.lazy.insp_threat_intel.apply(arn.clone(), Ok(Some(InspThreatIntel::default())));
     let body = app.get_detail_lines();
     assert!(has(&body, "", "Not on CISA's Known Exploited Vulnerabilities catalogue"), "{body:#?}");
     assert!(has(&body, "", "None observed"), "{body:#?}");
+
+    // No details is not "not listed": Log4Shell answers this way as well.
+    app.lazy.insp_threat_intel.apply(arn, Ok(None));
+    let body = app.get_detail_lines();
+    assert!(!body.iter().any(|(_, v)| v.contains("Not on CISA")), "{body:#?}");
+    app.detail_section_idx = InspFindingDetailSection::Overview as usize;
+    let body = app.get_detail_lines();
+    assert!(has(&body, "CISA KEV", "— Inspector has no threat intel for this finding"), "{body:#?}");
 }
 
 #[tokio::test]
@@ -122,6 +130,17 @@ async fn a_cis_scan_lists_failing_checks_first() {
     let body = app.get_detail_lines();
     let order: Vec<&str> = body.iter().map(|(k, _)| k.as_str()).filter(|k| k.ends_with(')')).collect();
     assert_eq!(order, ["Failing (1)", "Passing (1)", "Skipped (1)"], "{body:#?}");
+}
+
+#[tokio::test]
+async fn a_cis_scan_without_results_never_reads_as_passing() {
+    let s = InspCisScan { status: "IN_PROGRESS".into(), failed: None, total: None, ..scan() };
+    let arn = s.arn.clone();
+    let (mut app, _) = open(ServiceType::Inspector, Box::new(s), InspCisScanDetailSection::Overview as usize).await;
+    app.lazy.insp_cis_checks.apply(arn, Ok((Vec::new(), false)));
+    let body = app.get_detail_lines();
+    assert!(has(&body, "", "No check results for this scan"), "{body:#?}");
+    assert!(!has(&body, "", "None"), "{body:#?}");
 }
 
 #[tokio::test]

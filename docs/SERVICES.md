@@ -3727,7 +3727,8 @@ the service you're touching.
     the last exploit time were already on `ListFindings`, which is why it
     was skipped at first — but only this call returns **CISA KEV** (added,
     due, required action), exploit first/last seen, TTPs, tools and
-    evidence. `FINDING_DETAILS_NOT_FOUND` is "nothing known", not an error.
+    evidence. `FINDING_DETAILS_NOT_FOUND` is `None`: "Inspector has no
+    threat intel", never "not on KEV" (it answers that for Log4Shell too).
   - **CIS** (key 6, `Inspector CIS Scan|Inspector CIS Configuration`):
     configurations (`ListCisScanConfigurations`) then the newest 50 scans
     (`ListCisScans`, `SCAN_START_DATE` desc); each phase warns on failure. A

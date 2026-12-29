@@ -901,8 +901,8 @@ pub struct LazyStore {
     pub ecr_image_findings: LazyMap<crate::aws::services::ecr::EcrScanFindings>,
     /// The ECS / EKS clusters Inspector sees running an image (Used By), keyed by image key.
     pub ecr_image_clusters: LazyMap<Vec<crate::aws::services::inspector::InspImageCluster>>,
-    /// A finding's `BatchGetFindingDetails` threat intel, keyed by finding ARN.
-    pub insp_threat_intel: LazyMap<crate::aws::services::inspector::InspThreatIntel>,
+    /// A finding's `BatchGetFindingDetails` threat intel (`None`: Inspector has none), keyed by finding ARN.
+    pub insp_threat_intel: LazyMap<Option<crate::aws::services::inspector::InspThreatIntel>>,
     /// A CIS scan's checks (failed first) and whether more existed, keyed by scan ARN.
     pub insp_cis_checks: LazyMap<(Vec<crate::aws::services::inspector::InspCisCheck>, bool)>,
     /// A user pool's app clients, keyed by pool id.

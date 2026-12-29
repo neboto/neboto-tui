@@ -76,7 +76,7 @@ pub(super) fn render_insp_finding_split(app: &App, finding: &InspFinding, area: 
 pub fn insp_finding_section_lines(
     finding: &InspFinding,
     section: InspFindingDetailSection,
-    intel: Option<&crate::lazy::Lazy<crate::aws::services::inspector::InspThreatIntel>>,
+    intel: Option<&crate::lazy::Lazy<Option<crate::aws::services::inspector::InspThreatIntel>>>,
 ) -> Vec<(String, String)> {
     match section {
         InspFindingDetailSection::ThreatIntel => insp_threat_intel_lines(finding, intel),
@@ -221,22 +221,23 @@ pub fn insp_finding_section_lines(
 // ── Threat intel (BatchGetFindingDetails) ────────────────────────────────────
 
 /// The Overview's one-line CISA KEV answer.
-fn kev_summary(intel: Option<&crate::lazy::Lazy<crate::aws::services::inspector::InspThreatIntel>>) -> String {
+fn kev_summary(intel: Option<&crate::lazy::Lazy<Option<crate::aws::services::inspector::InspThreatIntel>>>) -> String {
     use crate::lazy::Lazy;
     match intel {
         None | Some(Lazy::Loading) => "…".to_string(),
         Some(Lazy::Error(e)) => format!("⚠ {e}"),
-        Some(Lazy::Loaded(t)) if t.in_kev() => match &t.cisa_due {
+        Some(Lazy::Loaded(None)) => "— Inspector has no threat intel for this finding".to_string(),
+        Some(Lazy::Loaded(Some(t))) if t.in_kev() => match &t.cisa_due {
             Some(due) => format!("⚠ known exploited · remediation due {due}"),
             None => "⚠ known exploited".to_string(),
         },
-        Some(Lazy::Loaded(_)) => "not listed".to_string(),
+        Some(Lazy::Loaded(Some(_))) => "not listed".to_string(),
     }
 }
 
 fn insp_threat_intel_lines(
     finding: &InspFinding,
-    intel: Option<&crate::lazy::Lazy<crate::aws::services::inspector::InspThreatIntel>>,
+    intel: Option<&crate::lazy::Lazy<Option<crate::aws::services::inspector::InspThreatIntel>>>,
 ) -> Vec<(String, String)> {
     use crate::lazy::Lazy;
     if finding.cve.is_empty() {
@@ -245,7 +246,13 @@ fn insp_threat_intel_lines(
     let t = match intel {
         None | Some(Lazy::Loading) => return vec![("Threat intel".to_string(), "Loading…".to_string())],
         Some(Lazy::Error(e)) => return error_rows(e),
-        Some(Lazy::Loaded(t)) => t,
+        Some(Lazy::Loaded(None)) => {
+            return vec![
+                (String::new(), "Inspector has no threat intel for this finding".to_string()),
+                (String::new(), "· that says nothing about CISA KEV — check the CVE there".to_string()),
+            ];
+        }
+        Some(Lazy::Loaded(Some(t))) => t,
     };
     let mut rows = vec![("CISA KEV".to_string(), String::new())];
     if t.in_kev() {
@@ -388,7 +395,7 @@ pub fn insp_cis_scan_section_lines(
                 rows.push(("Account".to_string(), a.clone()));
             }
             if scan.target_accounts.len() > 8 {
-                rows.push((String::new(), format!("· {} more", scan.target_accounts.len() - 8)));
+                rows.push((String::new(), format!("· {} more — listed on the scan's configuration", scan.target_accounts.len() - 8)));
             }
             rows.push((String::new(), String::new()));
             rows.push(("Failing checks".to_string(), String::new()));
@@ -397,7 +404,10 @@ pub fn insp_cis_scan_section_lines(
                 Some(Lazy::Error(e)) => rows.extend(error_rows(e)),
                 Some(Lazy::Loaded((list, _))) => {
                     let failing: Vec<_> = list.iter().filter(|c| c.failed > 0).collect();
-                    if failing.is_empty() {
+                    if list.is_empty() {
+                        // In progress, failed, cancelled: no results isn't a pass.
+                        rows.push((String::new(), "No check results for this scan".to_string()));
+                    } else if failing.is_empty() {
                         rows.push((String::new(), "None".to_string()));
                     }
                     for c in failing.iter().take(8) {

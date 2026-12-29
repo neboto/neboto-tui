@@ -1613,9 +1613,10 @@ impl InspThreatIntel {
     }
 }
 
-/// One finding's threat intel. A finding AWS has no detail for comes back in
-/// `errors`, which is reported as the reason.
-pub async fn fetch_insp_threat_intel(client: InspClient, arn: String) -> std::result::Result<InspThreatIntel, String> {
+/// One finding's threat intel; `None` when Inspector holds no details for it
+/// (`FINDING_DETAILS_NOT_FOUND`). That is not "not on KEV": Log4Shell comes
+/// back this way too, so the two must never render alike.
+pub async fn fetch_insp_threat_intel(client: InspClient, arn: String) -> std::result::Result<Option<InspThreatIntel>, String> {
     let out = client
         .batch_get_finding_details()
         .finding_arns(&arn)
@@ -1623,12 +1624,12 @@ pub async fn fetch_insp_threat_intel(client: InspClient, arn: String) -> std::re
         .await
         .map_err(|e| crate::error::sdk_error_message(&e))?;
     if let Some(d) = out.finding_details().iter().find(|d| d.finding_arn() == Some(arn.as_str())).or(out.finding_details().first()) {
-        return Ok(InspThreatIntel::from_sdk(d));
+        return Ok(Some(InspThreatIntel::from_sdk(d)));
     }
     match out.errors().first() {
-        Some(e) if e.error_code().as_str() == "FINDING_DETAILS_NOT_FOUND" => Ok(InspThreatIntel::default()),
+        Some(e) if e.error_code().as_str() == "FINDING_DETAILS_NOT_FOUND" => Ok(None),
         Some(e) => Err(format!("{}: {}", e.error_code().as_str(), e.error_message())),
-        None => Ok(InspThreatIntel::default()),
+        None => Ok(None),
     }
 }
 
@@ -1899,7 +1900,8 @@ impl Resource for InspCisConfig {
         if self.target_accounts.is_empty() {
             rows.push((String::new(), "—".to_string()));
         }
-        push_capped(&mut rows, "Account", &self.target_accounts);
+        // The whole list: a scan's Overview preview points here for the rest.
+        rows.extend(self.target_accounts.iter().map(|a| ("Account".to_string(), a.clone())));
         rows
     }
     fn console_url(&self, region: &str) -> Option<String> {
