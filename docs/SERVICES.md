@@ -3767,7 +3767,8 @@ the service you're touching.
     the account-wide lists. An environment is sent *after* its lists, because
     its row carries whether they were read (`Listed`): a denied
     `ListCodeIssues` must not read as "no issues". Caps are **per environment**
-    (`MAX_ISSUES`, `MAX_FINDINGS`) so its counts can say they're partial.
+    (`MAX_ISSUES`, `MAX_FINDINGS`) so its counts can say they're partial;
+    the load warns too, since the Issues tab can't show it.
     Fatal only when every phase fails; one failure in N environments is one
     warning.
   - **`COMPLETED` on an issue means Continuum finished processing**, not that
@@ -3798,6 +3799,10 @@ the service you're touching.
   - AWS Security Agent (`securityagent:`) is the same pentest engine with
     separate data; its pentests don't list here. Agent discovery ("shadow
     agents") has no read API.
+  - A policy rule's id is a flush row with its conditions indented under it:
+    JSON output nests them per rule only in that shape.
+  - To test decisions on the AWS Emulator, use `http://emu.localhost:4566` as
+    the endpoint: `data-emu.localhost` resolves, `data-localhost` doesn't.
   - Row values that are a listed Continuum id jump
     (`continuum_row_jump_target`); ARNs go through `arn_jump_target`.
 - **WorkSpaces** (`@workspaces`, #467) — sub-tabs WorkSpaces / Directories /

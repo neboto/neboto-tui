@@ -601,12 +601,14 @@ fn policy_overview(p: &ContinuumPolicy, state: Option<&Lazy<ContinuumPolicyDetai
             "AUDIT" => "AUDIT: only records a package when",
             other => other,
         };
-        rows.push(kv(&format!("  {}", r.id), effect));
+        // The id flush and its conditions indented: JSON output nests them
+        // under their own rule only in that shape.
+        rows.push(kv(&r.id, effect));
         if r.conditions.is_empty() {
-            rows.push(note("    (no conditions given)"));
+            rows.push(kv("    (no conditions given)", ""));
         }
         for (n, c) in r.conditions.iter().enumerate() {
-            rows.push(note(format!("    {}{c}", if n == 0 { "" } else { "and " })));
+            rows.push(kv(&format!("    {}{c}", if n == 0 { "" } else { "and " }), ""));
         }
     }
     rows
@@ -694,7 +696,7 @@ fn pentest_overview(p: &ContinuumPentest, state: Option<&Lazy<ContinuumPentestDe
                 Some(r) => rows.push(kv("Latest Run", run_text(r))),
                 None => rows.push(kv("Latest Run", "never run")),
             }
-            if let Ok((f, more)) = &d.findings {
+            if let (Some(_), Ok((f, more))) = (ContinuumPentestDetail::findings_run(&d.runs), &d.findings) {
                 let n = severity_counts(f.iter().map(|x| x.risk.as_str()));
                 let n = if n.is_empty() { "none".to_string() } else { n };
                 rows.push(kv("Findings", format!("{n}{}", if *more { " (more not read)" } else { "" })));
@@ -726,14 +728,18 @@ fn pentest_findings(d: &ContinuumPentestDetail, cap: usize) -> Rows {
     };
     let mut rows = vec![header(format!("Findings of the run from {} ({})", run.created, words(&run.status)))];
     if found.is_empty() {
-        rows.push(note(if run.status == "COMPLETED" { "None" } else { "None so far" }));
+        rows.push(note(if matches!(run.status.as_str(), "COMPLETED" | "FAILED" | "STOPPED") {
+            "None"
+        } else {
+            "None so far"
+        }));
     }
     for f in found.iter().take(cap) {
         let risk = if f.risk.is_empty() { "unrated" } else { &f.risk };
         let facts: Vec<String> = [
             Some(words(&f.status)),
             f.risk_type.as_deref().map(words),
-            f.confidence.as_deref().map(|c| format!("{} confidence", words(c))),
+            f.confidence.as_deref().map(|c| format!("confidence: {}", words(c))),
             f.validation.as_deref().map(words),
         ]
         .into_iter()

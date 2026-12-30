@@ -208,6 +208,10 @@ impl ContinuumService {
             pentests.append(&mut l.pentests);
         }
         envs.extend(loaded.into_iter().map(|l| l.env));
+        let cut = |f: fn(&ContinuumEnvironment) -> &Listed| {
+            envs.iter().filter(|e| *f(e) == Listed::Read { more: true }).count()
+        };
+        let capped = [("Issues", MAX_ISSUES, cut(|e| &e.issues)), ("Findings", MAX_FINDINGS, cut(|e| &e.findings))];
         issues.sort_by(|a, b| {
             severity_rank(&a.severity).cmp(&severity_rank(&b.severity)).then(b.created_secs.cmp(&a.created_secs))
         });
@@ -222,6 +226,12 @@ impl ContinuumService {
         out.send(boxed(issues));
         out.send(boxed(findings));
         out.send(boxed(pentests));
+        for (what, cap, n) in capped {
+            if n > 0 {
+                let s = if n == 1 { "" } else { "s" };
+                out.warn(format!("{what}: only the first {cap} were read in {n} environment{s}"));
+            }
+        }
         let mut phases = vec![Phase::ok()];
         phases.extend(failed.into_iter().map(|((what, e), n)| {
             Phase::failed(what, if n > 1 { format!("{e} ({n} environments)") } else { e })
@@ -495,20 +505,34 @@ async fn list_collectors(client: &Client) -> Fetch<Vec<ContinuumCollector>> {
     let mut out = Vec::new();
     for c in resp.items() {
         let mut col = ContinuumCollector::from_sdk(c);
-        col.environments = collector_environments(client, &col.id).await;
+        col.environments = collector_environments(client, &col.id, &col.arn).await;
         out.push(col);
     }
     Ok(out)
 }
 
-async fn collector_environments(client: &Client, id: &str) -> Fetch<Vec<(String, String)>> {
+async fn collector_environments(client: &Client, id: &str, own: &str) -> Fetch<Vec<(String, String)>> {
     let (rows, _) = read_pages!(
         client.list_associated_environments().collector_id(id),
         associated_environments,
         usize::MAX,
-        |e| Some((e.name().to_string(), e.environment_id().to_string()))
+        |e| Some(collector_environment(e, own))
     );
     Ok(rows)
+}
+
+/// `(name, id)`, the name saying which account when it isn't the
+/// collector's own: a collector can feed several accounts, whose
+/// environments often share a name.
+pub fn collector_environment(e: &t::AssociatedEnvironment, collector_arn: &str) -> (String, String) {
+    let account = |arn: &str| arn.split(':').nth(4).unwrap_or_default().to_string();
+    let owner = account(e.environment_arn());
+    let name = if owner.is_empty() || owner == account(collector_arn) {
+        e.name().to_string()
+    } else {
+        format!("{} (account {owner})", e.name())
+    };
+    (name, e.environment_id().to_string())
 }
 
 // ── Environment ───────────────────────────────────────────────────────────────
@@ -1900,7 +1924,8 @@ pub struct ContinuumIntegration {
     pub kms_key: Option<String>,
     /// A GitLab token's expiry. `None` when it has none or isn't GitLab.
     pub token_expires_secs: Option<i64>,
-    pub token_rotates: bool,
+    /// `None` when the provider isn't GitLab.
+    pub token_rotates: Option<bool>,
     pub created: String,
     pub updated: String,
     pub tags: HashMap<String, String>,
@@ -1917,7 +1942,7 @@ impl ContinuumIntegration {
             role_arn: None,
             kms_key: text(i.kms_key_id()),
             token_expires_secs: None,
-            token_rotates: false,
+            token_rotates: None,
             created: when(i.created_at()),
             updated: when(i.updated_at()),
             tags: HashMap::new(),
@@ -1931,7 +1956,7 @@ impl ContinuumIntegration {
                 let label = if g.target_type().as_str() == "GROUP" { "Group" } else { "Project" };
                 out.provider.push(kv(label, g.target_path()));
                 out.token_expires_secs = g.expires_at().map(|d| d.secs());
-                out.token_rotates = g.token_rotation().as_str() == "AUTOMATIC";
+                out.token_rotates = Some(g.token_rotation().as_str() == "AUTOMATIC");
             }
             Some(t::ProviderDetails::S3(s)) => {
                 out.provider.push(kv("S3 Bucket", s.bucket()));
@@ -1948,7 +1973,7 @@ impl ContinuumIntegration {
         let left = self.token_expires_secs? - now_secs();
         if left <= 0 {
             Some("token expired")
-        } else if left < 30 * 86_400 && !self.token_rotates {
+        } else if left < 30 * 86_400 && self.token_rotates != Some(true) {
             Some("token expiring")
         } else {
             None
@@ -1991,8 +2016,9 @@ impl Resource for ContinuumIntegration {
         if let Some(e) = self.token_expires_secs {
             let mark = if self.token_state().is_some() { "⚠ " } else { "" };
             rows.push(kv("Token Expires", format!("{mark}{}", fmt_epoch_secs(e))));
-            rows.push(kv("Token Rotation", if self.token_rotates { "automatic" } else { "none" }));
         }
+        // AWS gives a token it rotates itself no expiry date.
+        rows.extend(self.token_rotates.map(|r| kv("Token Rotation", if r { "automatic" } else { "none" })));
         rows.push(kv("KMS Key", self.kms_key.as_deref().unwrap_or("none (no customer managed key)")));
         rows.push(kv("Created", self.created.as_str()));
         rows.push(kv("Updated", self.updated.as_str()));
@@ -2061,7 +2087,7 @@ impl Resource for ContinuumCollector {
         let mut rows = vec![
             kv("Collector ID", self.id.as_str()),
             kv("ARN", self.arn.as_str()),
-            kv("Type", self.kind.as_str()),
+            kv("Collector Type", self.kind.as_str()),
             kv("Status", self.status.as_str()),
             kv("Created", self.created.as_str()),
             kv("", ""),

@@ -364,3 +364,126 @@ async fn dates_come_before_any_group_header() {
         assert!(header.is_some() && row.is_some() && row < header, "{kind}: {rows:#?}");
     }
 }
+
+/// Every rule's conditions once landed in one list in JSON output, so a
+/// reader couldn't tell which rule they belonged to.
+#[tokio::test]
+async fn a_policy_rule_keeps_its_own_conditions_in_json() {
+    let (mut app, _tx, _rx) = test_app().await;
+    let policy = ContinuumPolicy {
+        id: "p-1".into(),
+        arn: "arn:aws:continuum:us-east-1:123456789012:supply-chain-policy/p-1".into(),
+        name: "deps".into(),
+        managed_by: None,
+        created: None,
+        updated: None,
+        tags: Default::default(),
+    };
+    let rule = |id: &str, mode: &str, cs: &[&str]| ContinuumRule {
+        id: id.into(),
+        mode: mode.into(),
+        conditions: cs.iter().map(|c| c.to_string()).collect(),
+    };
+    app.lazy.continuum_policy.apply(
+        "p-1".into(),
+        Ok(ContinuumPolicyDetail {
+            description: None,
+            rules: vec![
+                rule("critical-kev", "ENFORCE", &["severity at least CRITICAL", "on CISA KEV"]),
+                rule("audit-high", "AUDIT", &["severity is HIGH"]),
+            ],
+            tags: Default::default(),
+        }),
+    );
+    select(&mut app, vec![Box::new(policy.clone())]);
+    let rows = app.get_detail_lines();
+    let v = crate::export::detail_value(&policy, &[("Overview".to_string(), rows)]);
+    let rules = &v["sections"]["Overview"]["Rules"];
+    assert_eq!(
+        rules["critical-kev"]["content"],
+        serde_json::json!(["severity at least CRITICAL", "and on CISA KEV"]),
+        "{v:#}"
+    );
+    assert_eq!(rules["audit-high"]["content"], serde_json::json!(["severity is HIGH"]), "{v:#}");
+}
+
+#[test]
+fn a_collector_names_the_account_of_an_environment_elsewhere() {
+    let e = |account: &str| {
+        t::AssociatedEnvironment::builder()
+            .environment_id("env-1")
+            .environment_arn(format!("arn:aws:continuum:us-east-1:{account}:environments/env-1"))
+            .name("payments")
+            .status(t::EnvironmentStatus::Active)
+            .created_at(at(0))
+            .build()
+            .unwrap()
+    };
+    let own = "arn:aws:continuum:us-east-1:111111111111:collectors/c-1";
+    assert_eq!(collector_environment(&e("111111111111"), own).0, "payments");
+    assert_eq!(collector_environment(&e("222222222222"), own).0, "payments (account 222222222222)");
+}
+
+#[test]
+fn a_self_rotating_gitlab_token_says_so_without_an_expiry() {
+    let i = ContinuumIntegration::from_sdk(
+        &t::IntegrationSummary::builder()
+            .integration_id("i-1")
+            .integration_arn("arn")
+            .name("gitlab")
+            .integration_type(t::IntegrationType::Gitlab)
+            .provider_details(t::ProviderDetails::Gitlab(
+                t::GitLabDetails::builder()
+                    .instance_url("https://gitlab.com")
+                    .target_type(t::GitLabTargetType::Group)
+                    .target_path("acme")
+                    .token_rotation(t::GitLabTokenRotation::Automatic)
+                    .build()
+                    .unwrap(),
+            ))
+            .created_at(at(0))
+            .updated_at(at(0))
+            .build()
+            .unwrap(),
+    );
+    assert_eq!(value(&i.details(), "Token Rotation"), "automatic");
+    assert_eq!(i.token_state(), None);
+}
+
+#[tokio::test]
+async fn a_pentest_run_that_ended_is_not_still_finding_things() {
+    let (mut app, _tx, _rx) = test_app().await;
+    let run = |status: &str| ContinuumRun {
+        id: "r-1".into(),
+        status: status.into(),
+        kind: "FULL".into(),
+        created: "2026-01-01 00:00".into(),
+        created_secs: 1,
+        updated: None,
+    };
+    let p = ContinuumPentest {
+        id: "pt-1".into(),
+        env_id: "env-1".into(),
+        env_name: "storefront".into(),
+        title: "checkout".into(),
+        created: None,
+        updated: None,
+        tags: Default::default(),
+    };
+    for (runs, want) in [
+        (vec![run("FAILED")], "None"),
+        (vec![run("IN_PROGRESS")], "None so far"),
+        (vec![], "No full run yet, so no findings"),
+    ] {
+        let never = runs.is_empty();
+        app.lazy.continuum_pentest.apply(
+            "pt-1".into(),
+            Ok(ContinuumPentestDetail { scope: Ok(vec![]), runs, runs_more: false, findings: Ok((vec![], false)) }),
+        );
+        select(&mut app, vec![Box::new(p.clone())]);
+        let rows = app.get_detail_lines();
+        assert!(rows.iter().any(|(k, v)| k.is_empty() && v == want), "{want}: {rows:#?}");
+        // A test that never ran hasn't found "none".
+        assert_eq!(rows.iter().any(|(k, _)| k == "Findings"), !never, "{rows:#?}");
+    }
+}

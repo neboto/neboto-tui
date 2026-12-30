@@ -17,7 +17,7 @@ AWS Continuum finds security problems in your code, checks which ones are really
 - A "completed" issue means Continuum finished with it. It does not mean the fix was merged.
 - Decisions covers the last 7 days, denied packages first. "Audit only" means a rule said no but the package was let through.
 - Vulnerable code, proofs and patch contents are never shown, because they can hold a secret. The finding gives the file and lines.
-- At most 200 issues and 300 findings are read per environment, and the environment says when there are more.
+- At most 200 issues and 300 findings are read per environment, and the environment and a load warning say when there are more.
 
 ## Learn more
 
