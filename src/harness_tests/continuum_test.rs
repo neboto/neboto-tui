@@ -312,3 +312,55 @@ async fn an_empty_tab_explains_itself_and_a_denied_list_is_not_none() {
     app.continuum_view = ContinuumView::Findings;
     assert!(screen_of(&app).contains("No findings"));
 }
+
+/// JSON output nests a row under the group header above it, so dates kept
+/// after the prose blocks changed path with which blocks a resource has.
+#[tokio::test]
+async fn dates_come_before_any_group_header() {
+    let (mut app, _tx, _rx) = test_app().await;
+    let detail = aws_sdk_continuum::operation::get_code_issue::GetCodeIssueOutput::builder()
+        .issue_id("i-1")
+        .issue_arn("arn")
+        .name("n")
+        .synopsis("s")
+        .summary("patched")
+        .finding_ids("f-1")
+        .status(t::IssueStatus::Completed)
+        .status_updated_at(at(0))
+        .created_at(at(0))
+        .build()
+        .unwrap();
+    app.lazy.continuum_issue.apply("i-1".into(), Ok(ContinuumIssueDetail::from_sdk(&detail, Ok((vec![], false)))));
+    let found = GetCodeFindingOutput::builder()
+        .title("t")
+        .detailed_description("d")
+        .summary("s")
+        .severity(t::FindingSeverityId::Critical)
+        .finding_id("f-1")
+        .finding_arn("arn")
+        .environment_id("env-1")
+        .r#type(t::FindingType::ContinuumCodeVuln)
+        .source("continuum")
+        .source_finding_id("s")
+        .reported_at(at(0))
+        .status(t::FindingStatus::Confirmed)
+        .status_updated_at(at(0))
+        .created_at(at(0))
+        .build()
+        .unwrap();
+    app.lazy.continuum_finding.apply("f-1".into(), Ok(ContinuumFindingDetail::from_sdk(&found)));
+
+    let cases: Vec<(Box<dyn Resource>, &str)> = vec![
+        (Box::new(env()), "Created"),
+        (Box::new(issue("i-1", t::IssueStatus::Completed)), "Created"),
+        (Box::new(finding(t::FindingStatus::Confirmed)), "Reported"),
+    ];
+    for (r, date) in cases {
+        let kind = r.resource_type().to_string();
+        select(&mut app, vec![r]);
+        let rows = app.get_detail_lines();
+        let header = rows.iter().position(|(k, v)| !k.is_empty() && !k.starts_with(' ') && v.is_empty());
+        let row = rows.iter().position(|(k, _)| k == date);
+        assert!(header.is_some() && row.is_some() && row < header, "{kind}: {rows:#?}");
+    }
+}

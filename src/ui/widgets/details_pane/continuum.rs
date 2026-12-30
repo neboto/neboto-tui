@@ -195,6 +195,10 @@ fn env_overview(e: &ContinuumEnvironment, all: &[Box<dyn Resource>]) -> Rows {
         kv("Status", e.status.as_str()),
     ];
     opt_row(&mut rows, "Status Message", e.status_message.as_deref());
+    // Dates go above every group header: JSON output nests a row under the
+    // header before it, so after the prose their path would vary.
+    rows.push(kv("Created", e.created.as_str()));
+    opt_row(&mut rows, "Updated", e.updated.as_deref());
 
     rows.push(blank());
     let sev = severity_counts(issues.iter().map(|i| i.severity.as_str()));
@@ -253,9 +257,6 @@ fn env_overview(e: &ContinuumEnvironment, all: &[Box<dyn Resource>]) -> Rows {
         rows.extend(e.allowed_domains.iter().map(|d| kv("Allowed Domain", d.as_str())));
         opt_row(&mut rows, "Collector Role", e.collector_role.as_deref());
     }
-    rows.push(blank());
-    rows.push(kv("Created", e.created.as_str()));
-    opt_row(&mut rows, "Updated", e.updated.as_deref());
     rows
 }
 
@@ -336,6 +337,8 @@ fn issue_overview(i: &ContinuumIssue, state: Option<&Lazy<ContinuumIssueDetail>>
     opt_row(&mut rows, "Status Message", i.status_message.as_deref());
     opt_row(&mut rows, "Repository", i.repository.as_deref());
     opt_row(&mut rows, "Integration ID", i.integration_id.as_deref());
+    rows.push(kv("Created", i.created.as_str()));
+    opt_row(&mut rows, "Updated", i.updated.as_deref());
     match state {
         None | Some(Lazy::Loading) => rows.push(loading()),
         Some(Lazy::Error(e)) => rows.extend(error_rows(e)),
@@ -347,9 +350,6 @@ fn issue_overview(i: &ContinuumIssue, state: Option<&Lazy<ContinuumIssueDetail>>
             prose(&mut rows, "Summary", d.summary.as_deref());
         }
     }
-    rows.push(blank());
-    rows.push(kv("Created", i.created.as_str()));
-    opt_row(&mut rows, "Updated", i.updated.as_deref());
     rows
 }
 
@@ -467,6 +467,9 @@ fn finding_overview(f: &ContinuumFinding, state: Option<&Lazy<ContinuumFindingDe
     if f.submitted {
         rows.push(kv("Reporter's ID", f.source_id.as_str()));
     }
+    rows.push(kv("Reported", f.reported.as_str()));
+    opt_row(&mut rows, "Completed", f.completed.as_deref());
+    opt_row(&mut rows, "Scan ID", f.scan_run_id.as_deref());
     match state {
         None | Some(Lazy::Loading) => rows.push(loading()),
         Some(Lazy::Error(e)) => rows.extend(error_rows(e)),
@@ -500,10 +503,6 @@ fn finding_overview(f: &ContinuumFinding, state: Option<&Lazy<ContinuumFindingDe
             }
         }
     }
-    rows.push(blank());
-    rows.push(kv("Reported", f.reported.as_str()));
-    opt_row(&mut rows, "Completed", f.completed.as_deref());
-    opt_row(&mut rows, "Scan ID", f.scan_run_id.as_deref());
     rows
 }
 
@@ -683,8 +682,10 @@ fn pentest_overview(p: &ContinuumPentest, state: Option<&Lazy<ContinuumPentestDe
         kv("Title", p.title.as_str()),
         kv("Environment", p.env_name.as_str()),
         kv("Environment ID", p.env_id.as_str()),
-        blank(),
     ];
+    opt_row(&mut rows, "Created", p.created.as_deref());
+    opt_row(&mut rows, "Updated", p.updated.as_deref());
+    rows.push(blank());
     match state {
         None | Some(Lazy::Loading) => rows.push(loading()),
         Some(Lazy::Error(e)) => rows.extend(error_rows(e)),
@@ -702,9 +703,6 @@ fn pentest_overview(p: &ContinuumPentest, state: Option<&Lazy<ContinuumPentestDe
             rows.extend(pentest_findings(d, PREVIEW));
         }
     }
-    rows.push(blank());
-    opt_row(&mut rows, "Created", p.created.as_deref());
-    opt_row(&mut rows, "Updated", p.updated.as_deref());
     rows
 }
 
