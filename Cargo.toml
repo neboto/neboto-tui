@@ -154,6 +154,7 @@ aws-sdk-bedrock = { version = "1", default-features = false, features = ["defaul
 aws-sdk-bedrockagent = { version = "1", default-features = false, features = ["default-https-client", "rt-tokio"] }
 aws-sdk-bedrockagentcorecontrol = { version = "1", default-features = false, features = ["default-https-client", "rt-tokio"] }
 aws-sdk-bedrockagentcore = { version = "1", default-features = false, features = ["default-https-client", "rt-tokio"] }
+aws-sdk-context = { version = "1.5", default-features = false, features = ["default-https-client", "rt-tokio"] }
 clap = { version = "4.6.1", features = ["derive"] }
 aws-sdk-pi = { version = "1", default-features = false, features = ["default-https-client", "rt-tokio"] }
 aws-sdk-athena = { version = "1", default-features = false, features = ["default-https-client", "rt-tokio"] }

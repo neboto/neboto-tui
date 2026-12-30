@@ -1,0 +1,50 @@
+{
+  "id": "conn-9b02ce",
+  "arn": "arn:aws:context:{{region}}:{{account}}:connection/conn-9b02ce",
+  "name": "analytics-warehouse",
+  "status": "FAILED",
+  "dataSource": {
+    "type": "GLUE_DATA_CATALOG",
+    "location": {
+      "arn": "arn:aws:glue:{{region}}:{{account}}:catalog"
+    }
+  },
+  "createdAt": {"$timestamp": {{epoch:now-5d}}},
+  "updatedAt": {"$timestamp": {{epoch:now-20h}}},
+  "scope": {
+    "selectors": [
+      {
+        "path": [
+          {
+            "level": "redshiftNamespace",
+            "id": "arn:aws:redshift:{{region}}:{{account}}:namespace:0c5b2f7e-demo-4b1d-9a51-000000000001"
+          },
+          {
+            "level": "redshiftDatabase",
+            "id": "analytics"
+          }
+        ]
+      }
+    ]
+  },
+  "accessConfig": {
+    "iamRole": {
+      "roleArn": "arn:aws:iam::{{account}}:role/context-data-access"
+    }
+  },
+  "failure": {
+    "code": "GLUE_CONNECTION_UNAVAILABLE",
+    "message": "The Glue connection analytics-redshift no longer exists"
+  },
+  "glueConnectionMappings": [
+    {
+      "path": [
+        {
+          "level": "redshiftNamespace",
+          "id": "arn:aws:redshift:{{region}}:{{account}}:namespace:0c5b2f7e-demo-4b1d-9a51-000000000001"
+        }
+      ],
+      "glueConnectionArn": "arn:aws:glue:{{region}}:{{account}}:connection/analytics-redshift"
+    }
+  ]
+}

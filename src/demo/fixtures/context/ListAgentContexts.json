@@ -1,0 +1,17 @@
+{
+  "items": [
+    {
+      "id": "ac-7f3k2m",
+      "arn": "arn:aws:context:{{region}}:{{account}}:agent-context/ac-7f3k2m",
+      "name": "storefront-assistant",
+      "description": "What orders, customers and returns mean, for the support agent",
+      "status": "ACTIVE",
+      "createdAt": {"$timestamp": {{epoch:now-12d}}},
+      "updatedAt": {"$timestamp": {{epoch:now-3h}}},
+      "workforceSignInConfig": {
+        "status": "ENABLED",
+        "signInUrl": "https://acme.okta.example.com/app/storefront-assistant"
+      }
+    }
+  ]
+}

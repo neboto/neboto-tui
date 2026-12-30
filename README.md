@@ -196,7 +196,7 @@ and `neboto services` prints every prefix.
 | **Networking & Content Delivery** | VPC `@vpc` · ELB `@elb` · Route 53 `@r53` · Route 53 Resolver `@resolver` · Route 53 Profiles `@profiles` · CloudFront `@cloudfront` · Transit Gateway `@tgw` · Direct Connect `@dx` · Global Accelerator `@ga` · API Gateway `@apigw` · API Portal `@apiportal` |
 | **Security & Identity** | IAM `@iam` · Identity Center `@idc` · Cognito `@cognito` · KMS `@kms` · Secrets Manager `@secrets` · ACM `@acm` · WAF `@waf` · Network Firewall `@anfw` · GuardDuty `@gd` · Security Hub `@sh` · Inspector `@inspector` · Firewall Manager `@fms` · Audit `@audit` (findings from loaded data) |
 | **Analytics** | Athena `@athena` · Glue `@glue` · Kinesis `@kinesis` · MSK `@msk` · Redshift `@redshift` · OpenSearch `@opensearch` |
-| **ML & AI** | Bedrock `@bedrock` · Bedrock AgentCore `@agentcore` |
+| **ML & AI** | Bedrock `@bedrock` · Bedrock AgentCore `@agentcore` · AWS Context `@context` |
 | **App Integration** | SQS/SNS `@sqs` · EventBridge `@events` · Step Functions `@sfn` · SES `@ses` · AppSync `@appsync` · Amazon MQ `@mq` |
 | **Management & Governance** | CloudFormation `@cfn` · CloudWatch `@cw` · X-Ray `@xray` · Synthetics `@synthetics` · Changes `@changes` (what changed recently, account-wide) · CloudTrail `@cloudtrail` · AWS Config `@config` · Systems Manager `@ssm` · Organizations `@orgs` · Trusted Advisor `@ta` · Health `@health` · Service Quotas `@quotas` · Resource Explorer `@explorer` · Resource Groups `@resourcegroups` · RAM `@ram` · Control Tower `@controltower` · Service Catalog `@sc` |
 | **Developer Tools** | CodeSuite `@code` (CodeCommit, CodeBuild, CodePipeline) |

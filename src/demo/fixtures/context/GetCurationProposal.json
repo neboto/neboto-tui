@@ -1,0 +1,18 @@
+{
+  "id": "prop-a41",
+  "agentContextId": "ac-7f3k2m",
+  "changeSetId": "cs-1c9e",
+  "title": "Add 'refund window' and 2 more entities, and 4 relationships",
+  "generatedBy": "TRACE_ANALYSIS",
+  "revisionId": "r1",
+  "status": "PENDING_REVIEW",
+  "accessControl": "NO_ACL",
+  "expiresAt": {"$timestamp": {{epoch:now+6h+20m}}},
+  "createdAt": {"$timestamp": {{epoch:now-7d+6h}}},
+  "updatedAt": {"$timestamp": {{epoch:now-7d+6h}}},
+  "triggeringPolicies": [
+    {
+      "policyId": "cp-51f0d7"
+    }
+  ]
+}

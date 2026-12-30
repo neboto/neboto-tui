@@ -13,6 +13,7 @@ fn dt() -> aws_smithy_types::DateTime {
 
 pub(super) fn mocks() -> Vec<Mock> {
     use aws_sdk_bedrockagentcorecontrol::types as ac;
+    use aws_sdk_context::types as cx;
 
     vec![
         (
@@ -336,6 +337,65 @@ pub(super) fn mocks() -> Vec<Mock> {
                     .last_updated_time(dt())
                     .build()
                     .expect("mock payment credential provider builds"),
+            )),
+        ),
+        (
+            ServiceType::Context,
+            "AgentContext",
+            Box::new(svc::context::AgentContext::from_sdk(
+                &cx::AgentContextSummary::builder().id("ctx-mock").arn("arn:aws:context:us-east-1:123456789012:agent-context/mock").name("mock-context").status(cx::AgentContextStatus::Active).updated_at(dt()).build().unwrap(),
+            )),
+        ),
+        (
+            ServiceType::Context,
+            "ContextConnection",
+            Box::new(svc::context::ContextConnection::from_sdk(
+                &cx::ConnectionSummary::builder().id("conn-mock").arn("arn:aws:context:us-east-1:123456789012:connection/mock").name("mock-connection").r#type(cx::ConnectionType::GlueDataCatalog).status(cx::ConnectionStatus::Active).build().unwrap(),
+            )),
+        ),
+        (
+            ServiceType::Context,
+            "ContextOntology",
+            Box::new(svc::context::ContextOntology::from_sdk(
+                &cx::OntologySummary::builder().id("ont-mock").arn("arn:aws:context:us-east-1:123456789012:ontology/mock").name("mock-ontology").status(cx::OntologyStatus::Published).updated_at(dt()).build().unwrap(),
+            )),
+        ),
+        (
+            ServiceType::Context,
+            "ContextInduction",
+            Box::new(svc::context::ContextInduction::from_sdk(
+                &cx::OntologyInductionSummary::builder().id("oi-mock").arn("arn:aws:context:us-east-1:123456789012:ontology-induction/mock").status(cx::OntologyInductionStatus::Draft).created_at(dt()).updated_at(dt()).build().unwrap(),
+            )),
+        ),
+        (
+            ServiceType::Context,
+            "ContextProposal",
+            Box::new(svc::context::ContextProposal::from_sdk(
+                &cx::CurationProposalSummary::builder().id("prop-mock").agent_context_id("ctx-mock").change_set_id("cs-mock").title("mock proposal").revision_id("r").status(cx::CurationProposalStatus::PendingReview).created_at(dt()).updated_at(dt()).build().unwrap(),
+                "mock-context",
+            )),
+        ),
+        (
+            ServiceType::Context,
+            "ContextPolicy",
+            Box::new(svc::context::ContextPolicy::from_sdk(
+                &cx::CurationPolicySummary::builder().id("cp-mock").arn("arn:aws:context:us-east-1:123456789012:curation-policy/mock").name("mock-policy").revision_id("r").status(cx::CurationPolicyStatus::Draft).created_at(dt()).updated_at(dt()).build().unwrap(),
+            )),
+        ),
+        (
+            ServiceType::Context,
+            "ContextChangeSet",
+            Box::new(svc::context::ContextChangeSet::from_sdk(
+                &cx::ChangeSetSummary::builder().id("cs-mock").agent_context_id("ctx-mock").status(cx::ChangeSetStatus::Pending).created_at(dt()).updated_at(dt()).build().unwrap(),
+                "mock-context",
+            )),
+        ),
+        (
+            ServiceType::Context,
+            "ContextTask",
+            Box::new(svc::context::ContextTask::from_sdk(
+                &cx::TaskSummary::builder().id("task-mock").arn("arn:aws:context:us-east-1:123456789012:agent-context/ctx-mock/task/task-mock").agent_context_id("ctx-mock").r#type(cx::TaskType::ImportOntology).status(cx::TaskStatus::Completed).created_at(dt()).updated_at(dt()).build().unwrap(),
+                "mock-context",
             )),
         ),
     ]

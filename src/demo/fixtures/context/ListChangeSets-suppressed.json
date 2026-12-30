@@ -1,0 +1,17 @@
+{
+  "items": [
+    {
+      "id": "cs-0a77",
+      "agentContextId": "ac-7f3k2m",
+      "status": "SUPPRESSED",
+      "generatedBy": "ENTITY_RESOLUTION",
+      "accessControl": "NO_ACL",
+      "createdAt": {
+        "$timestamp": {{epoch:now-10d}}
+      },
+      "updatedAt": {
+        "$timestamp": {{epoch:now-10d}}
+      }
+    }
+  ]
+}

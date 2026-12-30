@@ -142,6 +142,7 @@ pub static CARDS: &[Card] = &[
     Card { label: "Developer Tools", at: |s, _| s == ServiceType::Code, source: include_str!("../docs/cards/code.md") },
     Card { label: "Bedrock", at: |s, _| s == ServiceType::Bedrock, source: include_str!("../docs/cards/bedrock.md") },
     Card { label: "AgentCore", at: |s, _| s == ServiceType::AgentCore, source: include_str!("../docs/cards/agentcore.md") },
+    Card { label: "AWS Context", at: |s, _| s == ServiceType::Context, source: include_str!("../docs/cards/context.md") },
     Card { label: "Budgets", at: |s, _| s == ServiceType::Budgets, source: include_str!("../docs/cards/budgets.md") },
     Card { label: "Invoices", at: |s, _| s == ServiceType::Invoices, source: include_str!("../docs/cards/invoices.md") },
 ];

@@ -1,0 +1,19 @@
+{
+  "id": "oi-88ab31",
+  "arn": "arn:aws:context:{{region}}:{{account}}:ontology-induction/oi-88ab31",
+  "ontologyName": "shipping-exceptions",
+  "ontologyId": "ont-73d9b4",
+  "ontologyArn": "arn:aws:context:{{region}}:{{account}}:ontology/ont-73d9b4",
+  "status": "DRAFT",
+  "createdAt": {"$timestamp": {{epoch:now-1d}}},
+  "updatedAt": {"$timestamp": {{epoch:now-1d+14m}}},
+  "inputConfig": {
+    "documents": [
+      {
+        "name": "carrier-sla.pdf",
+        "sizeBytes": 248113,
+        "contentType": "PDF"
+      }
+    ]
+  }
+}

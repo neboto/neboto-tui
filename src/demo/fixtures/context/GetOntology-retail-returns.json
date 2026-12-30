@@ -1,0 +1,11 @@
+{
+  "arn": "arn:aws:context:{{region}}:{{account}}:ontology/ont-2e6c10",
+  "id": "ont-2e6c10",
+  "version": "1.1.0",
+  "name": "retail-returns",
+  "description": "Return reasons, windows and refund rules",
+  "status": "PUBLISHED",
+  "updatedAt": {"$timestamp": {{epoch:now-9d}}},
+  "publishedAt": {"$timestamp": {{epoch:now-9d}}},
+  "template": "{\"nodeTypes\": [{\"name\": \"Return\"}, {\"name\": \"RefundRule\"}], \"edgeTypes\": [{\"name\": \"GOVERNED_BY\"}]}"
+}

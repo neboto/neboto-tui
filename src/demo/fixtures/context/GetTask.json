@@ -1,0 +1,33 @@
+{
+  "id": "task-6b3",
+  "arn": "arn:aws:context:{{region}}:{{account}}:agent-context/ac-7f3k2m/task/task-6b3",
+  "agentContextId": "ac-7f3k2m",
+  "type": "IMPORT_DATA_DICTIONARY",
+  "status": "COMPLETED",
+  "description": "Import the orders data dictionary",
+  "createdAt": {"$timestamp": {{epoch:now-11d}}},
+  "updatedAt": {"$timestamp": {{epoch:now-11d+4m}}},
+  "statistics": {
+    "numberOfDocumentsAnalyzed": 1,
+    "numberOfChangeSetsCreated": 1,
+    "numberOfChangeSetsAutoApproved": 1
+  },
+  "inputConfiguration": {
+    "importDataDictionary": {
+      "documents": [
+        {
+          "name": "orders.csv",
+          "sizeBytes": 18244,
+          "contentType": "CSV"
+        }
+      ]
+    }
+  },
+  "outputs": [
+    {
+      "changeSet": {
+        "changeSetId": "cs-5e21"
+      }
+    }
+  ]
+}

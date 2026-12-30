@@ -1,0 +1,31 @@
+{
+  "id": "conn-4d81aa",
+  "arn": "arn:aws:context:{{region}}:{{account}}:connection/conn-4d81aa",
+  "name": "orders-lake",
+  "status": "ACTIVE",
+  "dataSource": {
+    "type": "GLUE_DATA_CATALOG",
+    "location": {
+      "arn": "arn:aws:glue:{{region}}:{{account}}:catalog"
+    }
+  },
+  "createdAt": {"$timestamp": {{epoch:now-12d}}},
+  "updatedAt": {"$timestamp": {{epoch:now-2d}}},
+  "scope": {
+    "selectors": [
+      {
+        "path": [
+          {
+            "level": "glueDatabase",
+            "id": "orders_lake"
+          }
+        ]
+      }
+    ]
+  },
+  "accessConfig": {
+    "iamRole": {
+      "roleArn": "arn:aws:iam::{{account}}:role/context-data-access"
+    }
+  }
+}

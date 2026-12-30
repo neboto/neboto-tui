@@ -43,6 +43,10 @@
 //!   finding; `orders-worker:v1.19.0`'s Used By lists the stopped tasks of
 //!   the failed deployment (matched by the digest they pinned); storefront's
 //!   Used By also lists Inspector's view: 3 running tasks on `acme-prod`
+//! - AWS Context (#475): `storefront-assistant` has two proposals waiting for
+//!   review, one auto-rejecting in six hours and one whose changes are
+//!   restricted; its Redshift connection failed because the Glue connection
+//!   is gone, and its curation policy's working copy has unpublished edits
 //! - Beanstalk app `acme-portal` runs one Standard and one Cluster Mode
 //!   environment: `portal-legacy` is Red (it sits behind the target-less
 //!   `legacy-admin-alb`), `portal-next` is Green on a shared EKS cluster
@@ -284,6 +288,37 @@ pub static FIXTURES: &[Fixture] = &[
     fx!("ecr", "GetLifecyclePolicy", when ["orders-worker"], "GetLifecyclePolicy-orders-worker.json"),
     // Inspector (restJson): only the clusters behind ECR's Used By so far.
     fx!("inspector2", "POST /cluster/get", when ["storefront-web/sha256:a3f1c9e2"], "GetClustersForImage-storefront-web.json"),
+    // ── AWS Context (RPC v2 CBOR) ─────────────────────────────────────────────
+    fx!("context", "ListAgentContexts", "ListAgentContexts.json"),
+    fx!("context", "GetAgentContext", "GetAgentContext.json"),
+    fx!("context", "ListConnections", "ListConnections.json"),
+    fx!("context", "GetConnection", when ["conn-4d81aa"], "GetConnection-orders-lake.json"),
+    fx!("context", "GetConnection", when ["conn-9b02ce"], "GetConnection-analytics-warehouse.json"),
+    fx!("context", "GetConnection", when ["conn-c7710f"], "GetConnection-returns-policy-docs.json"),
+    fx!("context", "ListOntologies", "ListOntologies.json"),
+    fx!("context", "GetOntology", when ["ont-2e6c10"], "GetOntology-retail-returns.json"),
+    fx!("context", "GetOntology", when ["ont-73d9b4"], "GetOntology-shipping-exceptions.json"),
+    fx!("context", "ListOntologyInductions", "ListOntologyInductions.json"),
+    fx!("context", "GetOntologyInduction", "GetOntologyInduction.json"),
+    fx!("context", "ListCurationPolicies", "ListCurationPolicies.json"),
+    fx!("context", "GetCurationPolicy", when ["\"version\""], "GetCurationPolicy-published.json"),
+    fx!("context", "GetCurationPolicy", "GetCurationPolicy.json"),
+    fx!("context", "ListCurationProposals", when ["PENDING_REVIEW"], "ListCurationProposals.json"),
+    fx!("context", "ListCurationProposals", when ["REJECTED"], "ListCurationProposals-rejected.json"),
+    fx!("context", "ListCurationProposals", "empty-list.json"),
+    fx!("context", "GetCurationProposal", when ["prop-b07"], "GetCurationProposal-restricted.json"),
+    fx!("context", "GetCurationProposal", "GetCurationProposal.json"),
+    fx!("context", "ListChangeSets", when ["PENDING"], "ListChangeSets-pending.json"),
+    fx!("context", "ListChangeSets", when ["PUBLISHED"], "ListChangeSets-published.json"),
+    fx!("context", "ListChangeSets", when ["SUPPRESSED"], "ListChangeSets-suppressed.json"),
+    fx!("context", "ListChangeSets", "empty-list.json"),
+    fx!("context", "ListChangeSetOperations", when ["cs-2d4f"], "ListChangeSetOperations-restricted.json"),
+    fx!("context", "ListChangeSetOperations", "ListChangeSetOperations.json"),
+    fx!("context", "ListTasks", "ListTasks.json"),
+    fx!("context", "GetTask", when ["task-7c8"], "GetTask-failed.json"),
+    fx!("context", "GetTask", "GetTask.json"),
+    fx!("context", "GetResourcePolicy", "GetResourcePolicy.json"),
+    fx!("context", "ListTagsForResource", "ListTagsForResource.json"),
     // ── Lambda (restJson: the operation is `METHOD /path`) ───────────────────
     fx!("lambda", "GET /2015-03-31/functions", "ListFunctions.json"),
     fx!("lambda", "GET /2015-03-31/functions/orders-api", "GetFunction-orders-api.json"),

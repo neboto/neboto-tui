@@ -1,0 +1,37 @@
+{
+  "items": [
+    {
+      "put": {
+        "entity": {
+          "nodeId": "~operations/0"
+        },
+        "properties": {
+          "nodeType": {
+            "stringValue": "RefundRule"
+          },
+          "nodeName": {
+            "stringValue": "refund window"
+          },
+          "description": {
+            "stringValue": "30 days from delivery"
+          }
+        }
+      }
+    },
+    {
+      "put": {
+        "entity": {
+          "edgeId": {
+            "from": "returns",
+            "to": "~operations/0"
+          }
+        },
+        "properties": {
+          "edgeType": {
+            "stringValue": "GOVERNED_BY"
+          }
+        }
+      }
+    }
+  ]
+}

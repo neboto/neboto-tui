@@ -1,0 +1,30 @@
+{
+  "items": [
+    {
+      "id": "cs-1c9e",
+      "agentContextId": "ac-7f3k2m",
+      "status": "PENDING",
+      "generatedBy": "TRACE_ANALYSIS",
+      "accessControl": "NO_ACL",
+      "createdAt": {
+        "$timestamp": {{epoch:now-7d+6h}}
+      },
+      "updatedAt": {
+        "$timestamp": {{epoch:now-7d+6h}}
+      }
+    },
+    {
+      "id": "cs-2d4f",
+      "agentContextId": "ac-7f3k2m",
+      "status": "PENDING",
+      "generatedBy": "DATA_SOURCE_EXTRACTION",
+      "accessControl": "ACL_RESTRICTED",
+      "createdAt": {
+        "$timestamp": {{epoch:now-2d}}
+      },
+      "updatedAt": {
+        "$timestamp": {{epoch:now-2d}}
+      }
+    }
+  ]
+}

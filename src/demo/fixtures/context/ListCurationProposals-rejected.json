@@ -1,0 +1,17 @@
+{
+  "items": [
+    {
+      "id": "prop-901",
+      "agentContextId": "ac-7f3k2m",
+      "changeSetId": "cs-0a77",
+      "title": "Merge 'customer' into 'account'",
+      "generatedBy": "ENTITY_RESOLUTION",
+      "revisionId": "r1",
+      "status": "REJECTED",
+      "accessControl": "NO_ACL",
+      "createdAt": {"$timestamp": {{epoch:now-10d}}},
+      "updatedAt": {"$timestamp": {{epoch:now-3d}}},
+      "statusReasonCode": "REQUEST_EXPIRED"
+    }
+  ]
+}

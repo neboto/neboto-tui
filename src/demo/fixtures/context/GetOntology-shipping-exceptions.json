@@ -1,0 +1,17 @@
+{
+  "arn": "arn:aws:context:{{region}}:{{account}}:ontology/ont-73d9b4",
+  "id": "ont-73d9b4",
+  "version": "1.0.0",
+  "name": "shipping-exceptions",
+  "status": "DRAFT",
+  "updatedAt": {"$timestamp": {{epoch:now-1d}}},
+  "ontologyInductionId": "oi-88ab31",
+  "validationIssues": [
+    {
+      "code": "UNMAPPABLE_CLASS",
+      "message": "CarrierDelay has no parent type",
+      "line": 42,
+      "subject": "CarrierDelay"
+    }
+  ]
+}

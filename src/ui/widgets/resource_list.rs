@@ -342,6 +342,11 @@ pub fn render_resource_list(app: &App, area: Rect, frame: &mut Frame) {
                         "r refresh · R switch region".to_string(),
                     )
                 }
+            }
+            // The usual account: AWS Context was never set up, or isn't in
+            // this region, so no tab has rows.
+            else if app.current_service == Some(crate::aws::service::ServiceType::Context) {
+                context_empty_state(app)
             } else {
                 (
                     "No resources found".to_string(),
@@ -581,6 +586,13 @@ pub fn render_resource_list(app: &App, area: Rect, frame: &mut Frame) {
                     "only the Security Hub administrator can list rules · P switch profile"
                         .to_string(),
                 )
+            }
+            // An empty tab here is normal, but one whose list was denied must
+            // not read as "none".
+            else if app.current_service == Some(crate::aws::service::ServiceType::Context)
+                && app.list_state_filter.is_none()
+            {
+                context_empty_state(app)
             }
             // Every region that offers AgentCore returns the AWS-managed
             // defaults (`aws.browser.v1` / `aws.codeinterpreter.v1`) from
@@ -954,6 +966,51 @@ pub fn render_resource_list(app: &App, area: Rect, frame: &mut Frame) {
 
     // Stateful rendering enables automatic scrolling (ListState in RefCell)
     frame.render_stateful_widget(list, area, &mut app.resource_list_state.borrow_mut());
+}
+
+/// What an empty `@context` tab means: not offered in this region, a list
+/// that couldn't be read, or really none.
+fn context_empty_state(app: &App) -> (String, String) {
+    use crate::app::ContextView as V;
+    use crate::aws::services::context::{AgentContext, Listed, REGIONS};
+    let region = app.current_region.as_str();
+    if app.aws_clients.current_endpoint().is_none() && !REGIONS.contains(&region) {
+        return (
+            format!("AWS Context isn't offered in {region}"),
+            format!("it's in {} · R switch region", REGIONS.join(", ")),
+        );
+    }
+    let contexts: Vec<_> = app.resources.iter().filter_map(|r| r.as_any().downcast_ref::<AgentContext>()).collect();
+    let unread = |what: &str, list: fn(&AgentContext) -> &Listed| {
+        let errors: Vec<&String> = contexts
+            .iter()
+            .filter_map(|c| match list(c) {
+                Listed::Failed(err) => Some(err),
+                Listed::Read { .. } => None,
+            })
+            .collect();
+        errors.first().map(|err| {
+            (format!("Couldn't read {what} for {} of {} agent contexts", errors.len(), contexts.len()), err.to_string())
+        })
+    };
+    let failed = match app.context_view {
+        V::Curation => unread("curation proposals", |c| &c.proposals),
+        V::ChangeSets => unread("change sets", |c| &c.change_sets),
+        V::Tasks => unread("tasks", |c| &c.tasks),
+        _ => None,
+    };
+    if let Some(failed) = failed {
+        return failed;
+    }
+    let (what, why) = match app.context_view {
+        V::AgentContexts => ("No agent contexts", "none set up in this region · R switch region"),
+        V::Connections => ("No connections", "a connection links a data source to an agent context"),
+        V::Ontologies => ("No ontologies of yours", "AWS's built-in ones are in use but never listed"),
+        V::Curation => ("No proposals waiting and no curation policies", "nothing needs a review"),
+        V::ChangeSets => ("No change sets", "every edit to an agent context makes one"),
+        V::Tasks => ("No tasks", "imports of data dictionaries, ontologies and queries"),
+    };
+    (what.to_string(), format!("{why} · M warnings"))
 }
 
 #[cfg(test)]

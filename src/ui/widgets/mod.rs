@@ -36,6 +36,7 @@ pub mod help_overlay;
 pub mod info_card;
 pub mod iam_tabs;
 pub mod idc_tabs;
+pub mod context_tabs;
 pub mod insp_tabs;
 pub mod jump_list;
 pub mod log_tail;

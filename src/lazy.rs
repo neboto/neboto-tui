@@ -286,6 +286,28 @@ pub struct LazyStore {
     /// Key tags, keyed by key id.
     pub kms_tags: LazyMap<HashMap<String, String>>,
 
+    // ── AWS Context ──────────────────────────────────────────────────────
+    /// An agent context's decided proposals, keyed by context id.
+    pub context_decided: LazyMap<crate::aws::services::context::ContextDecided>,
+    /// `GetResourcePolicy`, keyed by agent-context ARN; `None` = no policy.
+    pub context_resource_policy: LazyMap<Option<String>>,
+    /// `GetConnection`, keyed by connection id.
+    pub context_connection: LazyMap<crate::aws::services::context::ContextConnectionDetail>,
+    /// `GetOntology`, keyed by ontology id.
+    pub context_ontology: LazyMap<crate::aws::services::context::ContextOntologyDetail>,
+    /// `GetOntologyInduction`, keyed by induction id.
+    pub context_induction: LazyMap<crate::aws::services::context::ContextInductionDetail>,
+    /// A curation policy's enforced and working rules, keyed by policy id.
+    pub context_policy: LazyMap<crate::aws::services::context::ContextPolicyDetail>,
+    /// The policies that held a proposal, keyed by proposal id.
+    pub context_proposal: LazyMap<Vec<String>>,
+    /// A change set's operations and whether more exist, keyed by its id.
+    pub context_operations: LazyMap<(Vec<crate::aws::services::context::ContextOperation>, bool)>,
+    /// `GetTask`, keyed by task id.
+    pub context_task: LazyMap<crate::aws::services::context::ContextTaskDetail>,
+    /// `ListTagsForResource`, keyed by ARN.
+    pub context_tags: LazyMap<std::collections::HashMap<String, String>>,
+
     // ── Bedrock AgentCore ────────────────────────────────────────────────
     // (`@agentcore` — the agent hosting platform, not `@bedrock`.)
     /// `GetAgentRuntime` — feeds the Overview/Artifact/Network/Auth/Env

@@ -167,6 +167,7 @@ pub enum Home {
 pub enum Regional {
     Bedrock,
     AgentCore,
+    Context,
     /// AWS Control Tower, and Control Catalog with it.
     ControlTower,
     CodeArtifact,

@@ -743,6 +743,49 @@ the service you're touching.
     nothing would be worse than either. Confirming a real fragment against a
     live console makes this a one-line upgrade per family — that is the whole
     remaining work, and it needs a browser, not a doc.
+- **AWS Context** (`@context`, #475) — sub-tabs Agent Contexts / Connections /
+  Ontologies (+ inductions) / Curation (proposals + policies) / Change Sets /
+  Tasks. Only in `REGIONS` (us-east-1, us-west-2, eu-west-1).
+  - **Load**: agent contexts, then settings + pending proposals + change sets +
+    tasks + associated policies per context (3 at a time; 20 contexts per
+    account), beside the account-wide lists. Those per-context lists have no
+    account-wide form. A context is sent *after* its lists, because its row
+    carries whether they were read (`Listed`): a denied
+    `ListCurationProposals` must not read as "none waiting". Caps are per
+    context and the load warns.
+  - **No endpoint** is silent only outside `REGIONS` with no custom endpoint;
+    inside them it is a load error. A denied call always shows. If AWS adds a
+    region it works without a change here; the list only words the empty state.
+  - **Change sets take one status per request** (`status` is required), so
+    the load makes six calls per context, capped per status.
+  - **So do proposals**: the list loads
+    `PENDING_REVIEW` and the context's Curation section fetches the other six
+    on opening. Those rows have no `⏎`: they aren't in the Curation tab.
+  - **`GetCurationPolicy` returns the working copy by default**, which nothing
+    enforces. The pane asks for the published version by number, and `C`
+    copies the command with it (`--curation-policy-version`; the CLI's own
+    `--version` is taken).
+  - **A connection never points at RDS, Redshift or DynamoDB directly.** Its
+    source is a Glue catalog, a knowledge base, Snowflake or Databricks. A
+    Redshift namespace or RDS instance appears as a scope / Glue-mapping path
+    segment, whose id is the ARN `⏎` follows. The bare catalog ARN is no row,
+    so it doesn't jump. A cluster's search text carries its namespace ARN for
+    this.
+  - **Connection `ACTIVE`** means the source answers, not that a crawl ran.
+    **Induction `DRAFT`** is its success ("draft created").
+  - **Never called**: `SearchAgentContext`, `TraverseAgentContext`,
+    `AgenticRetrieve*`, `ExecuteSql` — customer data, billed per call. The
+    first starts with a read verb, so it needs its `DENY_OPS` entry in
+    `check-readonly.py`.
+  - **Operation values are never shown** (AWS calls them customer content):
+    verb, node/edge type, node name and property *names* only.
+    `ListChangeSetOperations` on an `ACL_RESTRICTED` change set answers only an
+    allowed end user, so an IAM caller's denial there is normal and explained.
+  - `GetResourcePolicy` uses one error for "no policy" and "no such context";
+    `resourceType: resource-policy` is the first.
+  - AWS's built-in ontologies have no account in their ARN and are never
+    listed, so they show as "AWS managed" and don't jump.
+  - No `console_url()`: no deep link is documented (the agentcore rule).
 - **Bedrock** (`@bedrock`) — 9 sub-tabs, two clients (`bedrock` +
   `bedrock-agent`); load is error-tolerant per resource type. Foundation
   Models / Inference Profiles, plus **Prompts / Flows / Custom Models / Imported
