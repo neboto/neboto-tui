@@ -98,6 +98,7 @@ aws-sdk-iam = { version = "1.17", default-features = false, features = ["default
 aws-sdk-organizations = { version = "1.17", default-features = false, features = ["default-https-client", "rt-tokio"] }
 aws-sdk-elasticloadbalancingv2 = { version = "1.17", default-features = false, features = ["default-https-client", "rt-tokio"] }
 aws-sdk-autoscaling = { version = "1.17", default-features = false, features = ["default-https-client", "rt-tokio"] }
+aws-sdk-applicationautoscaling = { version = "1", default-features = false, features = ["default-https-client", "rt-tokio"] }
 aws-sdk-computeoptimizer = { version = "1.17", default-features = false, features = ["default-https-client", "rt-tokio"] }
 aws-sdk-sqs = { version = "1.17", default-features = false, features = ["default-https-client", "rt-tokio"] }
 aws-sdk-sns = { version = "1.17", default-features = false, features = ["default-https-client", "rt-tokio"] }

@@ -790,6 +790,8 @@ pub struct LazyStore {
     pub ddb_jobs: LazyMap<crate::aws::services::dynamodb::DdbJobs>,
     /// A provisioned global table's per-replica auto scaling, keyed by table name.
     pub ddb_autoscaling: LazyMap<Vec<crate::aws::services::dynamodb::DdbReplicaScaling>>,
+    /// A provisioned single-Region table's Application Auto Scaling, keyed by table name.
+    pub ddb_app_autoscaling: LazyMap<crate::aws::services::dynamodb::DdbTableScaling>,
     /// A table's tags, keyed by table name.
     pub ddb_tags: LazyMap<HashMap<String, String>>,
 

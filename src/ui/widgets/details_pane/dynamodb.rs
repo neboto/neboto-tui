@@ -74,6 +74,7 @@ pub struct DdbLazy<'a> {
     pub policy: Option<&'a crate::lazy::Lazy<Option<String>>>,
     pub jobs: Option<&'a crate::lazy::Lazy<crate::aws::services::dynamodb::DdbJobs>>,
     pub autoscaling: Option<&'a crate::lazy::Lazy<Vec<crate::aws::services::dynamodb::DdbReplicaScaling>>>,
+    pub app_autoscaling: Option<&'a crate::lazy::Lazy<crate::aws::services::dynamodb::DdbTableScaling>>,
 }
 
 pub fn ddb_table_section_lines(table: &DdbTable, section: DdbTableDetailSection, lz: &DdbLazy) -> Vec<(String, String)> {
@@ -218,7 +219,11 @@ pub fn ddb_table_section_lines(table: &DdbTable, section: DdbTableDetailSection,
                     }
                 }
                 rows.push((String::new(), String::new()));
-                rows.extend(ddb_autoscaling_rows(table, lz.autoscaling));
+                rows.extend(if table.has_replica_autoscaling() {
+                    ddb_replica_scaling_rows(lz.autoscaling)
+                } else {
+                    ddb_table_scaling_rows(lz.app_autoscaling)
+                });
             }
             rows
         }
@@ -441,25 +446,52 @@ fn scaling_line(s: Option<&crate::aws::services::dynamodb::DdbScaling>) -> Strin
         (None, Some(b)) => format!("max {b} units"),
         (None, None) => "—".to_string(),
     };
-    match s.target {
-        Some(t) => format!("{range}  ·  target {}% utilisation", (t * 10.0).round() / 10.0),
-        None => range,
-    }
+    let mut parts = vec![range];
+    parts.extend(s.target.map(|t| format!("target {}% utilisation", (t * 10.0).round() / 10.0)));
+    parts.extend(s.notes.iter().cloned());
+    parts.join("  ·  ")
 }
 
-/// Capacity's auto scaling block for a provisioned table. A global table's
-/// comes from `DescribeTableReplicaAutoScaling`; a single-Region table's lives
-/// in Application Auto Scaling, which neboto doesn't call.
-fn ddb_autoscaling_rows(
-    table: &DdbTable,
+/// Read and Write for the table or replica, then a pair per index.
+fn scaling_rows(
+    read: Option<&crate::aws::services::dynamodb::DdbScaling>,
+    write: Option<&crate::aws::services::dynamodb::DdbScaling>,
+    indexes: &[(
+        String,
+        Option<crate::aws::services::dynamodb::DdbScaling>,
+        Option<crate::aws::services::dynamodb::DdbScaling>,
+    )],
+) -> Vec<(String, String)> {
+    let mut rows = vec![("Read".to_string(), scaling_line(read)), ("Write".to_string(), scaling_line(write))];
+    for (name, read, write) in indexes {
+        rows.push((format!("  {name} read"), scaling_line(read.as_ref())));
+        rows.push((format!("  {name} write"), scaling_line(write.as_ref())));
+    }
+    rows
+}
+
+/// Capacity's auto scaling block for a provisioned single-Region table.
+fn ddb_table_scaling_rows(
+    state: Option<&crate::lazy::Lazy<crate::aws::services::dynamodb::DdbTableScaling>>,
+) -> Vec<(String, String)> {
+    let mut rows = vec![("Auto scaling".to_string(), String::new())];
+    match state {
+        None | Some(crate::lazy::Lazy::Loading) => rows.push((String::new(), "Loading…".to_string())),
+        Some(crate::lazy::Lazy::Error(e)) => rows.extend(error_rows(e)),
+        Some(crate::lazy::Lazy::Loaded(s)) => {
+            rows.extend(scaling_rows(s.read.as_ref(), s.write.as_ref(), &s.indexes));
+            if let Some(e) = &s.policy_error {
+                rows.extend(error_rows(&format!("Scaling policies unavailable: {e}")));
+            }
+        }
+    }
+    rows
+}
+
+/// Capacity's auto scaling block for a provisioned global table.
+fn ddb_replica_scaling_rows(
     state: Option<&crate::lazy::Lazy<Vec<crate::aws::services::dynamodb::DdbReplicaScaling>>>,
 ) -> Vec<(String, String)> {
-    if !table.has_replica_autoscaling() {
-        return vec![
-            ("Auto scaling".to_string(), String::new()),
-            (String::new(), "· set in Application Auto Scaling for a single-Region table — not shown here".to_string()),
-        ];
-    }
     let mut rows = vec![("Replica auto scaling".to_string(), String::new())];
     let list = match state {
         None | Some(crate::lazy::Lazy::Loading) => {
@@ -479,12 +511,7 @@ fn ddb_autoscaling_rows(
         rows.push((String::new(), String::new()));
         let head = if r.status.is_empty() { r.region.clone() } else { format!("{}  ·  {}", r.region, r.status) };
         rows.push((head, String::new()));
-        rows.push(("Read".to_string(), scaling_line(r.read.as_ref())));
-        rows.push(("Write".to_string(), scaling_line(r.write.as_ref())));
-        for (name, read, write) in &r.indexes {
-            rows.push((format!("  {name} read"), scaling_line(read.as_ref())));
-            rows.push((format!("  {name} write"), scaling_line(write.as_ref())));
-        }
+        rows.extend(scaling_rows(r.read.as_ref(), r.write.as_ref(), &r.indexes));
     }
     rows
 }

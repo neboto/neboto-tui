@@ -948,9 +948,14 @@ the service you're touching.
   **Replica auto scaling** (Capacity's hook) calls
   `DescribeTableReplicaAutoScaling` only for a *provisioned global* table;
   the API is documented for 2019.11.21 global tables only, and what it does
-  for a single-Region table is unverified. A single-Region table's auto
-  scaling lives in Application Auto Scaling (not called yet), so Capacity
-  says so rather than showing nothing.
+  for a single-Region table is unverified. A provisioned **single-Region**
+  table's comes from Application Auto Scaling: one `DescribeScalableTargets`
+  for the table and its GSIs (50 ids a call), then `DescribeScalingPolicies`
+  only for those with a target. That call takes a single `ResourceId`, and
+  leaving it out lists every DynamoDB policy in the Region. No target reads
+  "fixed capacity"; a policy call that fails reads "policy unknown" beside
+  the range, with the error below. Only DynamoDB's two predefined metrics
+  make a target a percentage, so a custom metric's shows as a bare number.
 - **DynamoDB item browser** (`o`, `i` until v0.15; `ddb_item_browser.rs`; the language is
   `dynamodb/query.rs`) — one query line, compiled per keystroke into a Query
   or a Scan; the plan line under it shows which and why. Things the API

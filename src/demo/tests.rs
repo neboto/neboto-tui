@@ -520,3 +520,19 @@ async fn dynamodb_arn_calls_route_past_the_account_based_endpoint() {
     assert_eq!(exports.len(), 2);
     assert!(exports.iter().any(|e| e.status == "COMPLETED" && e.item_count == Some(48211)));
 }
+
+#[tokio::test]
+async fn dynamodb_auto_scaling_through_the_sdk() {
+    use crate::aws::services::dynamodb::fetch_ddb_app_autoscaling;
+    let client = aws_sdk_applicationautoscaling::Client::new(&demo_config().await);
+    let s = fetch_ddb_app_autoscaling(client.clone(), "catalog".into(), vec![]).await.expect("catalog");
+    let (read, write) = (s.read.expect("read"), s.write.expect("write"));
+    assert_eq!((read.min, read.max, read.target), (Some(10), Some(200), Some(70.0)));
+    assert_eq!((write.min, write.max, write.target), (Some(2), Some(20), Some(70.0)));
+    assert!(read.notes.is_empty() && s.policy_error.is_none());
+
+    // No target: a row per index all the same, reading as fixed capacity.
+    let s = fetch_ddb_app_autoscaling(client, "orders".into(), vec!["byStatus".into()]).await.expect("orders");
+    assert_eq!((s.read, s.write), (None, None));
+    assert_eq!(s.indexes, vec![("byStatus".to_string(), None, None)]);
+}
