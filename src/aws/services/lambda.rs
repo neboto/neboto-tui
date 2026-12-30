@@ -21,6 +21,11 @@ impl LambdaService {
             client: aws_clients.lambda_client(),
         }
     }
+
+    #[cfg(test)]
+    pub(crate) fn from_client(client: LambdaClient) -> Self {
+        Self { client }
+    }
 }
 
 #[async_trait]
@@ -115,6 +120,44 @@ impl AwsService for LambdaService {
             }
         }
 
+        // Phase 3: capacity providers (the tab after Layers). Most accounts
+        // have none, and an older read policy denies the call, so a failure
+        // is silent and the tab's empty state names the permission. A list
+        // cut short after some rows *is* unusual, and warns.
+        if fn_err.is_none() || layer_err.is_none() {
+            let mut listed = 0usize;
+            let mut paginator = self.client.list_capacity_providers().into_paginator().send();
+            while let Some(result) = paginator.next().await {
+                match result {
+                    Ok(page) => {
+                        let batch: Vec<Box<dyn Resource>> = page
+                            .capacity_providers()
+                            .iter()
+                            .map(|p| Box::new(LambdaCapacityProvider::from_sdk(p)) as Box<dyn Resource>)
+                            .collect();
+                        if batch.is_empty() {
+                            continue;
+                        }
+                        listed += batch.len();
+                        total += batch.len();
+                        send_batch(batch, total);
+                    }
+                    Err(e) => {
+                        if listed > 0 {
+                            let _ = event_tx.send(Event::ResourceLoadWarning {
+                                service: service_type,
+                                warning: format!(
+                                    "capacity providers cut short at {listed}: {}",
+                                    crate::error::sdk_error_message(&e)
+                                ),
+                            });
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+
         match (fn_err, layer_err) {
             (Some(error), Some(_)) => {
                 let _ = event_tx.send(Event::ResourceLoadError { service: service_type, error });
@@ -164,7 +207,20 @@ pub struct LambdaFunction {
     /// SQS queue / SNS topic ARN that async invocations land in after every
     /// retry fails. Comes back on `ListFunctions`, so it costs nothing.
     pub dead_letter_arn: Option<String>,
+    /// Set when the function runs on Lambda Managed Instances.
+    pub capacity_provider: Option<FunctionCapacityProvider>,
     pub tags: HashMap<String, String>,
+}
+
+/// The capacity provider a function is configured for. `ListFunctions`
+/// describes `$LATEST`, and only published versions run on the instances, so
+/// this is what the *next* published version gets.
+#[derive(Debug, Clone)]
+pub struct FunctionCapacityProvider {
+    pub arn: String,
+    /// Concurrent invocations per execution environment; `None` = Lambda picks.
+    pub max_concurrency: Option<i32>,
+    pub memory_gib_per_vcpu: Option<f64>,
 }
 
 impl LambdaFunction {
@@ -227,6 +283,14 @@ impl LambdaFunction {
                 .and_then(|d| d.target_arn())
                 .filter(|s| !s.is_empty())
                 .map(|s| s.to_string()),
+            capacity_provider: f
+                .capacity_provider_config()
+                .and_then(|c| c.lambda_managed_instances_capacity_provider_config())
+                .map(|c| FunctionCapacityProvider {
+                    arn: c.capacity_provider_arn().to_string(),
+                    max_concurrency: c.per_execution_environment_max_concurrency(),
+                    memory_gib_per_vcpu: c.execution_environment_memory_gib_per_v_cpu(),
+                }),
             tags: HashMap::new(),
         }
     }
@@ -273,6 +337,7 @@ impl Resource for LambdaFunction {
         for x in &self.layers { r("Layer", x); }
         r("Log Group", &self.log_group);
         if let Some(x) = &self.dead_letter_arn { r("Dead Letter Target", x); }
+        if let Some(x) = &self.capacity_provider { r("Capacity Provider", &x.arn); }
         for (k, val) in &self.env_vars { r(&format!("Env {}", k), val); }
         v
     }
@@ -453,6 +518,263 @@ impl Resource for LambdaLayer {
             region, region, self.name
         ))
     }
+}
+
+// ── LambdaCapacityProvider ────────────────────────────────────────────────────
+
+/// A capacity provider: the VPC, instance and scaling settings for the EC2
+/// instances Lambda runs functions on (Lambda Managed Instances).
+/// `ListCapacityProviders` returns the same shape as `GetCapacityProvider`,
+/// so only the function versions on it are a second call.
+#[derive(Debug, Clone)]
+pub struct LambdaCapacityProvider {
+    pub name: String,
+    pub arn: String,
+    pub status: String,
+    pub subnet_ids: Vec<String>,
+    pub security_group_ids: Vec<String>,
+    pub operator_role: String,
+    pub architectures: Vec<String>,
+    pub allowed_instance_types: Vec<String>,
+    pub excluded_instance_types: Vec<String>,
+    pub scaling_mode: String,
+    pub max_vcpus: Option<i32>,
+    /// `(metric, target)`: "Average CPU utilization", 70.0.
+    pub scaling_policies: Vec<(String, f64)>,
+    pub kms_key_arn: String,
+    pub last_modified: String,
+    pub propagate_tags_mode: String,
+    /// Tags put on the instances, volumes and ENIs, sorted by key.
+    pub propagated_tags: Vec<(String, String)>,
+    pub log_group: String,
+    pub system_log_level: String,
+    pub tags: HashMap<String, String>,
+}
+
+impl LambdaCapacityProvider {
+    pub fn from_sdk(p: &aws_sdk_lambda::types::CapacityProvider) -> Self {
+        let arn = p.capacity_provider_arn().to_string();
+        let name = arn.rsplit(':').next().unwrap_or(&arn).to_string();
+        let vpc = p.vpc_config();
+        let inst = p.instance_requirements();
+        let scaling = p.capacity_provider_scaling_config();
+        let logging = p.telemetry_config().and_then(|t| t.logging_config());
+        let mut propagated_tags: Vec<(String, String)> = p
+            .propagate_tags()
+            .and_then(|t| t.explicit_tags())
+            .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+            .unwrap_or_default();
+        propagated_tags.sort();
+        Self {
+            status: p.state().as_str().to_string(),
+            subnet_ids: vpc.map(|v| v.subnet_ids().to_vec()).unwrap_or_default(),
+            security_group_ids: vpc.map(|v| v.security_group_ids().to_vec()).unwrap_or_default(),
+            operator_role: p
+                .permissions_config()
+                .map(|c| c.capacity_provider_operator_role_arn().to_string())
+                .unwrap_or_default(),
+            architectures: inst
+                .map(|i| i.architectures().iter().map(|a| a.as_str().to_string()).collect())
+                .unwrap_or_default(),
+            allowed_instance_types: inst.map(|i| i.allowed_instance_types().to_vec()).unwrap_or_default(),
+            excluded_instance_types: inst.map(|i| i.excluded_instance_types().to_vec()).unwrap_or_default(),
+            scaling_mode: scaling
+                .and_then(|s| s.scaling_mode())
+                .map(|m| m.as_str().to_string())
+                .unwrap_or_default(),
+            max_vcpus: scaling.and_then(|s| s.max_v_cpu_count()),
+            scaling_policies: scaling
+                .map(|s| {
+                    s.scaling_policies()
+                        .iter()
+                        .map(|p| (scaling_metric_label(p.predefined_metric_type().as_str()), p.target_value()))
+                        .collect()
+                })
+                .unwrap_or_default(),
+            kms_key_arn: p.kms_key_arn().unwrap_or("").to_string(),
+            last_modified: p.last_modified().unwrap_or("").to_string(),
+            propagate_tags_mode: p
+                .propagate_tags()
+                .and_then(|t| t.mode())
+                .map(|m| m.as_str().to_string())
+                .unwrap_or_default(),
+            propagated_tags,
+            // Lambda's documented default when none is configured.
+            log_group: logging
+                .and_then(|l| l.log_group())
+                .filter(|g| !g.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("/aws/lambda/capacity-provider/{name}")),
+            system_log_level: logging
+                .and_then(|l| l.system_log_level())
+                .map(|l| l.as_str().to_string())
+                .unwrap_or_default(),
+            tags: HashMap::new(),
+            name,
+            arn,
+        }
+    }
+}
+
+/// `LambdaCapacityProviderAverageCPUUtilization` → `Average CPU utilization`.
+/// A metric this doesn't know keeps its API name.
+fn scaling_metric_label(metric: &str) -> String {
+    match metric.strip_prefix("LambdaCapacityProviderAverage").and_then(|m| m.strip_suffix("Utilization")) {
+        Some(what) if !what.is_empty() => format!("Average {what} utilization"),
+        _ => metric.to_string(),
+    }
+}
+
+crate::sections! {
+    pub enum LambdaCapacityProviderDetailSection,
+    pub static LAMBDA_CAPACITY_PROVIDER_SECTIONS = [
+        Overview "Overview" => crate::app::App::trigger_lambda_capacity_provider_functions_load,
+        Functions "Functions" => crate::app::App::trigger_lambda_capacity_provider_functions_load,
+    ]
+}
+
+impl Resource for LambdaCapacityProvider {
+    fn list_summary(&self) -> Option<String> {
+        let mut parts = Vec::new();
+        if !self.architectures.is_empty() {
+            parts.push(self.architectures.join("/"));
+        }
+        if let Some(n) = self.max_vcpus {
+            parts.push(format!("max {n} vCPU"));
+        }
+        (!parts.is_empty()).then(|| parts.join(" · "))
+    }
+    fn references(&self) -> Vec<(String, String)> {
+        let mut v = sg_refs(self.security_group_ids());
+        let mut r = |l: &str, x: &str| {
+            if !x.is_empty() {
+                v.push((l.to_string(), x.to_string()));
+            }
+        };
+        for x in &self.subnet_ids {
+            r("Subnet", x);
+        }
+        r("Operator Role", &self.operator_role);
+        r("KMS Key", &self.kms_key_arn);
+        r("Log Group", &self.log_group);
+        v
+    }
+    fn security_group_ids(&self) -> Vec<String> {
+        self.security_group_ids.clone()
+    }
+    fn detail_sections(&self) -> Option<&'static crate::sections::SectionDescriptor> {
+        Some(&LAMBDA_CAPACITY_PROVIDER_SECTIONS)
+    }
+    fn cli_command(&self) -> Option<String> {
+        Some(format!(
+            "aws lambda get-capacity-provider --capacity-provider-name {}",
+            crate::aws::resource::shell_quote(&self.name)
+        ))
+    }
+    fn trail_lookup_keys(&self) -> Vec<String> {
+        vec![self.arn.clone(), self.name.clone()]
+    }
+    fn id(&self) -> &str {
+        &self.arn
+    }
+    fn name(&self) -> &str {
+        &self.name
+    }
+    fn resource_type(&self) -> &str {
+        "Lambda Capacity Provider"
+    }
+    fn state(&self) -> ResourceState {
+        match self.status.as_str() {
+            "Active" => ResourceState::Running,
+            "Pending" => ResourceState::Pending,
+            "Failed" => ResourceState::Unavailable,
+            "Deleting" => ResourceState::Deleting,
+            other => ResourceState::Unknown(other.to_string()),
+        }
+    }
+    fn state_label(&self) -> String {
+        crate::aws::resource::native_state_label(&self.status, || self.state())
+    }
+    fn tags(&self) -> &HashMap<String, String> {
+        &self.tags
+    }
+    fn search_text(&self) -> String {
+        format!(
+            "{} {} {} {} {}",
+            self.name,
+            self.arn,
+            self.status,
+            self.architectures.join(" "),
+            self.allowed_instance_types.join(" ")
+        )
+    }
+    fn details(&self) -> Vec<(String, String)> {
+        vec![
+            ("Capacity Provider".to_string(), self.name.clone()),
+            ("State".to_string(), self.status.clone()),
+            ("Architectures".to_string(), self.architectures.join(", ")),
+        ]
+    }
+    fn clone_box(&self) -> Box<dyn Resource> {
+        Box::new(self.clone())
+    }
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+    /// The list page: AWS documents no per-provider console URL.
+    fn console_url(&self, region: &str) -> Option<String> {
+        Some(format!(
+            "https://{region}.console.aws.amazon.com/lambda/home?region={region}#/capacity-providers"
+        ))
+    }
+}
+
+/// One function version on a capacity provider.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CapacityProviderFunctionVersion {
+    pub function: String,
+    /// A version number or `$LATEST.PUBLISHED`; empty if the ARN had none.
+    pub version: String,
+    pub state: String,
+}
+
+impl CapacityProviderFunctionVersion {
+    pub fn new(function_arn: &str, state: &str) -> Self {
+        let tail = function_arn.split_once(":function:").map_or(function_arn, |(_, t)| t);
+        let (function, version) = tail.split_once(':').unwrap_or((tail, ""));
+        Self { function: function.to_string(), version: version.to_string(), state: state.to_string() }
+    }
+}
+
+/// Every function version on a provider (AWS allows 100), by function name,
+/// then newest version first with `$LATEST.PUBLISHED` on top.
+pub async fn fetch_capacity_provider_functions(
+    client: LambdaClient,
+    provider_name: String,
+) -> std::result::Result<Vec<CapacityProviderFunctionVersion>, String> {
+    let mut out = Vec::new();
+    let mut pages = client
+        .list_function_versions_by_capacity_provider()
+        .capacity_provider_name(provider_name)
+        .into_paginator()
+        .send();
+    while let Some(page) = pages.next().await {
+        let page = page.map_err(|e| crate::error::sdk_error_message(&e))?;
+        out.extend(
+            page.function_versions()
+                .iter()
+                .map(|f| CapacityProviderFunctionVersion::new(f.function_arn(), f.state().as_str())),
+        );
+    }
+    sort_capacity_provider_functions(&mut out);
+    Ok(out)
+}
+
+fn sort_capacity_provider_functions(v: &mut [CapacityProviderFunctionVersion]) {
+    v.sort_by_cached_key(|f| {
+        let n = f.version.parse::<u64>().unwrap_or(u64::MAX);
+        (f.function.clone(), std::cmp::Reverse(n))
+    });
 }
 
 /// One published version of a layer (Versions section).
@@ -1506,6 +1828,49 @@ mod layer_tests {
         let ext = "arn:aws:lambda:us-east-1:464622532012:layer:Datadog-Extension:65";
         assert!(function_layer_row_target(f, "  Layer 2", ext).is_none(), "another account's layer");
         assert!(function_layer_row_target(f, "ARN", &format!("{UTILS}:3")).is_none(), "label-keyed");
+    }
+}
+
+#[cfg(test)]
+mod capacity_provider_tests {
+    use super::*;
+    use aws_sdk_lambda::types as t;
+
+    const ARN: &str = "arn:aws:lambda:us-east-1:111111111111:capacity-provider:batch";
+
+    #[test]
+    fn unset_config_reads_as_lambdas_defaults() {
+        let p = LambdaCapacityProvider::from_sdk(
+            &t::CapacityProvider::builder()
+                .capacity_provider_arn(ARN)
+                .state(t::CapacityProviderState::Failed)
+                .build()
+                .unwrap(),
+        );
+        assert_eq!(p.name, "batch");
+        assert_eq!(p.log_group, "/aws/lambda/capacity-provider/batch");
+        assert_eq!(p.state_label(), "failed", "the API's word, not the bucket's");
+        assert!(p.list_summary().is_none());
+        assert!(p.references().iter().all(|(_, v)| !v.is_empty()), "an empty key would match everything");
+    }
+
+    #[test]
+    fn scaling_metric_names_are_shortened_only_when_known() {
+        assert_eq!(scaling_metric_label("LambdaCapacityProviderAverageCPUUtilization"), "Average CPU utilization");
+        assert_eq!(scaling_metric_label("LambdaCapacityProviderAverageGPUUtilization"), "Average GPU utilization");
+        assert_eq!(scaling_metric_label("SomethingNew"), "SomethingNew");
+    }
+
+    #[test]
+    fn versions_sort_by_function_then_newest() {
+        let f = "arn:aws:lambda:us-east-1:111111111111:function";
+        let mut v: Vec<_> = ["b:1", "a:2", "a:10", "a:$LATEST.PUBLISHED"]
+            .iter()
+            .map(|q| CapacityProviderFunctionVersion::new(&format!("{f}:{q}"), "Active"))
+            .collect();
+        sort_capacity_provider_functions(&mut v);
+        let got: Vec<_> = v.iter().map(|f| (f.function.as_str(), f.version.as_str())).collect();
+        assert_eq!(got, [("a", "$LATEST.PUBLISHED"), ("a", "10"), ("a", "2"), ("b", "1")]);
     }
 }
 

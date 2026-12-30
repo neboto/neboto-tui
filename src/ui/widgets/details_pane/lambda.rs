@@ -135,6 +135,149 @@ fn lambda_layer_sharing_lines(
     rows
 }
 
+// ── Lambda Capacity Provider (eager Overview, lazy Functions) ──────────────
+
+/// Functions row label — `lambda_row_jump_target` keys on it.
+pub const LAMBDA_CAPACITY_PROVIDER_ROW_FUNCTION: &str = "Function";
+
+pub fn lambda_capacity_provider_section_lines(
+    p: &crate::aws::services::lambda::LambdaCapacityProvider,
+    section: crate::aws::services::lambda::LambdaCapacityProviderDetailSection,
+    functions: Option<&Lazy<Vec<crate::aws::services::lambda::CapacityProviderFunctionVersion>>>,
+) -> Vec<(String, String)> {
+    use crate::aws::services::lambda::LambdaCapacityProviderDetailSection as S;
+    match section {
+        S::Overview => capacity_provider_overview_rows(p, functions),
+        S::Functions => capacity_provider_function_rows(functions),
+    }
+}
+
+fn capacity_provider_overview_rows(
+    p: &crate::aws::services::lambda::LambdaCapacityProvider,
+    functions: Option<&Lazy<Vec<crate::aws::services::lambda::CapacityProviderFunctionVersion>>>,
+) -> Vec<(String, String)> {
+    let kv = |k: &str, v: String| (k.to_string(), v);
+    let blank = || (String::new(), String::new());
+    let or = |v: &str, none: &str| if v.is_empty() { none.to_string() } else { v.to_string() };
+    let mut rows = vec![
+        blank(),
+        kv("Capacity Provider", p.name.clone()),
+        kv("ARN", p.arn.clone()),
+        kv("State", if p.status == "Failed" { format!("✗ {}", p.status) } else { p.status.clone() }),
+        kv("Last Modified", or(p.last_modified.split('.').next().unwrap_or(""), "—")),
+        blank(),
+        kv("Runs", match functions {
+            None | Some(Lazy::Loading) => "Loading…".to_string(),
+            Some(Lazy::Error(e)) => format!("⚠ {e}"),
+            Some(Lazy::Loaded(vs)) if vs.is_empty() => "No function versions".to_string(),
+            Some(Lazy::Loaded(vs)) => {
+                let mut names: Vec<&str> = vs.iter().map(|v| v.function.as_str()).collect();
+                names.dedup();
+                let s = |n: usize| if n == 1 { "" } else { "s" };
+                format!(
+                    "{} version{} of {} function{} (see Functions)",
+                    vs.len(), s(vs.len()), names.len(), s(names.len())
+                )
+            }
+        }),
+        blank(),
+        kv("Instances", String::new()),
+        kv("Architectures", or(&p.architectures.join(", "), "—")),
+    ];
+    if p.allowed_instance_types.is_empty() && p.excluded_instance_types.is_empty() {
+        rows.push(kv("Instance Types", "Any — Lambda chooses".to_string()));
+    }
+    if !p.allowed_instance_types.is_empty() {
+        rows.push(kv("Allowed Types", p.allowed_instance_types.join(", ")));
+    }
+    if !p.excluded_instance_types.is_empty() {
+        rows.push(kv("Excluded Types", p.excluded_instance_types.join(", ")));
+    }
+    rows.push(kv("KMS Key", or(&p.kms_key_arn, "AWS managed key")));
+    rows.push(kv("Operator Role", or(&p.operator_role, "—")));
+
+    rows.push(blank());
+    rows.push(kv("Scaling", String::new()));
+    rows.push(kv("Mode", or(&p.scaling_mode, "—")));
+    rows.push(kv("Max vCPUs", p.max_vcpus.map_or("—".to_string(), |n| n.to_string())));
+    for (metric, target) in &p.scaling_policies {
+        rows.push(kv(metric, format!("target {target}%")));
+    }
+
+    // One row per id, so each one jumps. AWS allows 16 subnets.
+    rows.push(blank());
+    rows.push(kv("Network", String::new()));
+    for id in &p.subnet_ids {
+        rows.push(kv("Subnet", id.clone()));
+    }
+    for id in &p.security_group_ids {
+        rows.push(kv("Security Group", id.clone()));
+    }
+    if p.subnet_ids.is_empty() && p.security_group_ids.is_empty() {
+        rows.push(kv("", "No VPC configuration returned".to_string()));
+    }
+
+    rows.push(blank());
+    rows.push(kv("System Logs", String::new()));
+    rows.push(kv("Log Group", p.log_group.clone()));
+    rows.push(kv("Log Level", or(&p.system_log_level, "—")));
+
+    rows.push(blank());
+    rows.push(kv("Tags on Instances", String::new()));
+    rows.push(kv("Propagation", or(&p.propagate_tags_mode, "None")));
+    const MAX_TAGS: usize = 8;
+    for (k, v) in p.propagated_tags.iter().take(MAX_TAGS) {
+        rows.push((format!("  {k}"), or(v, "—")));
+    }
+    if p.propagated_tags.len() > MAX_TAGS {
+        rows.push(kv("", format!("· {} more", p.propagated_tags.len() - MAX_TAGS)));
+    }
+    rows.push(blank());
+    rows
+}
+
+/// Each function once, with its versions under it: the API lists versions,
+/// and several are often the same function.
+fn capacity_provider_function_rows(
+    functions: Option<&Lazy<Vec<crate::aws::services::lambda::CapacityProviderFunctionVersion>>>,
+) -> Vec<(String, String)> {
+    let note = |v: &str| (String::new(), v.to_string());
+    let versions = match functions {
+        None | Some(Lazy::Loading) => return vec![note("Loading…")],
+        Some(Lazy::Error(e)) => return error_rows(e),
+        Some(Lazy::Loaded(vs)) if vs.is_empty() => {
+            return vec![
+                note("No function versions"),
+                note("· a function runs here once a version of it is published"),
+            ]
+        }
+        Some(Lazy::Loaded(vs)) => vs,
+    };
+    let mut rows = Vec::new();
+    let mut last: Option<&str> = None;
+    for v in versions {
+        if last != Some(v.function.as_str()) {
+            rows.push(note(""));
+            rows.push((LAMBDA_CAPACITY_PROVIDER_ROW_FUNCTION.to_string(), v.function.clone()));
+            last = Some(&v.function);
+        }
+        let label = match v.version.as_str() {
+            "" => "  Unqualified".to_string(),
+            q if q.starts_with('$') => format!("  {q}"),
+            n => format!("  Version {n}"),
+        };
+        let state = match v.state.as_str() {
+            "Active" => "✓ Active".to_string(),
+            "Failed" => "✗ Failed".to_string(),
+            "ActiveNonInvocable" => "⚠ Active, but can't be invoked".to_string(),
+            other => other.to_string(),
+        };
+        rows.push((label, state));
+    }
+    rows.push(note(""));
+    rows
+}
+
 // ── Lambda Function Split Pane ────────────────────────────────────────────────
 
 pub(super) fn render_lambda_function_split(
@@ -590,7 +733,8 @@ pub(super) fn lambda_config_lines(
         }
     } else {
         rows.push(("".to_string(), "".to_string()));
-        rows.push(("VPC".to_string(), "Not attached".to_string()));
+        let vpc = if func.capacity_provider.is_some() { "The capacity provider's" } else { "Not attached" };
+        rows.push(("VPC".to_string(), vpc.to_string()));
     }
 
     if !func.layers.is_empty() {
@@ -616,6 +760,28 @@ pub(super) fn lambda_config_lines(
                 ),
             ));
         }
+    }
+
+    // Below the ungrouped rows: exports nest everything after a group header
+    // under it, and `IAM Role` or `VPC` must not move for these functions.
+    if let Some(cp) = &func.capacity_provider {
+        rows.push(("".to_string(), "".to_string()));
+        rows.push(("Managed Instances ($LATEST)".to_string(), "".to_string()));
+        rows.push(("Capacity Provider".to_string(), cp.arn.clone()));
+        rows.push((
+            "Max Concurrency".to_string(),
+            cp.max_concurrency
+                .map_or("Lambda's default".to_string(), |n| format!("{n} per execution environment")),
+        ));
+        if let Some(gib) = cp.memory_gib_per_vcpu {
+            rows.push(("Memory per vCPU".to_string(), format!("{gib} GiB")));
+        }
+        // ListFunctions describes $LATEST; an older published version may
+        // still be on another provider, or on none.
+        rows.push((
+            "".to_string(),
+            "· only published versions run on the instances — the provider's Functions lists them".to_string(),
+        ));
     }
 
     rows.extend(lambda_concurrency_lines(func, conc_state, account_state));

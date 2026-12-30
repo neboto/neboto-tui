@@ -31,6 +31,9 @@
 //! - Lambda access (#397): `orders-api` has a policy only on its `live` alias
 //!   (API Gateway), `thumbnail-resizer` has a public URL, and `shared-utils`
 //!   version 3 is shared with the organization and one partner account
+//! - Lambda capacity providers (#483): `order-enrichment` runs on
+//!   `orders-steady` (two live versions, one deactivated); `gpu-trial`
+//!   failed to create and has no functions
 //! - List-time tags (#29): the `orders-api-errors` and `storefront-alb-5xx`
 //!   alarms and the `orders-api` log group are `team=storefront`,
 //!   `nightly-report`'s log group `team=data` (so `ls @cw -f tag:team=storefront`
@@ -289,6 +292,7 @@ pub static FIXTURES: &[Fixture] = &[
     fx!("lambda", "GET /2015-03-31/functions/orders-api", "GetFunction-orders-api.json"),
     fx!("lambda", "GET /2015-03-31/functions/thumbnail-resizer", "GetFunction-thumbnail-resizer.json"),
     fx!("lambda", "GET /2015-03-31/functions/nightly-report", "GetFunction-nightly-report.json"),
+    fx!("lambda", "GET /2015-03-31/functions/order-enrichment", "GetFunction-order-enrichment.json"),
     fx!("lambda", "GET /2019-09-30/functions/orders-api/concurrency", "GetFunctionConcurrency-orders-api.json"),
     fx!("lambda", "GET /2019-09-25/functions/*/event-invoke-config", "NotFound.json"),
     fx!("lambda", "GET /2016-08-19/account-settings", "GetAccountSettings.json"),
@@ -303,6 +307,9 @@ pub static FIXTURES: &[Fixture] = &[
     fx!("lambda", "GET /2018-10-31/layers/shared-utils/versions", "ListLayerVersions-shared-utils.json"),
     fx!("lambda", "GET /2018-10-31/layers/pandas-py39/versions", "ListLayerVersions-pandas-py39.json"),
     fx!("lambda", "GET /2018-10-31/layers/pdf-render/versions", "ListLayerVersions-pdf-render.json"),
+    fx!("lambda", "GET /2025-11-30/capacity-providers", "ListCapacityProviders.json"),
+    fx!("lambda", "GET /2025-11-30/capacity-providers/orders-steady/function-versions", "ListFunctionVersionsByCapacityProvider-orders-steady.json"),
+    fx!("lambda", "GET /2025-11-30/capacity-providers/gpu-trial/function-versions", "ListFunctionVersionsByCapacityProvider-gpu-trial.json"),
     // ── CloudFormation ───────────────────────────────────────────────────────
     // Per-stack calls pass the stack ARN, which carries the name.
     fx!("cloudformation", "DescribeStacks", "DescribeStacks.xml"),

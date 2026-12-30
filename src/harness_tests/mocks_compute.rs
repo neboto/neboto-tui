@@ -259,6 +259,17 @@ pub(super) fn mocks() -> Vec<Mock> {
             )),
         ),
         (
+            ServiceType::Lambda,
+            "LambdaCapacityProvider",
+            Box::new(svc::lambda::LambdaCapacityProvider::from_sdk(
+                &aws_sdk_lambda::types::CapacityProvider::builder()
+                    .capacity_provider_arn("arn:aws:lambda:us-east-1:123456789012:capacity-provider:mock-provider")
+                    .state(aws_sdk_lambda::types::CapacityProviderState::Active)
+                    .build()
+                    .unwrap(),
+            )),
+        ),
+        (
             ServiceType::TransitGateway,
             "TgwAttachment",
             Box::new(svc::transit_gateway::TgwAttachment::from_sdk(

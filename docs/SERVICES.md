@@ -284,6 +284,32 @@ the service you're touching.
   section of its own, not rows in Versions, because permissions are per
   version: one call each, newest `MAX_LAYER_SHARING_VERSIONS` only, and the
   rest are said to be unchecked.
+  **Capacity Providers tab (`3`, #483).** Lambda Managed Instances:
+  functions on EC2 instances Lambda runs in your VPC. `ListCapacityProviders`
+  is a third phase of the list load. It fails **silently**, unlike the Layers
+  phase, because most accounts have no providers and an older read policy
+  denies the call; the tab's empty state names the permission instead. A list
+  cut short after some rows does warn. No `GetCapacityProvider`: it returns
+  the same `CapacityProvider` type.
+  - **Functions** (`ListFunctionVersionsByCapacityProvider`,
+    `lazy.lambda_capacity_provider_functions`, provider-ARN-keyed, shared with
+    the Overview's `Runs` count) answers with function *versions*, up to 100
+    per provider, so the section groups them under one jumpable `Function`
+    row each (`LAMBDA_CAPACITY_PROVIDER_ROW_FUNCTION`, label-keyed).
+    `$LATEST.PUBLISHED` is a real version here, special to managed instances.
+  - The function pane's rows are headed `Managed Instances ($LATEST)`:
+    `ListFunctions` describes `$LATEST`, and only published versions run on
+    the instances, so an older version can be on another provider.
+  - `arn_jump_target` handles `capacity-provider:` before the function arm,
+    which would look for a function named "capacity-provider".
+  - The SDK doc comment on `PerExecutionEnvironmentMaxConcurrency` says
+    environments per instance. The developer guide (and the field's name) say
+    invocations per execution environment; the pane follows the guide.
+  - `Log Group` falls back to the documented default,
+    `/aws/lambda/capacity-provider/<name>`. The console link is the list page:
+    AWS documents no per-provider URL.
+  - Not read: tags (`ListTags` per provider) and the min/max execution
+    environments per version (`GetFunctionScalingConfig`).
   **Access section (#397)** — one lazy bundle (`fetch_lambda_access`,
   `lazy.lambda_access`, ARN-keyed), each call best-effort: function URLs
   (`ListFunctionUrlConfigs` — the unqualified URL plus one per alias; auth
