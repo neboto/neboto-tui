@@ -1507,7 +1507,12 @@ the service you're touching.
   `DescribeDeliveryStream`). `FirehoseStream` 4-section split pane Overview /
   Destination / Processing / Tags(lazy). `parse_destination` flattens the SDK's
   per-destination-type union (Extended S3 / S3 / Redshift / OpenSearch / HTTP /
-  Splunk / Snowflake / Iceberg) into rows — source (Kinesis/MSK ARN),
+  Splunk / Snowflake / Iceberg / Elasticsearch / OpenSearch Serverless) into
+  rows. Every arm must read logging, buffering and processors: a skipped field
+  renders as "Not enabled" (#481), so a type neboto doesn't know goes through
+  `unread_reason()` and says "not read". Buffering is the destination's own;
+  the backup bucket's goes in the `S3 Backup` group. Only Redshift has no
+  hints of its own and uses its intermediate bucket's. Rows — source (Kinesis/MSK ARN),
   destination ARN (bucket / domain), and each processor's transform-Lambda ARN
   are jumpable via the generic ARN classifier. Overview shows failure reason
   (when `*_FAILED`), encryption, and the CloudWatch error-logging group;
