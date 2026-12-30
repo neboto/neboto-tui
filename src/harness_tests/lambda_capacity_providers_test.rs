@@ -138,49 +138,68 @@ async fn the_lenses_see_a_providers_network() {
     }
 }
 
-/// Answers `ListFunctions` and `ListLayers` with empty lists and denies
-/// `ListCapacityProviders`, as an account with an older read policy does.
-#[tokio::test]
-async fn a_denied_provider_list_is_silent() {
+/// Loads Lambda with `ListFunctions` and `ListLayers` answering empty lists
+/// and `ListCapacityProviders` failing, and returns the load's warnings.
+async fn warnings_when_providers_fail(status: u16, code: &'static str) -> Vec<String> {
     use aws_smithy_runtime_api::client::http::{
         http_client_fn, HttpConnector, HttpConnectorFuture, SharedHttpConnector,
     };
     use aws_smithy_runtime_api::client::orchestrator::{HttpRequest, HttpResponse};
     use aws_smithy_types::body::SdkBody;
 
-    #[derive(Debug)]
-    struct Deny;
-    impl HttpConnector for Deny {
+    #[derive(Debug, Clone)]
+    struct Fail(u16, &'static str);
+    impl HttpConnector for Fail {
         fn call(&self, req: HttpRequest) -> HttpConnectorFuture {
-            let denied = req.uri().contains("/capacity-providers");
-            let (status, body) = if denied { (403, r#"{"Message":"not authorized"}"#) } else { (200, "{}") };
+            let fails = req.uri().contains("/capacity-providers");
+            let (status, body) = if fails { (self.0, r#"{"Message":"no"}"#) } else { (200, "{}") };
             let mut resp = HttpResponse::new(status.try_into().unwrap(), SdkBody::from(body));
-            if denied {
-                resp.headers_mut().insert("x-amzn-errortype", "AccessDeniedException");
+            if fails {
+                resp.headers_mut().insert("x-amzn-errortype", self.1);
             }
             HttpConnectorFuture::ready(Ok(resp))
         }
     }
 
+    let fail = Fail(status, code);
     let client = aws_sdk_lambda::Client::from_conf(
         aws_sdk_lambda::Config::builder()
             .behavior_version(aws_config::BehaviorVersion::latest())
             .region(aws_config::Region::new("us-east-1"))
             .credentials_provider(aws_sdk_ec2::config::Credentials::new("t", "t", None, None, "t"))
-            .http_client(http_client_fn(|_, _| SharedHttpConnector::new(Deny)))
+            .retry_config(aws_config::retry::RetryConfig::disabled())
+            .http_client(http_client_fn(move |_, _| SharedHttpConnector::new(fail.clone())))
             .build(),
     );
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     use crate::aws::service::AwsService;
     LambdaService::from_client(client).list_resources_streaming(tx, ServiceType::Lambda).await.unwrap();
+    let mut warnings = Vec::new();
     let mut finished = false;
     while let Ok(e) = rx.try_recv() {
         match e {
-            Event::ResourceLoadWarning { warning, .. } => panic!("warned: {warning}"),
+            Event::ResourceLoadWarning { warning, .. } => warnings.push(warning),
             Event::ResourceLoadError { error, .. } => panic!("failed: {error}"),
             Event::ResourcesFullyLoaded { .. } => finished = true,
             _ => {}
         }
     }
     assert!(finished);
+    warnings
+}
+
+/// An account with an older read policy, or an endpoint without the call.
+#[tokio::test]
+async fn a_refused_provider_list_is_silent() {
+    for (status, code) in [(403, "AccessDeniedException"), (404, "ResourceNotFoundException"), (501, "NotImplemented")] {
+        assert!(warnings_when_providers_fail(status, code).await.is_empty(), "{status}");
+    }
+}
+
+/// No answer isn't "none": the tab would otherwise say there are no providers.
+#[tokio::test]
+async fn a_throttled_or_broken_provider_list_warns() {
+    for (status, code) in [(429, "TooManyRequestsException"), (500, "ServiceException")] {
+        assert_eq!(warnings_when_providers_fail(status, code).await, [format!("capacity providers: {code}: no")]);
+    }
 }

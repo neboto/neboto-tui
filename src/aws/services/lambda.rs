@@ -121,9 +121,10 @@ impl AwsService for LambdaService {
         }
 
         // Phase 3: capacity providers (the tab after Layers). Most accounts
-        // have none, and an older read policy denies the call, so a failure
-        // is silent and the tab's empty state names the permission. A list
-        // cut short after some rows *is* unusual, and warns.
+        // have none, and an older read policy denies the call, so a refusal
+        // is silent and the tab's empty state names the permission. A call
+        // that got no answer (throttled, 5xx, timeout) or a list cut short
+        // after some rows *is* unusual, and warns.
         if fn_err.is_none() || layer_err.is_none() {
             let mut listed = 0usize;
             let mut paginator = self.client.list_capacity_providers().into_paginator().send();
@@ -143,13 +144,17 @@ impl AwsService for LambdaService {
                         send_batch(batch, total);
                     }
                     Err(e) => {
-                        if listed > 0 {
+                        let what = if listed > 0 {
+                            Some(format!("capacity providers cut short at {listed}"))
+                        } else if is_unanswered(e.raw_response().map(|r| r.status().as_u16())) {
+                            Some("capacity providers".to_string())
+                        } else {
+                            None
+                        };
+                        if let Some(what) = what {
                             let _ = event_tx.send(Event::ResourceLoadWarning {
                                 service: service_type,
-                                warning: format!(
-                                    "capacity providers cut short at {listed}: {}",
-                                    crate::error::sdk_error_message(&e)
-                                ),
+                                warning: format!("{what}: {}", crate::error::sdk_error_message(&e)),
                             });
                         }
                         break;
@@ -518,6 +523,13 @@ impl Resource for LambdaLayer {
             region, region, self.name
         ))
     }
+}
+
+/// Whether a failed call got no real answer: throttled (429), a server error,
+/// or no response at all (timeout, dropped connection). A refusal (403, 404)
+/// or an operation the endpoint doesn't have (501) is an answer.
+fn is_unanswered(status: Option<u16>) -> bool {
+    status.is_none_or(|s| s == 429 || (s >= 500 && s != 501))
 }
 
 // ── LambdaCapacityProvider ────────────────────────────────────────────────────

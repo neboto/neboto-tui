@@ -286,10 +286,11 @@ the service you're touching.
   rest are said to be unchecked.
   **Capacity Providers tab (`3`, #483).** Lambda Managed Instances:
   functions on EC2 instances Lambda runs in your VPC. `ListCapacityProviders`
-  is a third phase of the list load. It fails **silently**, unlike the Layers
-  phase, because most accounts have no providers and an older read policy
-  denies the call; the tab's empty state names the permission instead. A list
-  cut short after some rows does warn. No `GetCapacityProvider`: it returns
+  is a third phase of the list load. A refusal is **silent**, unlike the
+  Layers phase, because most accounts have no providers and an older read
+  policy denies the call; the tab's empty state names the permission instead.
+  A call that got no answer (throttled, 5xx, timeout: `is_unanswered`) and a
+  list cut short after some rows do warn, or the tab would read as "none". No `GetCapacityProvider`: it returns
   the same `CapacityProvider` type.
   - **Functions** (`ListFunctionVersionsByCapacityProvider`,
     `lazy.lambda_capacity_provider_functions`, provider-ARN-keyed, shared with
