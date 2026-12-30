@@ -1,0 +1,27 @@
+{
+ "scans": [
+  {
+   "scanRunId": "scan-0c41",
+   "status": "SUCCEEDED",
+   "origin": "SCHEDULED",
+   "createdAt": "{{iso:now-8h}}",
+   "completedAt": "{{iso:now-7h}}"
+  },
+  {
+   "scanRunId": "scan-0c40",
+   "status": "FAILED",
+   "origin": "SCHEDULED",
+   "createdAt": "{{iso:now-32h}}",
+   "completedAt": "{{iso:now-31h}}",
+   "failureStage": "BUILDING",
+   "failureMessage": "npm ci exited with status 1"
+  },
+  {
+   "scanRunId": "scan-0c3f",
+   "status": "SUCCEEDED",
+   "origin": "MANUAL",
+   "createdAt": "{{iso:now-3d}}",
+   "completedAt": "{{iso:now-71h}}"
+  }
+ ]
+}

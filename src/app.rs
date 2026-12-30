@@ -94,6 +94,7 @@ pub fn has_sub_tabs(service: ServiceType) -> bool {
             | ServiceType::SecurityHub
             | ServiceType::Cognito
             | ServiceType::Inspector
+            | ServiceType::Continuum
             | ServiceType::Backup
             | ServiceType::ServiceCatalog
             | ServiceType::NetworkFirewall
@@ -367,6 +368,7 @@ macro_rules! sub_tab_table {
             SecurityHub => securityhub_view: SecurityHubView [Overview, Findings, Controls, Standards, Insights, Automations, Integrations, Configuration, Accounts],
             Cognito => cognito_view: CognitoView [UserPools, IdentityPools, Users],
             Inspector => inspector_view: InspectorView [Findings, Resources, Coverage, Filters, Members, Cis],
+            Continuum => continuum_view: ContinuumView [Environments, Issues, Findings, SupplyChain, Decisions, Pentests, Integrations],
             Fsx => fsx_view: FsxView [FileSystems, Volumes, Svms, Snapshots, DataRepos],
             S3Tables => s3tables_view: S3TablesView [Buckets, Tables],
             Bedrock => bedrock_view: BedrockView [FoundationModels, InferenceProfiles, Guardrails, KnowledgeBases, Agents, Prompts, Flows, CustomModels, ImportedModels],
@@ -1175,6 +1177,45 @@ impl FmsView {
     }
 }
 
+/// Sub-tab view for AWS Continuum.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum ContinuumView {
+    Environments,
+    Issues,
+    Findings,
+    SupplyChain,
+    Decisions,
+    Pentests,
+    Integrations}
+
+impl ContinuumView {
+    pub const ALL: [ContinuumView; 7] = [
+        ContinuumView::Environments,
+        ContinuumView::Issues,
+        ContinuumView::Findings,
+        ContinuumView::SupplyChain,
+        ContinuumView::Decisions,
+        ContinuumView::Pentests,
+        ContinuumView::Integrations,
+    ];
+
+    pub fn resource_type_filter(&self) -> &'static str {
+        match self {
+            ContinuumView::Environments => "Continuum Environment",
+            ContinuumView::Issues => "Continuum Issue",
+            ContinuumView::Findings => "Continuum Finding",
+            ContinuumView::SupplyChain => "Continuum Policy|Continuum Policy Exception",
+            ContinuumView::Decisions => "Continuum Package Decision",
+            ContinuumView::Pentests => "Continuum Pentest",
+            ContinuumView::Integrations => "Continuum Integration|Continuum Collector"}
+    }
+
+    /// The tab a Continuum resource type lists on.
+    pub fn for_type(rtype: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|v| type_filter_matches(v.resource_type_filter(), rtype))
+    }
+}
+
 /// Sub-tab view for WorkSpaces.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum WorkspacesView {
@@ -1462,6 +1503,7 @@ pub enum JumpView {
     Fms(FmsView),
     ElastiCache(ElastiCacheView),
     Workspaces(WorkspacesView),
+    Continuum(ContinuumView),
     Redshift(RedshiftView),
     Changes(ChangesView),
     ControlTower(ControlTowerView),
@@ -3037,6 +3079,7 @@ pub struct App {
     pub fms_view: FmsView,
     pub elasticache_view: ElastiCacheView,
     pub workspaces_view: WorkspacesView,
+    pub continuum_view: ContinuumView,
     pub fms_admin: Option<crate::aws::services::fms::FmsAdminInfo>,
 
     // Glue sub-tab view + per-type detail sections (all sub-tabs load eagerly;
@@ -3868,6 +3911,7 @@ impl App {
             fms_view: FmsView::Policies,
             elasticache_view: ElastiCacheView::Caches,
             workspaces_view: WorkspacesView::Workspaces,
+            continuum_view: ContinuumView::Environments,
             fms_admin: None,
             glue_view: GlueView::Databases,
 
@@ -7074,6 +7118,31 @@ impl App {
             }
         }
 
+        // Continuum (Environments / Issues / Findings / Supply Chain /
+        // Decisions / Pentests / Integrations) sub-tab switching
+        if !self.search_active && self.current_service == Some(ServiceType::Continuum) {
+            let views = ContinuumView::ALL;
+            match key.code {
+                KeyCode::Char(c @ '1'..='7') => {
+                    self.continuum_view = views[c as usize - '1' as usize];
+                    self.update_search();
+                    return Ok(());
+                }
+                KeyCode::Tab | KeyCode::BackTab => {
+                    let cur = views.iter().position(|v| *v == self.continuum_view).unwrap_or(0);
+                    let next = if key.code == KeyCode::Tab {
+                        (cur + 1) % views.len()
+                    } else {
+                        (cur + views.len() - 1) % views.len()
+                    };
+                    self.continuum_view = views[next];
+                    self.update_search();
+                    return Ok(());
+                }
+                _ => {}
+            }
+        }
+
         // WorkSpaces (WorkSpaces / Directories / Pools / Images / IP Groups /
         // Aliases) sub-tab switching
         if !self.search_active && self.current_service == Some(ServiceType::Workspaces) {
@@ -9443,6 +9512,7 @@ impl App {
             Some(ServiceType::Fms) => Some(self.fms_view.resource_type_filter()),
             Some(ServiceType::ElastiCache) => Some(self.elasticache_view.resource_type_filter()),
             Some(ServiceType::Workspaces) => Some(self.workspaces_view.resource_type_filter()),
+            Some(ServiceType::Continuum) => Some(self.continuum_view.resource_type_filter()),
             _ => None}
     }
 
@@ -11077,6 +11147,10 @@ impl App {
         services.insert(
             ServiceType::Workspaces,
             Arc::new(workspaces::WorkspacesService::new(aws_clients)),
+        );
+        services.insert(
+            ServiceType::Continuum,
+            Arc::new(crate::aws::services::continuum::ContinuumService::new(aws_clients)),
         );
         services.insert(
             ServiceType::Config,
@@ -13793,6 +13867,72 @@ impl App {
                 },
             );
         }
+    }
+
+    /// A Continuum environment's scans.
+    pub(crate) fn trigger_continuum_scans_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        use crate::aws::services::continuum as ct;
+        let Some(r) = self.get_selected_resource().and_then(|r| r.as_any().downcast_ref::<ct::ContinuumEnvironment>()) else {
+            return;
+        };
+        let id = r.id.clone();
+        let client = self.aws_clients.continuum_client();
+        self.trigger_lazy(|app| &mut app.lazy.continuum_scans, id.clone(), event_tx, ct::fetch_continuum_scans(client, id));
+    }
+
+    /// A Continuum issue's assessment, findings and patches.
+    pub(crate) fn trigger_continuum_issue_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        use crate::aws::services::continuum as ct;
+        let Some(r) = self.get_selected_resource().and_then(|r| r.as_any().downcast_ref::<ct::ContinuumIssue>()) else {
+            return;
+        };
+        let (env, id) = (r.env_id.clone(), r.id.clone());
+        let client = self.aws_clients.continuum_client();
+        self.trigger_lazy(|app| &mut app.lazy.continuum_issue, id.clone(), event_tx, ct::fetch_continuum_issue(client, env, id));
+    }
+
+    /// A Continuum finding's full record.
+    pub(crate) fn trigger_continuum_finding_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        use crate::aws::services::continuum as ct;
+        let Some(r) = self.get_selected_resource().and_then(|r| r.as_any().downcast_ref::<ct::ContinuumFinding>()) else {
+            return;
+        };
+        let (env, id) = (r.env_id.clone(), r.id.clone());
+        let client = self.aws_clients.continuum_client();
+        self.trigger_lazy(|app| &mut app.lazy.continuum_finding, id.clone(), event_tx, ct::fetch_continuum_finding(client, env, id));
+    }
+
+    /// A supply-chain policy's rules and tags.
+    pub(crate) fn trigger_continuum_policy_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        use crate::aws::services::continuum as ct;
+        let Some(r) = self.get_selected_resource().and_then(|r| r.as_any().downcast_ref::<ct::ContinuumPolicy>()) else {
+            return;
+        };
+        let (id, managed) = (r.id.clone(), r.managed_by.is_some());
+        let client = self.aws_clients.continuum_client();
+        self.trigger_lazy(|app| &mut app.lazy.continuum_policy, id.clone(), event_tx, ct::fetch_continuum_policy(client, id, managed));
+    }
+
+    /// What a package decision was based on.
+    pub(crate) fn trigger_continuum_evidence_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        use crate::aws::services::continuum as ct;
+        let Some(r) = self.get_selected_resource().and_then(|r| r.as_any().downcast_ref::<ct::ContinuumDecision>()) else {
+            return;
+        };
+        let id = r.id.clone();
+        let client = self.aws_clients.continuum_client();
+        self.trigger_lazy(|app| &mut app.lazy.continuum_evidence, id.clone(), event_tx, ct::fetch_continuum_evidence(client, id));
+    }
+
+    /// A pentest's settings, runs and latest findings.
+    pub(crate) fn trigger_continuum_pentest_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        use crate::aws::services::continuum as ct;
+        let Some(r) = self.get_selected_resource().and_then(|r| r.as_any().downcast_ref::<ct::ContinuumPentest>()) else {
+            return;
+        };
+        let (env, id) = (r.env_id.clone(), r.id.clone());
+        let client = self.aws_clients.continuum_client();
+        self.trigger_lazy(|app| &mut app.lazy.continuum_pentest, id.clone(), event_tx, ct::fetch_continuum_pentest(client, env, id));
     }
 
     /// The selected row's id when it is one of `@workspaces`' types.
@@ -22463,6 +22603,7 @@ impl App {
             JumpView::Fms(x) => self.fms_view = *x,
             JumpView::ElastiCache(x) => self.elasticache_view = *x,
             JumpView::Workspaces(x) => self.workspaces_view = *x,
+            JumpView::Continuum(x) => self.continuum_view = *x,
             JumpView::Redshift(x) => self.redshift_view = *x,
             JumpView::Changes(x) => self.changes_view = *x,
             JumpView::ControlTower(x) => self.controltower_view = *x,
@@ -23271,6 +23412,7 @@ impl App {
             Some(ServiceType::Fms) => JumpView::Fms(self.fms_view),
             Some(ServiceType::ElastiCache) => JumpView::ElastiCache(self.elasticache_view),
             Some(ServiceType::Workspaces) => JumpView::Workspaces(self.workspaces_view),
+            Some(ServiceType::Continuum) => JumpView::Continuum(self.continuum_view),
             Some(ServiceType::Redshift) => JumpView::Redshift(self.redshift_view),
             Some(ServiceType::Changes) => JumpView::Changes(self.changes_view),
             Some(ServiceType::ControlTower) => JumpView::ControlTower(self.controltower_view),
@@ -25284,6 +25426,7 @@ impl App {
                     .or_else(|| self.appsync_row_jump_target(k, v))
                     .or_else(|| self.mq_row_jump_target(k, v))
                     .or_else(|| self.ws_row_jump_target(k, v))
+                    .or_else(|| self.continuum_row_jump_target(k, v))
                     .or_else(|| self.apiportal_row_jump_target(k, v))
                     .or_else(|| self.cognito_row_jump_target(k, v))
                     .or_else(|| {
@@ -29247,6 +29390,16 @@ impl App {
                     self.lazy.workspace_tags.get(&ws.id),
                 );
             }
+            if ContinuumView::for_type(resource.resource_type()).is_some() {
+                if let Some(rows) = crate::ui::widgets::details_pane::continuum_section_lines(
+                    resource,
+                    self.detail_section_idx,
+                    &self.resources,
+                    &self.lazy,
+                ) {
+                    return rows;
+                }
+            }
             if crate::aws::services::workspaces::is_workspaces_type(resource.resource_type()) {
                 if let Some(rows) = crate::ui::widgets::details_pane::ws_other_section_lines(
                     resource,
@@ -31648,7 +31801,12 @@ impl App {
             // Header lines (key-value pairs)
             lines.push(("Resource".to_string(), resource.name().to_string()));
             lines.push(("Type".to_string(), resource.resource_type().to_string()));
-            lines.push(("State".to_string(), resource.state_label()));
+            // A stateless type has no word here; an empty value would make the
+            // row a group header.
+            let state = resource.state_label();
+            if !state.is_empty() {
+                lines.push(("State".to_string(), state));
+            }
             lines.push(("".to_string(), "".to_string())); // Empty line
 
             lines.extend(resource.details());
@@ -38262,6 +38420,20 @@ impl App {
             view: JumpView::Cognito(CognitoView::Users),
             id: format!("{}/{}", pool.id, member.username),
         })
+    }
+
+    /// A Continuum row whose value is another listed Continuum resource's id
+    /// (a finding's issue, an environment's integration) jumps to its tab.
+    pub fn continuum_row_jump_target(&self, _key: &str, value: &str) -> Option<JumpTarget> {
+        if self.current_service != Some(ServiceType::Continuum) {
+            return None;
+        }
+        let v = value.trim();
+        if v.is_empty() || v.contains(char::is_whitespace) || self.get_selected_resource().is_some_and(|r| r.id() == v) {
+            return None;
+        }
+        let view = ContinuumView::for_type(self.resources.iter().find(|r| r.id() == v)?.resource_type())?;
+        Some(JumpTarget { service: ServiceType::Continuum, view: JumpView::Continuum(view), id: v.to_string() })
     }
 
     /// A WorkSpaces row whose value is another listed WorkSpaces resource's

@@ -1,0 +1,17 @@
+{
+ "exceptions": [
+  {
+   "id": "exc-90aa",
+   "arn": "arn:aws:continuum:{{region}}:{{account}}:supply-chain-policy-exception/exc-90aa",
+   "name": "legacy-xml-parser",
+   "policyArn": "arn:aws:continuum:{{region}}:{{account}}:supply-chain-policy/scp-2b7e",
+   "ruleIds": [
+    "high-severity"
+   ],
+   "status": "ACTIVE",
+   "expiresAt": "{{iso:now+3d}}",
+   "createdAt": "{{iso:now-27d}}",
+   "updatedAt": "{{iso:now-27d}}"
+  }
+ ]
+}

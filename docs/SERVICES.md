@@ -3785,6 +3785,53 @@ the service you're touching.
   - `e` (raw) is the whole finding as API-shaped camelCase JSON (`raw_json`),
     hand-built because the SDK type isn't `Serialize` — add new SDK fields
     there too.
+- **Continuum** (`@continuum`, #386) — sub-tabs Environments / Issues / Findings
+  / Supply Chain (policies + exceptions) / Decisions / Pentests / Integrations
+  (integrations + the AWS Config collector). A **finding** is one report; a
+  confirmed one becomes (or joins) an **issue**, which carries the patches.
+  - **Load**: environments, then settings + issues + findings + pentests per
+    environment (3 at a time: every call shares one 10-per-second quota), beside
+    the account-wide lists. An environment is sent *after* its lists, because
+    its row carries whether they were read (`Listed`): a denied
+    `ListCodeIssues` must not read as "no issues". Caps are **per environment**
+    (`MAX_ISSUES`, `MAX_FINDINGS`) so its counts can say they're partial;
+    the load warns too, since the Issues tab can't show it.
+    Fatal only when every phase fails; one failure in N environments is one
+    warning.
+  - **`COMPLETED` on an issue means Continuum finished processing**, not that
+    the fix merged (AWS's own docs say so), and a *delivered* patch is an
+    opened pull request. No API field says "fixed", so nothing here does.
+  - **AWS never returns the scan findings** a focus mode or issue budget
+    skips; a listed `NOT_PURSUED` one was submitted by the customer. An
+    environment with either setting says so.
+  - **Severity is the state** on issues and findings, so `F` filters by it.
+    There's no `t` scope chip like Inspector's: that one is a server-side
+    filter, and these list calls have none. A discarded / not-pursued finding
+    reads as that instead of its producer's severity, and sorts last.
+  - **Decisions are on a second host** (`data-continuum.…`, an SDK endpoint
+    prefix) in fewer regions. No answer from it (`NO_ENDPOINT`) is silent and
+    the tab's empty state explains; a denied call still warns. A custom
+    endpoint gets the prefix too, so an emulator must answer on
+    `data-<host>`. Every package install makes a decision and there is no
+    outcome filter: 7 days, `MAX_DECISIONS`, denied first.
+  - `evaluatedAction` DENY with `enforcementAction` ALLOW is an audit-mode
+    match (`audit only`): the package **was** let through.
+  - **Never shown**: `vulnerableCode`, evidence snippets and
+    `vulnerabilities[].code` (for a hard-coded credential they are the
+    credential; the pane gives file and lines, and `C` copies the list call
+    rather than `get-code-finding`), artifact contents, and pentest
+    custom header values.
+  - A pentest's findings are per run. The pane shows the newest run that isn't
+    a `REVALIDATION`, which only rechecks old findings.
+  - AWS Security Agent (`securityagent:`) is the same pentest engine with
+    separate data; its pentests don't list here. Agent discovery ("shadow
+    agents") has no read API.
+  - A policy rule's id is a flush row with its conditions indented under it:
+    JSON output nests them per rule only in that shape.
+  - To test decisions on the AWS Emulator, use `http://emu.localhost:4566` as
+    the endpoint: `data-emu.localhost` resolves, `data-localhost` doesn't.
+  - Row values that are a listed Continuum id jump
+    (`continuum_row_jump_target`); ARNs go through `arn_jump_target`.
 - **WorkSpaces** (`@workspaces`, #467) — sub-tabs WorkSpaces / Directories /
   Pools / Images (custom images + the account's own bundles, grouped) / IP
   Groups / Aliases. One load: bundles (own + `AMAZON`, for names), directories,

@@ -342,6 +342,10 @@ pub fn render_resource_list(app: &App, area: Rect, frame: &mut Frame) {
                         "r refresh · R switch region".to_string(),
                     )
                 }
+            }
+            // The usual account: Continuum was never set up, so no tab has rows.
+            else if app.current_service == Some(crate::aws::service::ServiceType::Continuum) {
+                continuum_empty_state(app)
             } else {
                 (
                     "No resources found".to_string(),
@@ -513,6 +517,13 @@ pub fn render_resource_list(app: &App, area: Rect, frame: &mut Frame) {
                     "only the GuardDuty administrator can list members · P switch profile"
                         .to_string(),
                 )
+            }
+            // Most accounts have never set Continuum up, and each part of it
+            // is in only a few regions.
+            else if app.current_service == Some(crate::aws::service::ServiceType::Continuum)
+                && app.list_state_filter.is_none()
+            {
+                continuum_empty_state(app)
             }
             // Inspector members: administrator only, and the load stays silent
             // about the not-an-administrator answer.
@@ -966,6 +977,51 @@ pub fn render_resource_list(app: &App, area: Rect, frame: &mut Frame) {
 
     // Stateful rendering enables automatic scrolling (ListState in RefCell)
     frame.render_stateful_widget(list, area, &mut app.resource_list_state.borrow_mut());
+}
+
+/// What an empty Continuum tab means. Most accounts have never set it up, and
+/// each part of it is in only a few regions. A list that couldn't be read is
+/// never "none".
+fn continuum_empty_state(app: &App) -> (String, String) {
+    use crate::app::ContinuumView as V;
+    use crate::aws::services::continuum::{ContinuumEnvironment, Listed};
+    let envs: Vec<_> =
+        app.resources.iter().filter_map(|r| r.as_any().downcast_ref::<ContinuumEnvironment>()).collect();
+    let unread = |what: &str, list: fn(&ContinuumEnvironment) -> &Listed| {
+        let errors: Vec<&String> = envs
+            .iter()
+            .filter_map(|e| match list(e) {
+                Listed::Failed(err) => Some(err),
+                Listed::Read { .. } => None,
+            })
+            .collect();
+        errors.first().map(|err| {
+            (format!("Couldn't read {what} for {} of {} environments", errors.len(), envs.len()), err.to_string())
+        })
+    };
+    let failed = match app.continuum_view {
+        V::Issues => unread("issues", |e| &e.issues),
+        V::Findings => unread("findings", |e| &e.findings),
+        _ => None,
+    };
+    if let Some(failed) = failed {
+        return failed;
+    }
+    let (what, why) = match app.continuum_view {
+        V::Environments => ("No Continuum environments", "none set up in this region · R switch region"),
+        V::Issues => ("No issues", "issues come from an environment's scans"),
+        V::Findings => ("No findings", "findings come from an environment's scans"),
+        V::SupplyChain => {
+            ("No supply chain policies or exceptions", "only in a few regions (preview) · R switch region")
+        }
+        V::Decisions => (
+            "No package decisions in the last 7 days",
+            "only in a few regions (preview) · R switch region",
+        ),
+        V::Pentests => ("No pentests", "Security Agent's own aren't listed here"),
+        V::Integrations => ("No integrations or collectors", "nothing connects Continuum to code or AWS Config"),
+    };
+    (what.to_string(), format!("{why} · M warnings"))
 }
 
 #[cfg(test)]

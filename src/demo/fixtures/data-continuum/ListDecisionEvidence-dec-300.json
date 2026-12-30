@@ -1,0 +1,11 @@
+{
+ "evidence": [
+  {
+   "policyRuleMatch": {
+    "policyArn": "arn:aws:continuum:{{region}}:{{account}}:supply-chain-policy/scp-2b7e",
+    "ruleId": "high-severity",
+    "enforcementMode": "AUDIT"
+   }
+  }
+ ]
+}

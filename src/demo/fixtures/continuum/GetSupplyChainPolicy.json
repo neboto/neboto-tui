@@ -1,0 +1,42 @@
+{
+ "id": "scp-2b7e",
+ "arn": "arn:aws:continuum:{{region}}:{{account}}:supply-chain-policy/scp-2b7e",
+ "createdAt": "{{iso:now-30d}}",
+ "updatedAt": "{{iso:now-6d}}",
+ "tags": {
+  "team": "platform"
+ },
+ "policy": {
+  "name": "build-packages",
+  "description": "What CI may install",
+  "rules": [
+   {
+    "ruleId": "known-exploited",
+    "enforcementMode": "ENFORCE",
+    "denyWhen": {
+     "allOf": [
+      {
+       "signal": "KEV",
+       "operator": "PRESENT"
+      }
+     ]
+    }
+   },
+   {
+    "ruleId": "high-severity",
+    "enforcementMode": "AUDIT",
+    "denyWhen": {
+     "allOf": [
+      {
+       "signal": "INSPECTOR_SEVERITY",
+       "operator": "AT_LEAST",
+       "value": {
+        "severity": "HIGH"
+       }
+      }
+     ]
+    }
+   }
+  ]
+ }
+}

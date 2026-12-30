@@ -1,0 +1,11 @@
+{
+ "items": [
+  {
+   "environmentId": "env-7f3a91c2",
+   "environmentArn": "arn:aws:continuum:{{region}}:{{account}}:environments/env-7f3a91c2",
+   "name": "storefront",
+   "status": "ACTIVE",
+   "createdAt": "{{iso:now-40d}}"
+  }
+ ]
+}

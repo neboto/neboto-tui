@@ -189,6 +189,7 @@
     "@code",
     "@cognito",
     "@config",
+    "@continuum",
     "@controltower",
     "@cost",
     "@cw",
@@ -669,6 +670,38 @@
       "Overview",
       "Non-Compliant",
       "Parameters"
+    ],
+    "Continuum Environment": [
+      "Overview",
+      "Issues",
+      "Sources",
+      "Scans",
+      "Tags"
+    ],
+    "Continuum Finding": [
+      "Overview",
+      "Validation",
+      "Fix"
+    ],
+    "Continuum Issue": [
+      "Overview",
+      "Findings",
+      "Patches"
+    ],
+    "Continuum Package Decision": [
+      "Overview",
+      "Evidence"
+    ],
+    "Continuum Pentest": [
+      "Overview",
+      "Findings",
+      "Runs",
+      "Scope"
+    ],
+    "Continuum Policy": [
+      "Overview",
+      "Exceptions",
+      "Tags"
     ],
     "Control Tower Operation": [
       "Details"

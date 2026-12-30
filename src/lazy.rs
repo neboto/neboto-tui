@@ -415,6 +415,20 @@ pub struct LazyStore {
     /// A resource share's principals, keyed by share ARN.
     pub ram_principals: LazyMap<Vec<crate::aws::services::ram::RamPrincipal>>,
 
+    // ── Continuum ────────────────────────────────────────────────────────
+    /// An environment's scans and whether more exist, keyed by environment id.
+    pub continuum_scans: LazyMap<(Vec<crate::aws::services::continuum::ContinuumScan>, bool)>,
+    /// `GetCodeIssue` and the issue's artifact list, keyed by issue id.
+    pub continuum_issue: LazyMap<crate::aws::services::continuum::ContinuumIssueDetail>,
+    /// `GetCodeFinding`, keyed by finding id.
+    pub continuum_finding: LazyMap<crate::aws::services::continuum::ContinuumFindingDetail>,
+    /// A supply-chain policy's rules and tags, keyed by policy id.
+    pub continuum_policy: LazyMap<crate::aws::services::continuum::ContinuumPolicyDetail>,
+    /// Why a package decision came out as it did, keyed by decision id.
+    pub continuum_evidence: LazyMap<Vec<crate::aws::services::continuum::ContinuumEvidence>>,
+    /// A pentest's settings, runs and latest findings, keyed by pentest id.
+    pub continuum_pentest: LazyMap<crate::aws::services::continuum::ContinuumPentestDetail>,
+
     // ── WorkSpaces ───────────────────────────────────────────────────────
     /// A WorkSpace's connection status, keyed by workspace id.
     pub workspace_connections: LazyMap<crate::aws::services::workspaces::WorkspaceConnection>,
