@@ -43,6 +43,11 @@
 //!   finding; `orders-worker:v1.19.0`'s Used By lists the stopped tasks of
 //!   the failed deployment (matched by the digest they pinned); storefront's
 //!   Used By also lists Inspector's view: 3 running tasks on `acme-prod`
+//! - Continuum (#386): `storefront`'s scan found a critical SQL injection
+//!   (patch delivered, not merged) and an SSRF still being fixed; one HIGH
+//!   finding was a false positive. A malicious npm package was denied, and an
+//!   audit-mode rule let `minimist@1.2.0` through; its policy's exception
+//!   expires in three days
 //! - Beanstalk app `acme-portal` runs one Standard and one Cluster Mode
 //!   environment: `portal-legacy` is Red (it sits behind the target-less
 //!   `legacy-admin-alb`), `portal-next` is Green on a shared EKS cluster
@@ -284,6 +289,32 @@ pub static FIXTURES: &[Fixture] = &[
     fx!("ecr", "GetLifecyclePolicy", when ["orders-worker"], "GetLifecyclePolicy-orders-worker.json"),
     // Inspector (restJson): only the clusters behind ECR's Used By so far.
     fx!("inspector2", "POST /cluster/get", when ["storefront-web/sha256:a3f1c9e2"], "GetClustersForImage-storefront-web.json"),
+    // ── Continuum (restJson; decisions answer on `data-continuum.…`) ─────────
+    fx!("continuum", "GET /environments", "ListEnvironments.json"),
+    fx!("continuum", "GET /environments/env-7f3a91c2", "GetEnvironment.json"),
+    fx!("continuum", "GET /environments/env-7f3a91c2/code-scans", "ListCodeScans.json"),
+    fx!("continuum", "GET /environments/env-7f3a91c2/code-issues", "ListCodeIssues.json"),
+    fx!("continuum", "GET /environments/env-7f3a91c2/code-findings", "ListCodeFindings.json"),
+    fx!("continuum", "GET /environments/*/code-issues/iss-41d0/artifacts", "ListCodeIssueArtifacts-iss-41d0.json"),
+    fx!("continuum", "GET /environments/*/code-issues/iss-41d0", "GetCodeIssue-iss-41d0.json"),
+    fx!("continuum", "GET /environments/*/code-issues/iss-41d7", "GetCodeIssue-iss-41d7.json"),
+    fx!("continuum", "GET /environments/*/code-findings/fnd-9001", "GetCodeFinding-fnd-9001.json"),
+    fx!("continuum", "GET /environments/*/code-findings/fnd-9002", "GetCodeFinding-fnd-9002.json"),
+    fx!("continuum", "GET /environments/*/code-findings/fnd-9003", "GetCodeFinding-fnd-9003.json"),
+    fx!("continuum", "GET /supplychain/policies", "ListSupplyChainPolicies.json"),
+    fx!("continuum", "GET /supplychain/policies/scp-2b7e", "GetSupplyChainPolicy.json"),
+    fx!("continuum", "GET /supplychain/managed-policies/*", "GetSupplyChainManagedPolicy.json"),
+    fx!("continuum", "GET /supplychain/policy-exceptions", "ListSupplyChainPolicyExceptions.json"),
+    fx!("continuum", "GET /integrations", "ListIntegrations.json"),
+    fx!("continuum", "GET /collectors", "ListCollectors.json"),
+    fx!("continuum", "GET /collectors/col-1/environments", "ListAssociatedEnvironments.json"),
+    fx!("continuum", "GET /pentests", "ListPentests.json"),
+    fx!("continuum", "POST /pentests:batch-get", "BatchGetPentests.json"),
+    fx!("continuum", "GET /pentest-jobs", "ListPentestJobs.json"),
+    fx!("continuum", "GET /pentest-findings", "ListPentestFindings.json"),
+    fx!("data-continuum", "GET /supplychain/package-decisions", "ListPackageDecisions.json"),
+    fx!("data-continuum", "GET /supplychain/package-decisions/dec-287/evidence", "ListDecisionEvidence-dec-287.json"),
+    fx!("data-continuum", "GET /supplychain/package-decisions/dec-300/evidence", "ListDecisionEvidence-dec-300.json"),
     // ── Lambda (restJson: the operation is `METHOD /path`) ───────────────────
     fx!("lambda", "GET /2015-03-31/functions", "ListFunctions.json"),
     fx!("lambda", "GET /2015-03-31/functions/orders-api", "GetFunction-orders-api.json"),

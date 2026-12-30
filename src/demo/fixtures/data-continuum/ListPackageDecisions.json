@@ -1,0 +1,34 @@
+{
+ "decisions": [
+  {
+   "decisionId": "dec-301",
+   "evaluatedAt": "{{iso:now-2h}}",
+   "completedAt": "{{iso:now-2h}}",
+   "canonicalPurl": "pkg:npm/express@4.21.2",
+   "evaluatedAction": "ALLOW",
+   "enforcementAction": "ALLOW",
+   "enforcementMode": "NONE",
+   "reason": "NO_DENY_MATCH"
+  },
+  {
+   "decisionId": "dec-300",
+   "evaluatedAt": "{{iso:now-2h}}",
+   "completedAt": "{{iso:now-2h}}",
+   "canonicalPurl": "pkg:npm/minimist@1.2.0",
+   "evaluatedAction": "DENY",
+   "enforcementAction": "ALLOW",
+   "enforcementMode": "AUDIT",
+   "reason": "POLICY_RULE_MATCHED"
+  },
+  {
+   "decisionId": "dec-287",
+   "evaluatedAt": "{{iso:now-26h}}",
+   "completedAt": "{{iso:now-26h}}",
+   "canonicalPurl": "pkg:npm/acme-storefront-utils@9.9.9",
+   "evaluatedAction": "DENY",
+   "enforcementAction": "DENY",
+   "enforcementMode": "ENFORCE",
+   "reason": "MALICIOUS_PACKAGE"
+  }
+ ]
+}

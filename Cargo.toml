@@ -127,6 +127,7 @@ aws-sdk-securityhub = { version = "1", default-features = false, features = ["de
 aws-sdk-cognitoidentityprovider = { version = "1", default-features = false, features = ["default-https-client", "rt-tokio"] }
 aws-sdk-cognitoidentity = { version = "1", default-features = false, features = ["default-https-client", "rt-tokio"] }
 aws-sdk-inspector2 = { version = "1", default-features = false, features = ["default-https-client", "rt-tokio"] }
+aws-sdk-continuum = { version = "1.14", default-features = false, features = ["default-https-client", "rt-tokio"] }
 aws-sdk-backup = { version = "1", default-features = false, features = ["default-https-client", "rt-tokio"] }
 aws-sdk-networkfirewall = { version = "1", default-features = false, features = ["default-https-client", "rt-tokio"] }
 aws-sdk-sfn = { version = "1", default-features = false, features = ["default-https-client", "rt-tokio"] }
