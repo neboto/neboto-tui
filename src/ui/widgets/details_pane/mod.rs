@@ -658,6 +658,21 @@ fn render_details_pane_inner(app: &App, area: Rect, frame: &mut Frame) {
         );
         return;
     }
+    if let Some(p) = resource
+        .and_then(|r| r.as_any().downcast_ref::<crate::aws::services::lambda::LambdaCapacityProvider>())
+    {
+        use crate::aws::resource::Resource;
+        render_simple_split(
+            app,
+            area,
+            frame,
+            "Lambda Capacity Provider",
+            &p.name,
+            &p.list_summary().unwrap_or_default(),
+            &descriptor_tabs(app, &crate::aws::services::lambda::LAMBDA_CAPACITY_PROVIDER_SECTIONS),
+        );
+        return;
+    }
     if let Some(zone) = resource.and_then(|r| r.as_any().downcast_ref::<R53HostedZone>()) {
         render_r53_zone_split(app, zone, area, frame);
         return;
@@ -3831,6 +3846,10 @@ fn arn_jump_target(arn: &str) -> Option<crate::app::JumpTarget> {
         // layers only); read as a function they'd jump to a function named
         // "layer".
         "lambda" if resource.starts_with("layer:") => None,
+        // The provider's name would be lost the same way.
+        "lambda" if resource.starts_with("capacity-provider:") => {
+            mk(ServiceType::Lambda, JumpView::Lambda(crate::app::LambdaView::CapacityProviders), arn)
+        }
         "lambda" => {
             // resource = "function:NAME" (may carry ":VERSION"/":ALIAS")
             let name = resource.strip_prefix("function:").unwrap_or(resource);
@@ -4341,6 +4360,9 @@ pub fn cfn_type_jump_target(
         "AWS::IAM::InstanceProfile" => (IAM, JumpView::Iam(IamView::InstanceProfiles), physical_id),
         "AWS::S3::Bucket" => (S3, JumpView::None, physical_id),
         "AWS::Lambda::Function" => (Lambda, JumpView::None, physical_id),
+        "AWS::Lambda::CapacityProvider" => {
+            (Lambda, JumpView::Lambda(crate::app::LambdaView::CapacityProviders), physical_id)
+        }
         "AWS::AutoScaling::AutoScalingGroup" => (Asg, JumpView::None, physical_id),
         "AWS::RDS::DBInstance" => (RDS, JumpView::Rds(RdsView::Instances), physical_id),
         "AWS::RDS::DBCluster" => (RDS, JumpView::Rds(RdsView::Clusters), physical_id),

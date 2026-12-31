@@ -382,7 +382,7 @@ macro_rules! sub_tab_table {
             Waf => waf_view: WafView [WebAcls, IpSets, RuleGroups],
             Kinesis => kinesis_view: KinesisView [Streams, Firehose],
             Ecr => ecr_view: EcrView [Repositories, Images],
-            Lambda => lambda_view: LambdaView [Functions, Layers],
+            Lambda => lambda_view: LambdaView [Functions, Layers, CapacityProviders],
             StepFunctions => sfn_view: SfnView [StateMachines, Executions],
             Redshift => redshift_view: RedshiftView [Clusters, Workgroups, Snapshots],
             Batch => batch_view: BatchView [Queues, ComputeEnvironments, Jobs, JobDefinitions],
@@ -759,17 +759,19 @@ impl KinesisView {
     }
 }
 
-/// Sub-tab view for Lambda (Functions / Layers).
+/// Sub-tab view for Lambda (Functions / Layers / Capacity Providers).
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum LambdaView {
     Functions,
-    Layers}
+    Layers,
+    CapacityProviders}
 
 impl LambdaView {
     pub fn resource_type_filter(&self) -> &'static str {
         match self {
             LambdaView::Functions => "Lambda Function",
-            LambdaView::Layers => "Lambda Layer"}
+            LambdaView::Layers => "Lambda Layer",
+            LambdaView::CapacityProviders => "Lambda Capacity Provider"}
     }
 }
 
@@ -6825,14 +6827,20 @@ impl App {
             }
         }
 
-        // Lambda (Functions / Layers) sub-tab switching
+        // Lambda (Functions / Layers / Capacity Providers) sub-tab switching
         if !self.search_active && self.current_service == Some(ServiceType::Lambda) {
             let view = match key.code {
                 KeyCode::Char('1') => Some(LambdaView::Functions),
                 KeyCode::Char('2') => Some(LambdaView::Layers),
-                KeyCode::Tab | KeyCode::BackTab => Some(match self.lambda_view {
+                KeyCode::Char('3') => Some(LambdaView::CapacityProviders),
+                KeyCode::Tab => Some(match self.lambda_view {
                     LambdaView::Functions => LambdaView::Layers,
-                    LambdaView::Layers => LambdaView::Functions}),
+                    LambdaView::Layers => LambdaView::CapacityProviders,
+                    LambdaView::CapacityProviders => LambdaView::Functions}),
+                KeyCode::BackTab => Some(match self.lambda_view {
+                    LambdaView::Functions => LambdaView::CapacityProviders,
+                    LambdaView::Layers => LambdaView::Functions,
+                    LambdaView::CapacityProviders => LambdaView::Layers}),
                 _ => None};
             if let Some(v) = view {
                 self.lambda_view = v;
@@ -23320,11 +23328,21 @@ impl App {
 
     /// Lambda row jumps. Function pane: an own-account `  Layer N` row opens
     /// that layer on the Layers tab. Layer pane, Used By: a `  Function` row
-    /// opens the function. Label-keyed — the renderers' row labels are
-    /// load-bearing.
+    /// opens the function. Capacity provider pane, Functions: a `Function`
+    /// row opens it. Label-keyed — the renderers' row labels are load-bearing.
     pub fn lambda_row_jump_target(&self, key: &str, value: &str) -> Option<JumpTarget> {
-        use crate::aws::services::lambda::{LambdaFunction, LambdaLayer, LambdaLayerDetailSection};
+        use crate::aws::services::lambda::{
+            LambdaCapacityProvider, LambdaFunction, LambdaLayer, LambdaLayerDetailSection,
+        };
         let any = self.get_selected_resource()?.as_any();
+        if any.is::<LambdaCapacityProvider>() {
+            let is_function = key == crate::ui::widgets::details_pane::LAMBDA_CAPACITY_PROVIDER_ROW_FUNCTION;
+            return (is_function && !value.trim().is_empty()).then(|| JumpTarget {
+                service: ServiceType::Lambda,
+                view: JumpView::Lambda(LambdaView::Functions),
+                id: value.trim().to_string(),
+            });
+        }
         if let Some(f) = any.downcast_ref::<LambdaFunction>() {
             return crate::aws::services::lambda::function_layer_row_target(&f.function_arn, key, value);
         }
@@ -28761,6 +28779,16 @@ impl App {
                     &functions,
                 );
             }
+            if let Some(p) = resource
+                .as_any()
+                .downcast_ref::<crate::aws::services::lambda::LambdaCapacityProvider>()
+            {
+                return crate::ui::widgets::details_pane::lambda_capacity_provider_section_lines(
+                    p,
+                    crate::aws::services::lambda::LambdaCapacityProviderDetailSection::from_index(self.detail_section_idx),
+                    self.lazy.lambda_capacity_provider_functions.get(&p.arn),
+                );
+            }
             if let Some(func) = resource
                 .as_any()
                 .downcast_ref::<crate::aws::services::lambda::LambdaFunction>()
@@ -32955,6 +32983,29 @@ impl App {
             arn,
             event_tx,
             crate::aws::services::lambda::fetch_lambda_layer_sharing(client, name),
+        );
+    }
+
+    /// The function versions on a capacity provider, for its Functions
+    /// section and the Overview's count.
+    pub(crate) fn trigger_lambda_capacity_provider_functions_load(
+        &mut self,
+        event_tx: &mpsc::UnboundedSender<Event>,
+    ) {
+        use crate::aws::services::lambda::LambdaCapacityProvider;
+        let Some((arn, name)) = self
+            .get_selected_resource()
+            .and_then(|r| r.as_any().downcast_ref::<LambdaCapacityProvider>())
+            .map(|p| (p.arn.clone(), p.name.clone()))
+        else {
+            return;
+        };
+        let client = self.aws_clients.lambda_client();
+        self.trigger_lazy(
+            |app| &mut app.lazy.lambda_capacity_provider_functions,
+            arn,
+            event_tx,
+            crate::aws::services::lambda::fetch_capacity_provider_functions(client, name),
         );
     }
 

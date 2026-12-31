@@ -546,6 +546,18 @@ pub fn render_resource_list(app: &App, area: Rect, frame: &mut Frame) {
                     "none in this region (scans need an EC2 instance with SSM) · inspector2:ListCisScans".to_string(),
                 )
             }
+            // Lambda capacity providers: most accounts have none and older
+            // read policies deny the call, so the load stays silent.
+            else if app.current_service == Some(crate::aws::service::ServiceType::Lambda)
+                && app.lambda_view == crate::app::LambdaView::CapacityProviders
+                && app.search_query.is_empty()
+                && app.list_state_filter.is_none()
+            {
+                (
+                    "No capacity providers".to_string(),
+                    "none in this region, or lambda:ListCapacityProviders isn't allowed".to_string(),
+                )
+            }
             // ElastiCache Global Datastores: the load stays silent when the
             // call fails (not every region offers the feature).
             else if app.current_service == Some(crate::aws::service::ServiceType::ElastiCache)

@@ -218,6 +218,9 @@ pub struct LazyStore {
     /// Every published version of a layer (Versions section), keyed by the
     /// unversioned layer ARN.
     pub lambda_layer_versions: LazyMap<Vec<crate::aws::services::lambda::LambdaLayerVersion>>,
+    /// Function versions on a capacity provider, keyed by the provider's ARN.
+    pub lambda_capacity_provider_functions:
+        LazyMap<Vec<crate::aws::services::lambda::CapacityProviderFunctionVersion>>,
     /// An instance's Performance Insights wait-event profile, keyed by DB id.
     pub rds_pi: LazyMap<crate::aws::services::rds::RdsPiData>,
     /// Pending maintenance actions (instance or cluster), keyed by ARN.
