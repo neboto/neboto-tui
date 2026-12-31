@@ -46,6 +46,7 @@ pub enum ServiceType {
     SecurityHub,
     Cognito,
     Inspector,
+    Continuum,
     Ecr,
     Backup,
     NetworkFirewall,
@@ -136,6 +137,7 @@ impl ServiceType {
             ServiceType::SecurityHub,
             ServiceType::Cognito,
             ServiceType::Inspector,
+            ServiceType::Continuum,
             ServiceType::Ecr,
             ServiceType::Backup,
             ServiceType::NetworkFirewall,
@@ -293,6 +295,7 @@ impl ServiceType {
             | ServiceType::GuardDuty
             | ServiceType::SecurityHub
             | ServiceType::Inspector
+            | ServiceType::Continuum
             | ServiceType::Fms
             | ServiceType::Audit => "Security & Identity",
             ServiceType::Athena
@@ -373,6 +376,7 @@ impl ServiceType {
             ServiceType::SecurityHub => "Security Hub",
             ServiceType::Cognito => "Cognito",
             ServiceType::Inspector => "Inspector",
+            ServiceType::Continuum => "Continuum",
             ServiceType::Ecr => "ECR",
             ServiceType::Backup => "AWS Backup",
             ServiceType::NetworkFirewall => "Network Firewall",
@@ -461,6 +465,7 @@ impl ServiceType {
             ServiceType::SecurityHub => "SH",
             ServiceType::Cognito => "COG",
             ServiceType::Inspector => "INSP",
+            ServiceType::Continuum => "CTM",
             ServiceType::Ecr => "ECR",
             ServiceType::Backup => "BAK",
             ServiceType::NetworkFirewall => "ANFW",
@@ -548,6 +553,7 @@ impl ServiceType {
             ServiceType::SecurityHub => "Security Hub Findings, Standards & Insights",
             ServiceType::Cognito => "Cognito User & Identity Pools",
             ServiceType::Inspector => "Inspector Vulnerability Findings",
+            ServiceType::Continuum => "Continuum Code & Supply Chain Security",
             ServiceType::Ecr => "Container Registry",
             ServiceType::Backup => "Backup Vaults, Plans, Resources & Jobs",
             ServiceType::NetworkFirewall => "Firewalls, Policies & Rule Groups",
@@ -656,6 +662,7 @@ impl ServiceType {
             "sh" | "securityhub" | "shub" => Some(ServiceType::SecurityHub),
             "cognito" | "userpool" | "userpools" | "idp" => Some(ServiceType::Cognito),
             "inspector" | "vulns" | "cve" | "inspector2" => Some(ServiceType::Inspector),
+            "continuum" | "supplychain" | "pentest" | "pentests" => Some(ServiceType::Continuum),
             "ecr" | "registry" | "images" => Some(ServiceType::Ecr),
             "backup" | "bak" | "awsbackup" => Some(ServiceType::Backup),
             "anfw" | "networkfirewall" | "firewall" => Some(ServiceType::NetworkFirewall),
@@ -762,6 +769,7 @@ impl ServiceType {
             ServiceType::SecurityHub => "@sh",
             ServiceType::Cognito => "@cognito",
             ServiceType::Inspector => "@inspector",
+            ServiceType::Continuum => "@continuum",
             ServiceType::Ecr => "@ecr",
             ServiceType::Backup => "@backup",
             ServiceType::NetworkFirewall => "@anfw",

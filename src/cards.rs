@@ -111,6 +111,7 @@ pub static CARDS: &[Card] = &[
     Card { label: "GuardDuty", at: |s, _| s == ServiceType::GuardDuty, source: include_str!("../docs/cards/guardduty.md") },
     Card { label: "Security Hub", at: |s, _| s == ServiceType::SecurityHub, source: include_str!("../docs/cards/security-hub.md") },
     Card { label: "Inspector", at: |s, _| s == ServiceType::Inspector, source: include_str!("../docs/cards/inspector.md") },
+    Card { label: "Continuum", at: |s, _| s == ServiceType::Continuum, source: include_str!("../docs/cards/continuum.md") },
     Card { label: "Cognito", at: |s, _| s == ServiceType::Cognito, source: include_str!("../docs/cards/cognito.md") },
     Card { label: "Resource Access Manager", at: |s, _| s == ServiceType::Ram, source: include_str!("../docs/cards/ram.md") },
     Card { label: "Audit", at: |s, _| s == ServiceType::Audit, source: include_str!("../docs/cards/audit.md") },

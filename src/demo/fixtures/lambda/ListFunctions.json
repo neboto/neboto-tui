@@ -129,6 +129,44 @@
      "DB_HOST": "reporting-etl.internal"
     }
    }
+  },
+  {
+   "FunctionName": "order-enrichment",
+   "FunctionArn": "arn:aws:lambda:{{region}}:{{account}}:function:order-enrichment",
+   "Runtime": "python3.13",
+   "Role": "arn:aws:iam::{{account}}:role/orders-api-lambda",
+   "Handler": "enrich.handler",
+   "CodeSize": 6291456,
+   "Description": "Adds product and customer data to each order event",
+   "Timeout": 30,
+   "MemorySize": 4096,
+   "LastModified": "{{iso:now-6d}}",
+   "CodeSha256": "q1z3Yx0mZ0l5c2VkZW1vZGF0YXNldDAwMDAwMDA=",
+   "Version": "$LATEST",
+   "TracingConfig": {
+    "Mode": "PassThrough"
+   },
+   "RevisionId": "0d7a6f1e-demo-4c3b-9a8e-enri00000000",
+   "State": "Active",
+   "LastUpdateStatus": "Successful",
+   "PackageType": "Zip",
+   "Architectures": [
+    "arm64"
+   ],
+   "CapacityProviderConfig": {
+    "LambdaManagedInstancesCapacityProviderConfig": {
+     "CapacityProviderArn": "arn:aws:lambda:{{region}}:{{account}}:capacity-provider:orders-steady",
+     "PerExecutionEnvironmentMaxConcurrency": 32,
+     "ExecutionEnvironmentMemoryGiBPerVCpu": 4.0
+    }
+   },
+   "EphemeralStorage": {
+    "Size": 512
+   },
+   "LoggingConfig": {
+    "LogFormat": "Text",
+    "LogGroup": "/aws/lambda/order-enrichment"
+   }
   }
  ]
 }

@@ -1,0 +1,23 @@
+{
+ "policies": [
+  {
+   "managedPolicy": {
+    "id": "malicious-package-baseline",
+    "policyType": "SERVICE_MANAGED",
+    "arn": "arn:aws:continuum:{{region}}:{{account}}:supply-chain-managed-policy/malicious-package-baseline",
+    "managedBy": "AWS",
+    "name": "Malicious package baseline"
+   }
+  },
+  {
+   "policy": {
+    "id": "scp-2b7e",
+    "policyType": "CUSTOMER_MANAGED",
+    "arn": "arn:aws:continuum:{{region}}:{{account}}:supply-chain-policy/scp-2b7e",
+    "name": "build-packages",
+    "createdAt": "{{iso:now-30d}}",
+    "updatedAt": "{{iso:now-6d}}"
+   }
+  }
+ ]
+}

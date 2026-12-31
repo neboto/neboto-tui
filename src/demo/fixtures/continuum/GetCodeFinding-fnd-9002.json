@@ -1,0 +1,38 @@
+{
+ "findingId": "fnd-9002",
+ "findingArn": "arn:aws:continuum:{{region}}:{{account}}:environments/env-7f3a91c2/code-findings/fnd-9002",
+ "environmentId": "env-7f3a91c2",
+ "source": "continuum",
+ "type": "CONTINUUM_CODE_VULN",
+ "sourceFindingId": "src-fnd-9002",
+ "reportedAt": "{{iso:now-3d}}",
+ "status": "CONFIRMED",
+ "statusUpdatedAt": "{{iso:now-70h}}",
+ "createdAt": "{{iso:now-3d}}",
+ "completedAt": "{{iso:now-70h}}",
+ "scanRunId": "scan-0c3f",
+ "title": "User-controlled URL passed to fetch",
+ "severity": "HIGH",
+ "category": "SSRF",
+ "filePath": "src/images/proxy.ts",
+ "sourceRepository": {
+  "integrationId": "int-gh-5b21",
+  "provider": "GITHUB",
+  "repository": "acme/storefront",
+  "workspaceName": "storefront",
+  "branch": "main",
+  "commitSha": "9f2c1ab47de0c3b85a1f"
+ },
+ "createdIssueId": "iss-41d7",
+ "lineNumber": 18,
+ "cweIds": [
+  "CWE-918"
+ ],
+ "summary": "The proxy fetches whatever address the caller names.",
+ "mitigation": "Allow only the catalog's image hosts.",
+ "validation": {
+  "verdict": "TRUE_POSITIVE",
+  "confidence": 0.81,
+  "rationale": "Nothing checks the host before the request is made."
+ }
+}
