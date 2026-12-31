@@ -91,7 +91,8 @@ pub fn lambda_layer_section_lines(
 }
 
 /// Who may use each version. Sharing is granted per version, so versions
-/// nobody was given are listed together instead of one empty group each.
+/// nobody was given are listed together instead of one empty group each. That
+/// row comes first: after a group it would read as part of that version.
 fn lambda_layer_sharing_lines(
     sharing: Option<&Lazy<crate::aws::services::lambda::LayerSharing>>,
 ) -> Vec<(String, String)> {
@@ -101,7 +102,7 @@ fn lambda_layer_sharing_lines(
         Some(Lazy::Error(e)) => return error_rows(e),
         Some(Lazy::Loaded(s)) => s,
     };
-    let mut rows = Vec::new();
+    let mut groups = Vec::new();
     let mut private = Vec::new();
     for v in &s.versions {
         let shown = match &v.policy {
@@ -115,13 +116,14 @@ fn lambda_layer_sharing_lines(
                 .collect(),
             Err(e) => error_rows(e),
         };
-        rows.push((format!("Version {}", v.version), String::new()));
+        groups.push((format!("Version {}", v.version), String::new()));
         if shown.is_empty() {
-            rows.push(("  Shared With".to_string(), "a policy neboto couldn't read".to_string()));
+            groups.push(("  Shared With".to_string(), "a policy neboto couldn't read".to_string()));
         }
-        rows.extend(shown);
-        rows.push(note(String::new()));
+        groups.extend(shown);
+        groups.push(note(String::new()));
     }
+    let mut rows = Vec::new();
     if s.versions.is_empty() {
         rows.push(note("No versions".to_string()));
     } else if private.len() == s.versions.len() && s.skipped == 0 {
@@ -132,6 +134,10 @@ fn lambda_layer_sharing_lines(
     if s.skipped > 0 {
         rows.push(note(format!("· {} older version{} not checked", s.skipped, if s.skipped == 1 { "" } else { "s" })));
     }
+    if !rows.is_empty() && !groups.is_empty() {
+        rows.push(note(String::new()));
+    }
+    rows.extend(groups);
     rows
 }
 
@@ -1242,6 +1248,21 @@ mod access_tests {
         assert!(private.contains("only this account can use it"));
         let gap = t(LayerSharing { versions: vec![v(9, Ok(None))], skipped: 1 });
         assert!(!gap.contains("only this account"), "{gap}");
+    }
+
+    #[test]
+    fn unshared_layer_versions_are_not_listed_inside_a_shared_one() {
+        use crate::aws::services::lambda::{LayerSharing, LayerVersionSharing};
+        let v = |version, policy| LayerVersionSharing { version, policy };
+        let doc = r#"{"Statement":[{"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::111122223333:root"}}]}"#;
+        let rows = lambda_layer_sharing_lines(Some(&Lazy::Loaded(LayerSharing {
+            versions: vec![v(2, Ok(Some(doc.into()))), v(1, Ok(None))],
+            skipped: 3,
+        })));
+        let json = crate::export::lines_to_json(&rows);
+        assert_eq!(json["Not Shared"], "version 1", "{json}");
+        assert_eq!(json["note"], "· 3 older versions not checked", "{json}");
+        assert_eq!(json["Version 2"], serde_json::json!({"Shared With": "account 111122223333"}), "{json}");
     }
 
     #[test]

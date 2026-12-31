@@ -401,7 +401,7 @@ fn strip_count(name: &str) -> &str {
 /// - plain content line (`(" …", "")`) → collected into a `"content"` array
 ///   (verbatim, so fixed-width tables keep their alignment)
 /// - blank spacer                  → dropped (and ends an indented block)
-fn lines_to_json(lines: &[(String, String)]) -> Value {
+pub(crate) fn lines_to_json(lines: &[(String, String)]) -> Value {
     fn push_content(map: &mut Map<String, Value>, line: &str) {
         // Render the SG-rule tab marker as the same inline note the UI shows.
         let line = line.replace('\t', "  — ");
