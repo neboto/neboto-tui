@@ -459,6 +459,32 @@ pub struct FirehoseDestination {
     /// The VPC an OpenSearch / OpenSearch Serverless / Elasticsearch
     /// destination is reached through.
     pub vpc: Option<FirehoseVpc>,
+    /// The S3 bucket behind a destination that isn't S3 itself, where failed
+    /// (or all) records go. Its buffering is its own, not the destination's.
+    pub backup: Option<FirehoseBackup>,
+}
+
+impl FirehoseDestination {
+    /// Why logging, buffering and processors are unknown for this destination,
+    /// or `None` when they were read. An unread setting must not render as off.
+    pub fn unread_reason(&self) -> Option<&'static str> {
+        match self.kind.as_str() {
+            "" => Some("not read: AWS returned no destination"),
+            UNKNOWN => Some("not read: neboto doesn't recognise this destination type"),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct FirehoseBackup {
+    /// `FailedDataOnly` / `AllData` (`…Documents…` on the search types).
+    pub mode: Option<String>,
+    pub bucket_arn: Option<String>,
+    pub buffering: Option<(i32, i32)>, // (size MB, interval sec)
+    pub compression: Option<String>,
+    pub prefix: Option<String>,
+    pub error_prefix: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -615,9 +641,7 @@ impl FirehoseStream {
     }
 
     pub fn buffering_label(&self) -> Option<String> {
-        self.dest
-            .buffering
-            .map(|(sz, iv)| format!("{} MB / {} s", sz, iv))
+        self.dest.buffering.map(firehose_buffering_label)
     }
 
     /// The CloudWatch error-logging group, when error logging is enabled — the
@@ -627,9 +651,14 @@ impl FirehoseStream {
     }
 }
 
+pub fn firehose_buffering_label((size_mb, interval_s): (i32, i32)) -> String {
+    format!("{size_mb} MB / {interval_s} s")
+}
+
 /// Buffering / compression / prefix / error-prefix pulled from an S3
-/// destination — shared by the direct-S3 destinations and the intermediate S3
-/// backup used by Redshift/OpenSearch/Splunk/HTTP.
+/// destination — shared by the direct-S3 destinations, Redshift's intermediate
+/// bucket (its real buffering: it has no hints of its own) and the S3 backup
+/// of every other type (`firehose_backup`).
 struct S3Common {
     buffering: Option<(i32, i32)>,
     compression: Option<String>,
@@ -650,6 +679,50 @@ fn s3_common(s3: &aws_sdk_firehose::types::S3DestinationDescription) -> S3Common
         prefix: s3.prefix().map(|p| p.to_string()),
         error_prefix: s3.error_output_prefix().map(|p| p.to_string()),
     }
+}
+
+/// The S3 backup of a non-S3 destination; `None` when AWS returned neither a
+/// mode nor a bucket.
+fn firehose_backup(
+    mode: Option<&str>,
+    s3: Option<&aws_sdk_firehose::types::S3DestinationDescription>,
+) -> Option<FirehoseBackup> {
+    if mode.is_none() && s3.is_none() {
+        return None;
+    }
+    let mut out = FirehoseBackup {
+        mode: mode.map(|m| m.to_string()),
+        ..Default::default()
+    };
+    if let Some(s3) = s3 {
+        let c = s3_common(s3);
+        out.bucket_arn = Some(s3.bucket_arn().to_string());
+        out.buffering = c.buffering;
+        out.compression = c.compression;
+        out.prefix = c.prefix;
+        out.error_prefix = c.error_prefix;
+    }
+    Some(out)
+}
+
+/// One Iceberg destination table: `db.table`, then its unique keys (what
+/// makes updates and deletes possible) and partition fields when set.
+fn iceberg_table_label(t: &aws_sdk_firehose::types::DestinationTableConfiguration) -> String {
+    let mut label = format!("{}.{}", t.destination_database_name(), t.destination_table_name());
+    if !t.unique_keys().is_empty() {
+        label.push_str(&format!(" · unique keys {}", t.unique_keys().join(", ")));
+    }
+    let fields: Vec<&str> = t
+        .partition_spec()
+        .map(|p| p.identity().iter().map(|f| f.source_name()).collect())
+        .unwrap_or_default();
+    if !fields.is_empty() {
+        label.push_str(&format!(" · partitioned by {}", fields.join(", ")));
+    }
+    if let Some(p) = t.s3_error_output_prefix() {
+        label.push_str(&format!(" · errors to {p}"));
+    }
+    label
 }
 
 /// Flatten a `ProcessingConfiguration` into displayable processors. Skips the
@@ -703,6 +776,7 @@ fn logging_group(
 
 fn parse_destination(d: &aws_sdk_firehose::types::DestinationDescription) -> FirehoseDestination {
     let mut out = FirehoseDestination::default();
+    let row = |k: &str, v: Option<&str>| v.map(|v| (k.to_string(), v.to_string()));
 
     if let Some(s3) = d.extended_s3_destination_description() {
         out.kind = "Amazon S3".to_string();
@@ -781,12 +855,10 @@ fn parse_destination(d: &aws_sdk_firehose::types::DestinationDescription) -> Fir
         if let Some(idx) = os.index_name() {
             out.extra.push(("Index".to_string(), idx.to_string()));
         }
-        if let Some(s3) = os.s3_destination_description() {
-            let c = s3_common(s3);
-            out.buffering = c.buffering;
-            out.compression = c.compression;
-            out.error_prefix = c.error_prefix;
-        }
+        out.buffering = os
+            .buffering_hints()
+            .and_then(|b| b.size_in_mbs().zip(b.interval_in_seconds()));
+        out.backup = firehose_backup(os.s3_backup_mode().map(|m| m.as_str()), os.s3_destination_description());
         out.processors = parse_processors(os.processing_configuration());
         let (g, s) = logging_group(os.cloud_watch_logging_options());
         out.log_group = g;
@@ -802,13 +874,10 @@ fn parse_destination(d: &aws_sdk_firehose::types::DestinationDescription) -> Fir
                 out.extra.push(("Name".to_string(), n.to_string()));
             }
         }
-        if let Some(s3) = http.s3_destination_description() {
-            let c = s3_common(s3);
-            out.buffering = c.buffering;
-            out.compression = c.compression;
-            out.error_prefix = c.error_prefix;
-            out.arn = Some(s3.bucket_arn().to_string());
-        }
+        out.buffering = http
+            .buffering_hints()
+            .and_then(|b| b.size_in_mbs().zip(b.interval_in_seconds()));
+        out.backup = firehose_backup(http.s3_backup_mode().map(|m| m.as_str()), http.s3_destination_description());
         out.processors = parse_processors(http.processing_configuration());
         let (g, s) = logging_group(http.cloud_watch_logging_options());
         out.log_group = g;
@@ -822,37 +891,73 @@ fn parse_destination(d: &aws_sdk_firehose::types::DestinationDescription) -> Fir
             out.extra
                 .push(("HEC Endpoint Type".to_string(), t.as_str().to_string()));
         }
-        if let Some(s3) = sp.s3_destination_description() {
-            let c = s3_common(s3);
-            out.buffering = c.buffering;
-            out.compression = c.compression;
-            out.error_prefix = c.error_prefix;
-            out.arn = Some(s3.bucket_arn().to_string());
-        }
+        out.buffering = sp
+            .buffering_hints()
+            .and_then(|b| b.size_in_mbs().zip(b.interval_in_seconds()));
+        out.backup = firehose_backup(sp.s3_backup_mode().map(|m| m.as_str()), sp.s3_destination_description());
         out.processors = parse_processors(sp.processing_configuration());
         let (g, s) = logging_group(sp.cloud_watch_logging_options());
         out.log_group = g;
         out.log_stream = s;
-    } else if d.snowflake_destination_description().is_some() {
+    } else if let Some(sf) = d.snowflake_destination_description() {
         out.kind = SNOWFLAKE.to_string();
-    } else if d.iceberg_destination_description().is_some() {
+        out.extra.extend(row("Account URL", sf.account_url()));
+        out.extra.extend(row("Database", sf.database()));
+        out.extra.extend(row("Schema", sf.schema()));
+        out.extra.extend(row("Table", sf.table()));
+        out.buffering = sf
+            .buffering_hints()
+            .and_then(|b| b.size_in_mbs().zip(b.interval_in_seconds()));
+        out.backup = firehose_backup(sf.s3_backup_mode().map(|m| m.as_str()), sf.s3_destination_description());
+        out.processors = parse_processors(sf.processing_configuration());
+        (out.log_group, out.log_stream) = logging_group(sf.cloud_watch_logging_options());
+    } else if let Some(ice) = d.iceberg_destination_description() {
         out.kind = "Apache Iceberg".to_string();
+        if let Some(c) = ice.catalog_configuration() {
+            out.extra.extend(row("Catalog", c.catalog_arn()));
+            out.extra.extend(row("Warehouse", c.warehouse_location()));
+        }
+        for t in ice.destination_table_configuration_list() {
+            out.extra.push(("Table".to_string(), iceberg_table_label(t)));
+        }
+        out.buffering = ice
+            .buffering_hints()
+            .and_then(|b| b.size_in_mbs().zip(b.interval_in_seconds()));
+        out.backup = firehose_backup(ice.s3_backup_mode().map(|m| m.as_str()), ice.s3_destination_description());
+        out.processors = parse_processors(ice.processing_configuration());
+        (out.log_group, out.log_stream) = logging_group(ice.cloud_watch_logging_options());
     } else if let Some(es) = d.elasticsearch_destination_description() {
         out.kind = "Elasticsearch".to_string();
         out.arn = es.domain_arn().map(|a| a.to_string());
+        out.extra.extend(row("Cluster Endpoint", es.cluster_endpoint()));
+        out.extra.extend(row("Index", es.index_name()));
+        out.buffering = es
+            .buffering_hints()
+            .and_then(|b| b.size_in_mbs().zip(b.interval_in_seconds()));
+        out.backup = firehose_backup(es.s3_backup_mode().map(|m| m.as_str()), es.s3_destination_description());
+        out.processors = parse_processors(es.processing_configuration());
+        (out.log_group, out.log_stream) = logging_group(es.cloud_watch_logging_options());
         out.vpc = firehose_vpc(es.vpc_configuration_description());
     } else if let Some(sl) = d.amazon_open_search_serverless_destination_description() {
         out.kind = "OpenSearch Serverless".to_string();
-        if let Some(ep) = sl.collection_endpoint() {
-            out.extra.push(("Collection Endpoint".to_string(), ep.to_string()));
-        }
+        out.extra.extend(row("Collection Endpoint", sl.collection_endpoint()));
+        out.extra.extend(row("Index", sl.index_name()));
+        out.buffering = sl
+            .buffering_hints()
+            .and_then(|b| b.size_in_mbs().zip(b.interval_in_seconds()));
+        out.backup = firehose_backup(sl.s3_backup_mode().map(|m| m.as_str()), sl.s3_destination_description());
+        out.processors = parse_processors(sl.processing_configuration());
+        (out.log_group, out.log_stream) = logging_group(sl.cloud_watch_logging_options());
         out.vpc = firehose_vpc(sl.vpc_configuration_description());
     } else {
-        out.kind = "Unknown".to_string();
+        out.kind = UNKNOWN.to_string();
     }
 
     out
 }
+
+/// `FirehoseDestination::kind` of a type this build doesn't know.
+const UNKNOWN: &str = "Unknown";
 
 /// `FirehoseDestination::kind` of a Snowflake destination.
 const SNOWFLAKE: &str = "Snowflake";
@@ -1028,6 +1133,251 @@ mod firehose_tests {
                 .iceberg_destination_description(t::IcebergDestinationDescription::builder().build()),
         );
         assert_eq!(stream(None, iceberg).destination_support_ends(), None);
+    }
+
+    fn s3_backup() -> t::S3DestinationDescription {
+        t::S3DestinationDescription::builder()
+            .role_arn("arn:aws:iam::1:role/fh")
+            .bucket_arn("arn:aws:s3:::backup")
+            .prefix("failed/")
+            .error_output_prefix("errors/")
+            .buffering_hints(t::BufferingHints::builder().size_in_mbs(5).interval_in_seconds(300).build())
+            .compression_format(t::CompressionFormat::Gzip)
+            .encryption_configuration(t::EncryptionConfiguration::builder().build())
+            .build()
+            .unwrap()
+    }
+
+    fn logging() -> t::CloudWatchLoggingOptions {
+        t::CloudWatchLoggingOptions::builder()
+            .enabled(true)
+            .log_group_name("/aws/kinesisfirehose/cdc")
+            .log_stream_name("DestinationDelivery")
+            .build()
+    }
+
+    fn lambda_transform() -> t::ProcessingConfiguration {
+        t::ProcessingConfiguration::builder()
+            .enabled(true)
+            .processors(
+                t::Processor::builder()
+                    .r#type(t::ProcessorType::Lambda)
+                    .parameters(
+                        t::ProcessorParameter::builder()
+                            .parameter_name(t::ProcessorParameterName::LambdaArn)
+                            .parameter_value("arn:aws:lambda:us-east-1:1:function:clean")
+                            .build()
+                            .unwrap(),
+                    )
+                    .build()
+                    .unwrap(),
+            )
+            .build()
+    }
+
+    /// What every destination type must read: logging, its *own* buffering
+    /// (1 MB / 60 s, not the backup bucket's 5 / 300), the transform, backup.
+    fn assert_settings_read(st: &FirehoseStream, mode: &str) {
+        assert_eq!(st.dest.unread_reason(), None);
+        assert_eq!(st.error_log_group(), Some("/aws/kinesisfirehose/cdc"));
+        assert_eq!(st.dest.log_stream.as_deref(), Some("DestinationDelivery"));
+        assert_eq!(st.buffering_label().as_deref(), Some("1 MB / 60 s"));
+        assert_eq!(st.dest.processors.len(), 1);
+        assert_eq!(
+            st.dest.processors[0].lambda_arn.as_deref(),
+            Some("arn:aws:lambda:us-east-1:1:function:clean")
+        );
+        let b = st.dest.backup.as_ref().expect("S3 backup");
+        assert_eq!(b.mode.as_deref(), Some(mode));
+        assert_eq!(b.bucket_arn.as_deref(), Some("arn:aws:s3:::backup"));
+        assert_eq!(b.buffering, Some((5, 300)));
+        assert_eq!((b.prefix.as_deref(), b.error_prefix.as_deref()), (Some("failed/"), Some("errors/")));
+    }
+
+    fn extra(st: &FirehoseStream) -> Vec<(&str, &str)> {
+        st.dest.extra.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect()
+    }
+
+    fn dest(b: t::builders::DestinationDescriptionBuilder) -> t::DestinationDescription {
+        b.destination_id("d-1").build().unwrap()
+    }
+
+    #[test]
+    fn snowflake_settings_are_read() {
+        let st = stream(None, dest(t::DestinationDescription::builder().snowflake_destination_description(
+            t::SnowflakeDestinationDescription::builder()
+                .account_url("acme.snowflakecomputing.com")
+                .database("ANALYTICS")
+                .schema("ORDERS")
+                .table("EVENTS")
+                .buffering_hints(t::SnowflakeBufferingHints::builder().size_in_mbs(1).interval_in_seconds(60).build())
+                .cloud_watch_logging_options(logging())
+                .processing_configuration(lambda_transform())
+                .s3_backup_mode(t::SnowflakeS3BackupMode::FailedDataOnly)
+                .s3_destination_description(s3_backup())
+                .build(),
+        )));
+        assert_settings_read(&st, "FailedDataOnly");
+        assert_eq!(
+            extra(&st),
+            [
+                ("Account URL", "acme.snowflakecomputing.com"),
+                ("Database", "ANALYTICS"),
+                ("Schema", "ORDERS"),
+                ("Table", "EVENTS"),
+            ]
+        );
+    }
+
+    #[test]
+    fn iceberg_settings_are_read() {
+        let table = |name: &str| {
+            t::DestinationTableConfiguration::builder()
+                .destination_database_name("lake")
+                .destination_table_name(name)
+        };
+        let st = stream(None, dest(t::DestinationDescription::builder().iceberg_destination_description(
+            t::IcebergDestinationDescription::builder()
+                .catalog_configuration(
+                    t::CatalogConfiguration::builder()
+                        .catalog_arn("arn:aws:glue:us-east-1:1:catalog")
+                        .warehouse_location("s3://lake/wh")
+                        .build(),
+                )
+                .destination_table_configuration_list(
+                    table("orders")
+                        .unique_keys("order_id")
+                        .partition_spec(
+                            t::PartitionSpec::builder()
+                                .identity(t::PartitionField::builder().source_name("region").build().unwrap())
+                                .build(),
+                        )
+                        .build()
+                        .unwrap(),
+                )
+                .destination_table_configuration_list(table("refunds").build().unwrap())
+                .buffering_hints(t::BufferingHints::builder().size_in_mbs(1).interval_in_seconds(60).build())
+                .cloud_watch_logging_options(logging())
+                .processing_configuration(lambda_transform())
+                .s3_backup_mode(t::IcebergS3BackupMode::AllData)
+                .s3_destination_description(s3_backup())
+                .build(),
+        )));
+        assert_settings_read(&st, "AllData");
+        assert_eq!(
+            extra(&st),
+            [
+                ("Catalog", "arn:aws:glue:us-east-1:1:catalog"),
+                ("Warehouse", "s3://lake/wh"),
+                ("Table", "lake.orders · unique keys order_id · partitioned by region"),
+                ("Table", "lake.refunds"),
+            ]
+        );
+    }
+
+    #[test]
+    fn elasticsearch_settings_are_read() {
+        let st = stream(None, dest(t::DestinationDescription::builder().elasticsearch_destination_description(
+            t::ElasticsearchDestinationDescription::builder()
+                .domain_arn("arn:aws:es:us-east-1:1:domain/logs")
+                .cluster_endpoint("https://logs.example.com")
+                .index_name("events")
+                .buffering_hints(t::ElasticsearchBufferingHints::builder().size_in_mbs(1).interval_in_seconds(60).build())
+                .cloud_watch_logging_options(logging())
+                .processing_configuration(lambda_transform())
+                .s3_backup_mode(t::ElasticsearchS3BackupMode::FailedDocumentsOnly)
+                .s3_destination_description(s3_backup())
+                .build(),
+        )));
+        assert_settings_read(&st, "FailedDocumentsOnly");
+        assert_eq!(st.dest.arn.as_deref(), Some("arn:aws:es:us-east-1:1:domain/logs"));
+        assert_eq!(extra(&st), [("Cluster Endpoint", "https://logs.example.com"), ("Index", "events")]);
+    }
+
+    #[test]
+    fn opensearch_serverless_settings_are_read() {
+        let st = stream(None, dest(
+            t::DestinationDescription::builder().amazon_open_search_serverless_destination_description(
+                t::AmazonOpenSearchServerlessDestinationDescription::builder()
+                    .collection_endpoint("https://abc.aoss.amazonaws.com")
+                    .index_name("events")
+                    .buffering_hints(
+                        t::AmazonOpenSearchServerlessBufferingHints::builder()
+                            .size_in_mbs(1)
+                            .interval_in_seconds(60)
+                            .build(),
+                    )
+                    .cloud_watch_logging_options(logging())
+                    .processing_configuration(lambda_transform())
+                    .s3_backup_mode(t::AmazonOpenSearchServerlessS3BackupMode::AllDocuments)
+                    .s3_destination_description(s3_backup())
+                    .build(),
+            ),
+        ));
+        assert_settings_read(&st, "AllDocuments");
+        assert_eq!(
+            extra(&st),
+            [("Collection Endpoint", "https://abc.aoss.amazonaws.com"), ("Index", "events")]
+        );
+    }
+
+    /// These three showed the backup bucket's buffering as the destination's,
+    /// and (HTTP, Splunk) the backup bucket as the delivery target.
+    #[test]
+    fn opensearch_http_and_splunk_keep_their_own_buffering_apart_from_the_backup() {
+        let os = stream(None, dest(
+            t::DestinationDescription::builder().amazonopensearchservice_destination_description(
+                t::AmazonopensearchserviceDestinationDescription::builder()
+                    .domain_arn("arn:aws:es:us-east-1:1:domain/logs")
+                    .buffering_hints(
+                        t::AmazonopensearchserviceBufferingHints::builder()
+                            .size_in_mbs(1)
+                            .interval_in_seconds(60)
+                            .build(),
+                    )
+                    .cloud_watch_logging_options(logging())
+                    .processing_configuration(lambda_transform())
+                    .s3_backup_mode(t::AmazonopensearchserviceS3BackupMode::FailedDocumentsOnly)
+                    .s3_destination_description(s3_backup())
+                    .build(),
+            ),
+        ));
+        assert_settings_read(&os, "FailedDocumentsOnly");
+        assert_eq!(os.dest.arn.as_deref(), Some("arn:aws:es:us-east-1:1:domain/logs"));
+
+        let http = stream(None, dest(t::DestinationDescription::builder().http_endpoint_destination_description(
+            t::HttpEndpointDestinationDescription::builder()
+                .buffering_hints(
+                    t::HttpEndpointBufferingHints::builder().size_in_mbs(1).interval_in_seconds(60).build(),
+                )
+                .cloud_watch_logging_options(logging())
+                .processing_configuration(lambda_transform())
+                .s3_backup_mode(t::HttpEndpointS3BackupMode::FailedDataOnly)
+                .s3_destination_description(s3_backup())
+                .build(),
+        )));
+        assert_settings_read(&http, "FailedDataOnly");
+        assert_eq!(http.dest.arn, None);
+
+        let splunk = stream(None, dest(t::DestinationDescription::builder().splunk_destination_description(
+            t::SplunkDestinationDescription::builder()
+                .buffering_hints(t::SplunkBufferingHints::builder().size_in_mbs(1).interval_in_seconds(60).build())
+                .cloud_watch_logging_options(logging())
+                .processing_configuration(lambda_transform())
+                .s3_backup_mode(t::SplunkS3BackupMode::FailedEventsOnly)
+                .s3_destination_description(s3_backup())
+                .build(),
+        )));
+        assert_settings_read(&splunk, "FailedEventsOnly");
+        assert_eq!(splunk.dest.arn, None);
+    }
+
+    #[test]
+    fn an_unrecognised_destination_is_unread_not_off() {
+        let st = stream(None, dest(t::DestinationDescription::builder()));
+        assert_eq!(st.dest.kind, "Unknown");
+        assert!(st.dest.unread_reason().unwrap().contains("doesn't recognise"));
+        assert!(FirehoseDestination::default().unread_reason().unwrap().contains("no destination"));
     }
 
     #[test]

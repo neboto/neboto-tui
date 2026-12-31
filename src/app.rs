@@ -19322,10 +19322,10 @@ impl App {
                         format!("Firehose {} error logs", fh.name),
                     ),
                     None => {
-                        self.error_message = Some(
-                            "No CloudWatch error logging enabled for this delivery stream"
-                                .to_string(),
-                        );
+                        self.error_message = Some(match fh.dest.unread_reason() {
+                            Some(why) => format!("Error logging {why}"),
+                            None => "No CloudWatch error logging enabled for this delivery stream".to_string(),
+                        });
                         return;
                     }
                 }
