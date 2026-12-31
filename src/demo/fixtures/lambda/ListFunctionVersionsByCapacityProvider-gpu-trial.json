@@ -1,0 +1,4 @@
+{
+ "CapacityProviderArn": "arn:aws:lambda:{{region}}:{{account}}:capacity-provider:gpu-trial",
+ "FunctionVersions": []
+}
