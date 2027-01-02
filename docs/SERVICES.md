@@ -284,6 +284,33 @@ the service you're touching.
   section of its own, not rows in Versions, because permissions are per
   version: one call each, newest `MAX_LAYER_SHARING_VERSIONS` only, and the
   rest are said to be unchecked.
+  **Capacity Providers tab (`3`, #483).** Lambda Managed Instances:
+  functions on EC2 instances Lambda runs in your VPC. `ListCapacityProviders`
+  is a third phase of the list load. A refusal is **silent**, unlike the
+  Layers phase, because most accounts have no providers and an older read
+  policy denies the call; the tab's empty state names the permission instead.
+  A call that got no answer (throttled, 5xx, timeout: `is_unanswered`) and a
+  list cut short after some rows do warn, or the tab would read as "none". No `GetCapacityProvider`: it returns
+  the same `CapacityProvider` type.
+  - **Functions** (`ListFunctionVersionsByCapacityProvider`,
+    `lazy.lambda_capacity_provider_functions`, provider-ARN-keyed, shared with
+    the Overview's `Runs` count) answers with function *versions*, up to 100
+    per provider, so the section groups them under one jumpable `Function`
+    row each (`LAMBDA_CAPACITY_PROVIDER_ROW_FUNCTION`, label-keyed).
+    `$LATEST.PUBLISHED` is a real version here, special to managed instances.
+  - The function pane's rows are headed `Managed Instances ($LATEST)`:
+    `ListFunctions` describes `$LATEST`, and only published versions run on
+    the instances, so an older version can be on another provider.
+  - `arn_jump_target` handles `capacity-provider:` before the function arm,
+    which would look for a function named "capacity-provider".
+  - The SDK doc comment on `PerExecutionEnvironmentMaxConcurrency` says
+    environments per instance. The developer guide (and the field's name) say
+    invocations per execution environment; the pane follows the guide.
+  - `Log Group` falls back to the documented default,
+    `/aws/lambda/capacity-provider/<name>`. The console link is the list page:
+    AWS documents no per-provider URL.
+  - Not read: tags (`ListTags` per provider) and the min/max execution
+    environments per version (`GetFunctionScalingConfig`).
   **Access section (#397)** — one lazy bundle (`fetch_lambda_access`,
   `lazy.lambda_access`, ARN-keyed), each call best-effort: function URLs
   (`ListFunctionUrlConfigs` — the unqualified URL plus one per alias; auth
@@ -1512,7 +1539,12 @@ the service you're touching.
   `DescribeDeliveryStream`). `FirehoseStream` 4-section split pane Overview /
   Destination / Processing / Tags(lazy). `parse_destination` flattens the SDK's
   per-destination-type union (Extended S3 / S3 / Redshift / OpenSearch / HTTP /
-  Splunk / Snowflake / Iceberg) into rows — source (Kinesis/MSK ARN),
+  Splunk / Snowflake / Iceberg / Elasticsearch / OpenSearch Serverless) into
+  rows. Every arm must read logging, buffering and processors: a skipped field
+  renders as "Not enabled" (#481), so a type neboto doesn't know goes through
+  `unread_reason()` and says "not read". Buffering is the destination's own;
+  the backup bucket's goes in the `S3 Backup` group. Only Redshift has no
+  hints of its own and uses its intermediate bucket's. Rows — source (Kinesis/MSK ARN),
   destination ARN (bucket / domain), and each processor's transform-Lambda ARN
   are jumpable via the generic ARN classifier. Overview shows failure reason
   (when `*_FAILED`), encryption, and the CloudWatch error-logging group;
@@ -3763,6 +3795,53 @@ the service you're touching.
   - `e` (raw) is the whole finding as API-shaped camelCase JSON (`raw_json`),
     hand-built because the SDK type isn't `Serialize` — add new SDK fields
     there too.
+- **Continuum** (`@continuum`, #386) — sub-tabs Environments / Issues / Findings
+  / Supply Chain (policies + exceptions) / Decisions / Pentests / Integrations
+  (integrations + the AWS Config collector). A **finding** is one report; a
+  confirmed one becomes (or joins) an **issue**, which carries the patches.
+  - **Load**: environments, then settings + issues + findings + pentests per
+    environment (3 at a time: every call shares one 10-per-second quota), beside
+    the account-wide lists. An environment is sent *after* its lists, because
+    its row carries whether they were read (`Listed`): a denied
+    `ListCodeIssues` must not read as "no issues". Caps are **per environment**
+    (`MAX_ISSUES`, `MAX_FINDINGS`) so its counts can say they're partial;
+    the load warns too, since the Issues tab can't show it.
+    Fatal only when every phase fails; one failure in N environments is one
+    warning.
+  - **`COMPLETED` on an issue means Continuum finished processing**, not that
+    the fix merged (AWS's own docs say so), and a *delivered* patch is an
+    opened pull request. No API field says "fixed", so nothing here does.
+  - **AWS never returns the scan findings** a focus mode or issue budget
+    skips; a listed `NOT_PURSUED` one was submitted by the customer. An
+    environment with either setting says so.
+  - **Severity is the state** on issues and findings, so `F` filters by it.
+    There's no `t` scope chip like Inspector's: that one is a server-side
+    filter, and these list calls have none. A discarded / not-pursued finding
+    reads as that instead of its producer's severity, and sorts last.
+  - **Decisions are on a second host** (`data-continuum.…`, an SDK endpoint
+    prefix) in fewer regions. No answer from it (`NO_ENDPOINT`) is silent and
+    the tab's empty state explains; a denied call still warns. A custom
+    endpoint gets the prefix too, so an emulator must answer on
+    `data-<host>`. Every package install makes a decision and there is no
+    outcome filter: 7 days, `MAX_DECISIONS`, denied first.
+  - `evaluatedAction` DENY with `enforcementAction` ALLOW is an audit-mode
+    match (`audit only`): the package **was** let through.
+  - **Never shown**: `vulnerableCode`, evidence snippets and
+    `vulnerabilities[].code` (for a hard-coded credential they are the
+    credential; the pane gives file and lines, and `C` copies the list call
+    rather than `get-code-finding`), artifact contents, and pentest
+    custom header values.
+  - A pentest's findings are per run. The pane shows the newest run that isn't
+    a `REVALIDATION`, which only rechecks old findings.
+  - AWS Security Agent (`securityagent:`) is the same pentest engine with
+    separate data; its pentests don't list here. Agent discovery ("shadow
+    agents") has no read API.
+  - A policy rule's id is a flush row with its conditions indented under it:
+    JSON output nests them per rule only in that shape.
+  - To test decisions on the AWS Emulator, use `http://emu.localhost:4566` as
+    the endpoint: `data-emu.localhost` resolves, `data-localhost` doesn't.
+  - Row values that are a listed Continuum id jump
+    (`continuum_row_jump_target`); ARNs go through `arn_jump_target`.
 - **WorkSpaces** (`@workspaces`, #467) — sub-tabs WorkSpaces / Directories /
   Pools / Images (custom images + the account's own bundles, grouped) / IP
   Groups / Aliases. One load: bundles (own + `AMAZON`, for names), directories,

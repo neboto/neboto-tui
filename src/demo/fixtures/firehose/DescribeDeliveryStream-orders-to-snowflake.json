@@ -18,7 +18,22 @@
           "Table": "ORDER_EVENTS",
           "DataLoadingOption": "JSON_MAPPING",
           "RoleARN": "arn:aws:iam::{{account}}:role/firehose-orders-to-snowflake",
-          "S3BackupMode": "FailedDataOnly"
+          "BufferingHints": {"SizeInMBs": 1, "IntervalInSeconds": 60},
+          "CloudWatchLoggingOptions": {
+            "Enabled": true,
+            "LogGroupName": "/aws/kinesisfirehose/orders-to-snowflake",
+            "LogStreamName": "DestinationDelivery"
+          },
+          "ProcessingConfiguration": {"Enabled": false, "Processors": []},
+          "S3BackupMode": "FailedDataOnly",
+          "S3DestinationDescription": {
+            "RoleARN": "arn:aws:iam::{{account}}:role/firehose-orders-to-snowflake",
+            "BucketARN": "arn:aws:s3:::acme-firehose-backup",
+            "Prefix": "orders-to-snowflake/",
+            "BufferingHints": {"SizeInMBs": 5, "IntervalInSeconds": 300},
+            "CompressionFormat": "GZIP",
+            "EncryptionConfiguration": {"NoEncryptionConfig": "NoEncryption"}
+          }
         }
       }
     ],

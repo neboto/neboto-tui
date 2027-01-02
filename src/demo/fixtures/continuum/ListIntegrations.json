@@ -1,0 +1,17 @@
+{
+ "items": [
+  {
+   "integrationId": "int-gh-5b21",
+   "integrationArn": "arn:aws:continuum:{{region}}:{{account}}:integrations/int-gh-5b21",
+   "name": "acme-github",
+   "integrationType": "GITHUB",
+   "providerDetails": {
+    "github": {
+     "organizationName": "acme"
+    }
+   },
+   "createdAt": "{{iso:now-41d}}",
+   "updatedAt": "{{iso:now-41d}}"
+  }
+ ]
+}

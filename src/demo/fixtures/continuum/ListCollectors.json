@@ -1,0 +1,11 @@
+{
+ "items": [
+  {
+   "collectorId": "col-1",
+   "type": "AWS_COLLECTOR",
+   "collectorArn": "arn:aws:continuum:{{region}}:{{account}}:collectors/col-1",
+   "status": "ACTIVE",
+   "createdAt": "{{iso:now-40d}}"
+  }
+ ]
+}

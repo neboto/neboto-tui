@@ -259,13 +259,19 @@ async fn beanstalk_fixtures_deserialize_with_a_cluster_mode_environment() {
 async fn rest_json_fixtures_route_by_path_and_can_fail() {
     let lambda = aws_sdk_lambda::Client::new(&demo_config().await);
     let fns = lambda.list_functions().send().await.expect("ListFunctions");
-    assert_eq!(fns.functions().len(), 3);
+    assert_eq!(fns.functions().len(), 4);
     let f = lambda.get_function().function_name("nightly-report").send().await.expect("GetFunction");
     assert_eq!(
         f.configuration().and_then(|c| c.runtime()).map(|r| r.as_str()),
         Some("python3.9"),
         "the per-function fixture"
     );
+    let providers = lambda.list_capacity_providers().send().await.expect("ListCapacityProviders");
+    assert_eq!(providers.capacity_providers().len(), 2);
+    let on_it = crate::aws::services::lambda::fetch_capacity_provider_functions(lambda.clone(), "orders-steady".into())
+        .await
+        .expect("ListFunctionVersionsByCapacityProvider");
+    assert_eq!(on_it.len(), 3);
     let err = lambda
         .get_function_event_invoke_config()
         .function_name("orders-api")

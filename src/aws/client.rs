@@ -943,6 +943,10 @@ impl AwsClients {
         aws_sdk_cognitoidentity::Client::new(&self.config)
     }
 
+    pub fn continuum_client(&self) -> aws_sdk_continuum::Client {
+        aws_sdk_continuum::Client::new(&self.config)
+    }
+
     pub fn inspector2_client(&self) -> aws_sdk_inspector2::Client {
         aws_sdk_inspector2::Client::new(&self.config)
     }

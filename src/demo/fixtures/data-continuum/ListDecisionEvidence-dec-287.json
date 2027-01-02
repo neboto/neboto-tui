@@ -1,0 +1,12 @@
+{
+ "evidence": [
+  {
+   "mandatoryBaseline": {
+    "baselineArn": "arn:aws:continuum:{{region}}:{{account}}:supply-chain-managed-policy/malicious-package-baseline",
+    "vulnerabilityIds": [
+     "MAL-2026-00000"
+    ]
+   }
+  }
+ ]
+}

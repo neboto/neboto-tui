@@ -1,6 +1,6 @@
 [package]
 name = "neboto"
-version = "0.17.0"
+version = "0.18.0"
 edition = "2021"
 license = "MIT"
 description = "A fast, keyboard-driven, read-only terminal UI for browsing AWS"
@@ -128,6 +128,7 @@ aws-sdk-securityhub = { version = "1", default-features = false, features = ["de
 aws-sdk-cognitoidentityprovider = { version = "1", default-features = false, features = ["default-https-client", "rt-tokio"] }
 aws-sdk-cognitoidentity = { version = "1", default-features = false, features = ["default-https-client", "rt-tokio"] }
 aws-sdk-inspector2 = { version = "1", default-features = false, features = ["default-https-client", "rt-tokio"] }
+aws-sdk-continuum = { version = "1.14", default-features = false, features = ["default-https-client", "rt-tokio"] }
 aws-sdk-backup = { version = "1", default-features = false, features = ["default-https-client", "rt-tokio"] }
 aws-sdk-networkfirewall = { version = "1", default-features = false, features = ["default-https-client", "rt-tokio"] }
 aws-sdk-sfn = { version = "1", default-features = false, features = ["default-https-client", "rt-tokio"] }
