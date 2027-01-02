@@ -1,0 +1,54 @@
+{
+ "CapacityProviders": [
+  {
+   "CapacityProviderArn": "arn:aws:lambda:{{region}}:{{account}}:capacity-provider:orders-steady",
+   "State": "Active",
+   "VpcConfig": {
+    "SubnetIds": ["subnet-0a11prv00000001a", "subnet-0a11prv00000002b"],
+    "SecurityGroupIds": ["sg-0web0000000000001"]
+   },
+   "PermissionsConfig": {
+    "CapacityProviderOperatorRoleArn": "arn:aws:iam::{{account}}:role/lambda-capacity-operator"
+   },
+   "InstanceRequirements": {
+    "Architectures": ["arm64"],
+    "AllowedInstanceTypes": ["m8g.*", "c8g.*"]
+   },
+   "CapacityProviderScalingConfig": {
+    "MaxVCpuCount": 64,
+    "ScalingMode": "Manual",
+    "ScalingPolicies": [
+     {"PredefinedMetricType": "LambdaCapacityProviderAverageCPUUtilization", "TargetValue": 60.0}
+    ]
+   },
+   "LastModified": "{{iso:now-20d}}",
+   "PropagateTags": {
+    "Mode": "Explicit",
+    "ExplicitTags": {"team": "storefront", "CostCenter": "1200"}
+   },
+   "TelemetryConfig": {
+    "LoggingConfig": {"SystemLogLevel": "INFO", "LogGroup": "/aws/lambda/capacity-provider/orders-steady"}
+   }
+  },
+  {
+   "CapacityProviderArn": "arn:aws:lambda:{{region}}:{{account}}:capacity-provider:gpu-trial",
+   "State": "Failed",
+   "VpcConfig": {
+    "SubnetIds": ["subnet-0a11prv00000001a"],
+    "SecurityGroupIds": ["sg-0web0000000000001"]
+   },
+   "PermissionsConfig": {
+    "CapacityProviderOperatorRoleArn": "arn:aws:iam::{{account}}:role/lambda-capacity-operator"
+   },
+   "InstanceRequirements": {
+    "Architectures": ["x86_64"],
+    "AllowedInstanceTypes": ["g6.xlarge"]
+   },
+   "CapacityProviderScalingConfig": {
+    "MaxVCpuCount": 16,
+    "ScalingMode": "Auto"
+   },
+   "LastModified": "{{iso:now-3d}}"
+  }
+ ]
+}

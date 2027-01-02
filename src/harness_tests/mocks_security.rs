@@ -379,6 +379,105 @@ pub(super) fn mocks() -> Vec<Mock> {
             )),
         ),
         (
+            ServiceType::Continuum,
+            "Continuum Environment",
+            Box::new(svc::continuum::ContinuumEnvironment::from_entry(
+                &aws_sdk_continuum::types::EnvironmentListEntry::builder()
+                    .environment_id("env-mock")
+                    .environment_arn("arn:aws:continuum:us-east-1:123456789012:environments/env-mock")
+                    .name("mock-env")
+                    .status(aws_sdk_continuum::types::EnvironmentStatus::Active)
+                    .created_at(aws_smithy_types::DateTime::from_secs(0))
+                    .build()
+                    .unwrap(),
+            )),
+        ),
+        (
+            ServiceType::Continuum,
+            "Continuum Issue",
+            Box::new(svc::continuum::ContinuumIssue::from_sdk(
+                &aws_sdk_continuum::types::IssueSummary::builder()
+                    .issue_id("issue-mock")
+                    .issue_arn("arn:aws:continuum:us-east-1:123456789012:environments/env-mock/code-issues/issue-mock")
+                    .name("mock issue")
+                    .severity(aws_sdk_continuum::types::IssueSeverity::High)
+                    .status(aws_sdk_continuum::types::IssueStatus::InProgress)
+                    .status_updated_at(aws_smithy_types::DateTime::from_secs(0))
+                    .created_at(aws_smithy_types::DateTime::from_secs(0))
+                    .build()
+                    .unwrap(),
+                "env-mock",
+                "mock-env",
+            )),
+        ),
+        (
+            ServiceType::Continuum,
+            "Continuum Finding",
+            Box::new(svc::continuum::ContinuumFinding::from_sdk(
+                &aws_sdk_continuum::types::FindingSummary::builder()
+                    .finding_id("finding-mock")
+                    .finding_arn("arn:aws:continuum:us-east-1:123456789012:environments/env-mock/code-findings/finding-mock")
+                    .environment_id("env-mock")
+                    .r#type(aws_sdk_continuum::types::FindingType::ContinuumCodeVuln).source("continuum")
+                    .source_finding_id("src-1")
+                    .reported_at(aws_smithy_types::DateTime::from_secs(0))
+                    .status(aws_sdk_continuum::types::FindingStatus::Confirmed)
+                    .status_updated_at(aws_smithy_types::DateTime::from_secs(0))
+                    .created_at(aws_smithy_types::DateTime::from_secs(0))
+                    .title("mock finding")
+                    .severity(aws_sdk_continuum::types::FindingSeverityId::High)
+                    .build()
+                    .unwrap(),
+                "mock-env",
+            )),
+        ),
+        (
+            ServiceType::Continuum,
+            "Continuum Policy",
+            Box::new(svc::continuum::ContinuumPolicy::from_sdk(&aws_sdk_continuum::types::PolicyListEntry::Policy(
+                aws_sdk_continuum::types::PolicySummary::builder()
+                    .id("scp-mock")
+                    .policy_type(aws_sdk_continuum::types::SupplyChainPolicyType::CustomerManaged)
+                    .arn("arn:aws:continuum:us-east-1:123456789012:supply-chain-policy/scp-mock")
+                    .name("mock-policy")
+                    .created_at(aws_smithy_types::DateTime::from_secs(0))
+                    .updated_at(aws_smithy_types::DateTime::from_secs(0))
+                    .build()
+                    .unwrap(),
+            ))
+            .unwrap()),
+        ),
+        (
+            ServiceType::Continuum,
+            "Continuum Package Decision",
+            Box::new(svc::continuum::ContinuumDecision::from_sdk(
+                &aws_sdk_continuum::types::PackageDecisionSummary::builder()
+                    .decision_id("dec-mock")
+                    .evaluated_at(aws_smithy_types::DateTime::from_secs(0))
+                    .completed_at(aws_smithy_types::DateTime::from_secs(0))
+                    .canonical_purl("pkg:npm/mock@1.0.0")
+                    .evaluated_action(aws_sdk_continuum::types::PackageAction::Deny)
+                    .enforcement_action(aws_sdk_continuum::types::PackageAction::Allow)
+                    .enforcement_mode(aws_sdk_continuum::types::EnforcementMode::Audit)
+                    .reason(aws_sdk_continuum::types::DecisionReason::PolicyRuleMatched)
+                    .build()
+                    .unwrap(),
+            )),
+        ),
+        (
+            ServiceType::Continuum,
+            "Continuum Pentest",
+            Box::new(svc::continuum::ContinuumPentest::from_sdk(
+                &aws_sdk_continuum::types::PentestSummary::builder()
+                    .pentest_id("pt-mock")
+                    .environment_id("env-mock")
+                    .title("mock pentest")
+                    .build()
+                    .unwrap(),
+                "mock-env",
+            )),
+        ),
+        (
             ServiceType::Inspector,
             "InspFinding",
             Box::new(svc::inspector::InspFinding::from_sdk(

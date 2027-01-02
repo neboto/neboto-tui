@@ -1,0 +1,8 @@
+{
+ "CapacityProviderArn": "arn:aws:lambda:{{region}}:{{account}}:capacity-provider:orders-steady",
+ "FunctionVersions": [
+  {"FunctionArn": "arn:aws:lambda:{{region}}:{{account}}:function:order-enrichment:6", "State": "Deactivated"},
+  {"FunctionArn": "arn:aws:lambda:{{region}}:{{account}}:function:order-enrichment:7", "State": "Active"},
+  {"FunctionArn": "arn:aws:lambda:{{region}}:{{account}}:function:order-enrichment:$LATEST.PUBLISHED", "State": "Active"}
+ ]
+}

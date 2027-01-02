@@ -370,6 +370,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "aws-sdk-applicationautoscaling"
+version = "1.131.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c4cd21f75f624cb312f9bdbd6a843210e94f215f4c08bd39899050c69ad06cd2"
+dependencies = [
+ "arc-swap",
+ "aws-credential-types",
+ "aws-runtime",
+ "aws-smithy-async",
+ "aws-smithy-http",
+ "aws-smithy-json",
+ "aws-smithy-observability",
+ "aws-smithy-runtime",
+ "aws-smithy-runtime-api",
+ "aws-smithy-schema",
+ "aws-smithy-types",
+ "aws-types",
+ "fastrand",
+ "regex-lite",
+ "tracing",
+]
+
+[[package]]
 name = "aws-sdk-appsync"
 version = "1.137.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -973,6 +996,29 @@ dependencies = [
  "bytes",
  "fastrand",
  "http",
+ "regex-lite",
+ "tracing",
+]
+
+[[package]]
+name = "aws-sdk-continuum"
+version = "1.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fb6ca182dfd8c068259b67b3007220a0f61ef71199f6f5dfd9d3ca0f309bfce6"
+dependencies = [
+ "arc-swap",
+ "aws-credential-types",
+ "aws-runtime",
+ "aws-smithy-async",
+ "aws-smithy-http",
+ "aws-smithy-json",
+ "aws-smithy-observability",
+ "aws-smithy-runtime",
+ "aws-smithy-runtime-api",
+ "aws-smithy-schema",
+ "aws-smithy-types",
+ "aws-types",
+ "fastrand",
  "regex-lite",
  "tracing",
 ]
@@ -3643,9 +3689,9 @@ checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 
 [[package]]
 name = "ecdsa"
-version = "0.17.0"
+version = "0.17.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c0681a4fc24c767085329728d8dfba959af91228aa4610cca4f8ce317ba46ae0"
+checksum = "b31635845eb6b8be1cc614f7362b617641f5cac177e88da15cc759461c832d53"
 dependencies = [
  "der",
  "digest 0.11.3",
@@ -4647,7 +4693,7 @@ dependencies = [
 
 [[package]]
 name = "neboto"
-version = "0.17.0"
+version = "0.18.0"
 dependencies = [
  "anyhow",
  "arboard",
@@ -4659,6 +4705,7 @@ dependencies = [
  "aws-sdk-apigateway",
  "aws-sdk-apigatewayv2",
  "aws-sdk-apiportal",
+ "aws-sdk-applicationautoscaling",
  "aws-sdk-appsync",
  "aws-sdk-athena",
  "aws-sdk-autoscaling",
@@ -4684,6 +4731,7 @@ dependencies = [
  "aws-sdk-computeoptimizer",
  "aws-sdk-config",
  "aws-sdk-context",
+ "aws-sdk-continuum",
  "aws-sdk-controlcatalog",
  "aws-sdk-controltower",
  "aws-sdk-costexplorer",

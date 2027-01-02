@@ -34,6 +34,7 @@ mod macros_test;
 mod keycast_test;
 mod ec2_console_test;
 mod ec2_os_test;
+mod lambda_capacity_providers_test;
 mod lambda_layers_test;
 mod cli_picker_test;
 mod batch_test;
@@ -52,6 +53,7 @@ mod waf_bot_traffic_test;
 mod ddb_depth_test;
 mod context_test;
 mod inspector_depth_test;
+mod continuum_test;
 mod workspaces_depth_test;
 mod rds_proxy_test;
 mod privatelink_test;
@@ -136,7 +138,7 @@ pub(crate) fn all_mocks() -> Vec<Mock> {
     // an empty Vec after a bad merge). 140 walk! types were covered when this
     // was written — bump the floor when panes are added, never lower it.
     assert!(
-        out.len() >= 196,
+        out.len() >= 203,
         "mock registry shrank to {} entries — a mocks_* batch file lost coverage",
         out.len()
     );

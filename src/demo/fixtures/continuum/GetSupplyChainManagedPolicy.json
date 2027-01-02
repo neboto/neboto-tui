@@ -1,0 +1,23 @@
+{
+ "id": "malicious-package-baseline",
+ "arn": "arn:aws:continuum:{{region}}:{{account}}:supply-chain-managed-policy/malicious-package-baseline",
+ "managedBy": "AWS",
+ "policy": {
+  "name": "Malicious package baseline",
+  "description": "Denies packages known to be malicious",
+  "rules": [
+   {
+    "ruleId": "malicious",
+    "enforcementMode": "ENFORCE",
+    "denyWhen": {
+     "allOf": [
+      {
+       "signal": "MALICIOUS",
+       "operator": "PRESENT"
+      }
+     ]
+    }
+   }
+  ]
+ }
+}

@@ -52,6 +52,7 @@ pub mod elb;
 pub mod iam;
 pub mod identity_center;
 pub mod inspector;
+pub mod continuum;
 pub mod kms;
 pub mod lambda;
 pub mod messaging;

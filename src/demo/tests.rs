@@ -259,13 +259,19 @@ async fn beanstalk_fixtures_deserialize_with_a_cluster_mode_environment() {
 async fn rest_json_fixtures_route_by_path_and_can_fail() {
     let lambda = aws_sdk_lambda::Client::new(&demo_config().await);
     let fns = lambda.list_functions().send().await.expect("ListFunctions");
-    assert_eq!(fns.functions().len(), 3);
+    assert_eq!(fns.functions().len(), 4);
     let f = lambda.get_function().function_name("nightly-report").send().await.expect("GetFunction");
     assert_eq!(
         f.configuration().and_then(|c| c.runtime()).map(|r| r.as_str()),
         Some("python3.9"),
         "the per-function fixture"
     );
+    let providers = lambda.list_capacity_providers().send().await.expect("ListCapacityProviders");
+    assert_eq!(providers.capacity_providers().len(), 2);
+    let on_it = crate::aws::services::lambda::fetch_capacity_provider_functions(lambda.clone(), "orders-steady".into())
+        .await
+        .expect("ListFunctionVersionsByCapacityProvider");
+    assert_eq!(on_it.len(), 3);
     let err = lambda
         .get_function_event_invoke_config()
         .function_name("orders-api")
@@ -519,4 +525,20 @@ async fn dynamodb_arn_calls_route_past_the_account_based_endpoint() {
     let exports = jobs.exports.expect("ListExports");
     assert_eq!(exports.len(), 2);
     assert!(exports.iter().any(|e| e.status == "COMPLETED" && e.item_count == Some(48211)));
+}
+
+#[tokio::test]
+async fn dynamodb_auto_scaling_through_the_sdk() {
+    use crate::aws::services::dynamodb::fetch_ddb_app_autoscaling;
+    let client = aws_sdk_applicationautoscaling::Client::new(&demo_config().await);
+    let s = fetch_ddb_app_autoscaling(client.clone(), "catalog".into(), vec![]).await.expect("catalog");
+    let (read, write) = (s.read.expect("read"), s.write.expect("write"));
+    assert_eq!((read.min, read.max, read.target), (Some(10), Some(200), Some(70.0)));
+    assert_eq!((write.min, write.max, write.target), (Some(2), Some(20), Some(70.0)));
+    assert!(read.notes.is_empty() && s.policy_error.is_none());
+
+    // No target: a row per index all the same, reading as fixed capacity.
+    let s = fetch_ddb_app_autoscaling(client, "orders".into(), vec!["byStatus".into()]).await.expect("orders");
+    assert_eq!((s.read, s.write), (None, None));
+    assert_eq!(s.indexes, vec![("byStatus".to_string(), None, None)]);
 }

@@ -371,6 +371,12 @@ impl DdbTable {
         self.billing_mode != "PAY_PER_REQUEST" && !self.replicas.is_empty()
     }
 
+    /// A provisioned single-Region table: its auto scaling, if any, is in
+    /// Application Auto Scaling.
+    pub fn has_app_autoscaling(&self) -> bool {
+        self.billing_mode != "PAY_PER_REQUEST" && self.replicas.is_empty()
+    }
+
     /// The table + each GSI as a queryable index. The first entry (`(table)`)
     /// has an empty `name` meaning the base table (no IndexName).
     pub fn queryable_indexes(&self) -> Vec<DdbIndex> {
@@ -803,14 +809,17 @@ async fn fetch_ddb_imports(client: DdbClient, arn: String) -> std::result::Resul
     Ok((out, more))
 }
 
-/// One direction's auto scaling (`AutoScalingSettingsDescription`).
-#[derive(Debug, Clone, PartialEq)]
+/// One direction's auto scaling, from `AutoScalingSettingsDescription` (global
+/// tables) or an Application Auto Scaling target and its policies.
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct DdbScaling {
     pub min: Option<i64>,
     pub max: Option<i64>,
     pub disabled: bool,
     /// The target-tracking policy's utilisation target, in percent.
     pub target: Option<f64>,
+    /// What else limits it, e.g. `scale-in suspended`.
+    pub notes: Vec<String>,
 }
 
 impl DdbScaling {
@@ -824,6 +833,69 @@ impl DdbScaling {
                 .iter()
                 .find_map(|p| p.target_tracking_scaling_policy_configuration())
                 .map(|t| t.target_value()),
+            notes: Vec::new(),
+        }
+    }
+
+    /// A registered scalable target. `policies` is `None` when they couldn't
+    /// be read, which must not look like a target with no policy.
+    fn from_target(
+        t: &aws_sdk_applicationautoscaling::types::ScalableTarget,
+        policies: Option<&[aws_sdk_applicationautoscaling::types::ScalingPolicy]>,
+    ) -> Self {
+        use aws_sdk_applicationautoscaling::types::MetricType;
+        let mut target = None;
+        let mut notes = Vec::new();
+        match policies {
+            None => notes.push("policy unknown".to_string()),
+            Some(all) => {
+                let mine: Vec<_> = all
+                    .iter()
+                    .filter(|p| p.resource_id() == t.resource_id() && p.scalable_dimension() == t.scalable_dimension())
+                    .collect();
+                if mine.is_empty() {
+                    notes.push("no scaling policy".to_string());
+                }
+                for p in mine {
+                    let Some(c) = p.target_tracking_scaling_policy_configuration() else {
+                        notes.push(format!("{} policy {}", p.policy_type().as_str(), p.policy_name()));
+                        continue;
+                    };
+                    // Only these two metrics make the target a percentage.
+                    let utilisation = c.predefined_metric_specification().is_some_and(|m| {
+                        matches!(
+                            m.predefined_metric_type(),
+                            MetricType::DynamoDbReadCapacityUtilization | MetricType::DynamoDbWriteCapacityUtilization
+                        )
+                    });
+                    if utilisation && target.is_none() {
+                        target = Some(c.target_value());
+                    } else {
+                        notes.push(format!("policy {} targets {}", p.policy_name(), c.target_value()));
+                    }
+                    if c.disable_scale_in() == Some(true) {
+                        notes.push("scale-in off".to_string());
+                    }
+                }
+            }
+        }
+        if let Some(s) = t.suspended_state() {
+            match (s.dynamic_scaling_in_suspended() == Some(true), s.dynamic_scaling_out_suspended() == Some(true)) {
+                (true, true) => notes.push("scaling suspended".to_string()),
+                (true, false) => notes.push("scale-in suspended".to_string()),
+                (false, true) => notes.push("scale-out suspended".to_string()),
+                (false, false) => {}
+            }
+            if s.scheduled_scaling_suspended() == Some(true) {
+                notes.push("scheduled scaling suspended".to_string());
+            }
+        }
+        Self {
+            min: Some(t.min_capacity().into()),
+            max: Some(t.max_capacity().into()),
+            disabled: false,
+            target,
+            notes,
         }
     }
 }
@@ -871,6 +943,111 @@ pub async fn fetch_ddb_autoscaling(client: DdbClient, table: String) -> std::res
                 .collect(),
         })
         .collect())
+}
+
+/// A single-Region table's auto scaling, and its global indexes'.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct DdbTableScaling {
+    pub read: Option<DdbScaling>,
+    pub write: Option<DdbScaling>,
+    /// (index, read, write).
+    pub indexes: Vec<(String, Option<DdbScaling>, Option<DdbScaling>)>,
+    /// Why a policy couldn't be read; the ranges are still good.
+    pub policy_error: Option<String>,
+}
+
+/// `DescribeScalableTargets` takes at most this many `ResourceIds`.
+const SCALABLE_TARGET_IDS: usize = 50;
+
+/// Application Auto Scaling for a table and its global indexes. Policies are
+/// read only for what has a target: that call takes one resource, and without
+/// one it lists every DynamoDB policy in the Region.
+pub async fn fetch_ddb_app_autoscaling(
+    client: aws_sdk_applicationautoscaling::Client,
+    table: String,
+    indexes: Vec<String>,
+) -> std::result::Result<DdbTableScaling, String> {
+    use aws_sdk_applicationautoscaling::types::{ScalableDimension, ServiceNamespace};
+    use futures::stream::{self, StreamExt};
+
+    let table_id = format!("table/{table}");
+    let index_id = |i: &str| format!("table/{table}/index/{i}");
+    let mut ids = vec![table_id.clone()];
+    ids.extend(indexes.iter().map(|i| index_id(i)));
+
+    let mut targets = Vec::new();
+    for chunk in ids.chunks(SCALABLE_TARGET_IDS) {
+        let mut token: Option<String> = None;
+        loop {
+            let resp = client
+                .describe_scalable_targets()
+                .service_namespace(ServiceNamespace::Dynamodb)
+                .set_resource_ids(Some(chunk.to_vec()))
+                .set_next_token(token.clone())
+                .send()
+                .await
+                .map_err(|e| crate::error::sdk_error_message(&e))?;
+            token = crate::aws::pagination::next_page_token(resp.next_token(), &token);
+            targets.extend(resp.scalable_targets.unwrap_or_default());
+            if token.is_none() {
+                break;
+            }
+        }
+    }
+
+    let scaled: Vec<String> = ids.into_iter().filter(|id| targets.iter().any(|t| t.resource_id() == id)).collect();
+    let policies: HashMap<String, std::result::Result<Vec<_>, String>> = stream::iter(scaled)
+        .map(|id| {
+            let client = client.clone();
+            async move {
+                let mut out = Vec::new();
+                let mut token: Option<String> = None;
+                loop {
+                    let resp = match client
+                        .describe_scaling_policies()
+                        .service_namespace(ServiceNamespace::Dynamodb)
+                        .resource_id(&id)
+                        .set_next_token(token.clone())
+                        .send()
+                        .await
+                    {
+                        Ok(r) => r,
+                        Err(e) => return (id, Err(crate::error::sdk_error_message(&e))),
+                    };
+                    token = crate::aws::pagination::next_page_token(resp.next_token(), &token);
+                    out.extend(resp.scaling_policies.unwrap_or_default());
+                    if token.is_none() {
+                        return (id, Ok(out));
+                    }
+                }
+            }
+        })
+        .buffered(4)
+        .collect()
+        .await;
+
+    let find = |id: &str, dimension: ScalableDimension| {
+        targets
+            .iter()
+            .find(|t| t.resource_id() == id && *t.scalable_dimension() == dimension)
+            .map(|t| DdbScaling::from_target(t, policies.get(id).and_then(|p| p.as_deref().ok())))
+    };
+    Ok(DdbTableScaling {
+        read: find(&table_id, ScalableDimension::DynamoDbTableReadCapacityUnits),
+        write: find(&table_id, ScalableDimension::DynamoDbTableWriteCapacityUnits),
+        indexes: indexes
+            .iter()
+            .map(|i| {
+                let id = index_id(i);
+                (
+                    i.clone(),
+                    find(&id, ScalableDimension::DynamoDbIndexReadCapacityUnits),
+                    find(&id, ScalableDimension::DynamoDbIndexWriteCapacityUnits),
+                )
+            })
+            .collect(),
+        policy_error: policies.values().find_map(|p| p.as_ref().err().cloned()),
+    })
 }
 
 // ── Lazy TTL + tags ───────────────────────────────────────────────────────────
@@ -1534,6 +1711,70 @@ mod tests {
 
     fn base_index() -> DdbIndex {
         DdbTable::test_table("t").queryable_indexes().remove(0)
+    }
+
+    #[test]
+    fn a_scalable_target_reads_with_its_own_policy_and_limits() {
+        use aws_sdk_applicationautoscaling::types::{
+            CustomizedMetricSpecification, MetricType, PolicyType, PredefinedMetricSpecification, ScalableDimension,
+            ScalableTarget, ScalingPolicy, ServiceNamespace, SuspendedState, TargetTrackingScalingPolicyConfiguration,
+        };
+        let read = ScalableDimension::DynamoDbTableReadCapacityUnits;
+        let target = |suspended: SuspendedState| {
+            ScalableTarget::builder()
+                .service_namespace(ServiceNamespace::Dynamodb)
+                .resource_id("table/t")
+                .scalable_dimension(read.clone())
+                .min_capacity(5)
+                .max_capacity(100)
+                .role_arn("r")
+                .creation_time(aws_smithy_types::DateTime::from_secs(0))
+                .suspended_state(suspended)
+                .build()
+                .unwrap()
+        };
+        let policy = |dimension: ScalableDimension, value: f64, custom: bool| {
+            let c = TargetTrackingScalingPolicyConfiguration::builder().target_value(value).disable_scale_in(custom);
+            let c = if custom {
+                c.customized_metric_specification(CustomizedMetricSpecification::builder().build())
+            } else {
+                c.predefined_metric_specification(
+                    PredefinedMetricSpecification::builder()
+                        .predefined_metric_type(MetricType::DynamoDbReadCapacityUtilization)
+                        .build()
+                        .unwrap(),
+                )
+            };
+            ScalingPolicy::builder()
+                .policy_arn("a")
+                .policy_name("p")
+                .service_namespace(ServiceNamespace::Dynamodb)
+                .resource_id("table/t")
+                .scalable_dimension(dimension)
+                .policy_type(PolicyType::TargetTrackingScaling)
+                .target_tracking_scaling_policy_configuration(c.build().unwrap())
+                .creation_time(aws_smithy_types::DateTime::from_secs(0))
+                .build()
+                .unwrap()
+        };
+        let none = SuspendedState::builder().build();
+        // The write policy comes back in the same answer and must not be used.
+        let write = policy(ScalableDimension::DynamoDbTableWriteCapacityUnits, 40.0, false);
+        let s = DdbScaling::from_target(&target(none.clone()), Some(&[write.clone(), policy(read.clone(), 70.0, false)]));
+        assert_eq!((s.min, s.max, s.target), (Some(5), Some(100), Some(70.0)));
+        assert!(s.notes.is_empty(), "{s:?}");
+
+        let s = DdbScaling::from_target(&target(none.clone()), Some(&[write]));
+        assert_eq!((s.target, s.notes), (None, vec!["no scaling policy".to_string()]));
+        let s = DdbScaling::from_target(&target(none.clone()), None);
+        assert_eq!((s.target, s.notes), (None, vec!["policy unknown".to_string()]));
+        // A custom metric's target isn't a percentage.
+        let s = DdbScaling::from_target(&target(none), Some(&[policy(read.clone(), 300.0, true)]));
+        assert_eq!((s.target, s.notes), (None, vec!["policy p targets 300".to_string(), "scale-in off".to_string()]));
+
+        let out = SuspendedState::builder().dynamic_scaling_out_suspended(true).scheduled_scaling_suspended(true).build();
+        let s = DdbScaling::from_target(&target(out), Some(&[policy(read.clone(), 70.0, false)]));
+        assert_eq!(s.notes, ["scale-out suspended", "scheduled scaling suspended"]);
     }
 
     #[test]

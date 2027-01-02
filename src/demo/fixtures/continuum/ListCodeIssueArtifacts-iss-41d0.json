@@ -1,0 +1,24 @@
+{
+ "items": [
+  {
+   "artifactId": "art-11",
+   "artifactType": "VALIDATION_EVIDENCE",
+   "mediaType": "application/json",
+   "producer": {
+    "agent": "validator"
+   },
+   "contentSizeBytes": 4812,
+   "createdAt": "{{iso:now-70h}}"
+  },
+  {
+   "artifactId": "art-12",
+   "artifactType": "PATCH",
+   "mediaType": "text/x-diff",
+   "producer": {
+    "agent": "remediator"
+   },
+   "contentSizeBytes": 913,
+   "createdAt": "{{iso:now-69h}}"
+  }
+ ]
+}

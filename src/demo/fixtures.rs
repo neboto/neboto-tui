@@ -31,6 +31,9 @@
 //! - Lambda access (#397): `orders-api` has a policy only on its `live` alias
 //!   (API Gateway), `thumbnail-resizer` has a public URL, and `shared-utils`
 //!   version 3 is shared with the organization and one partner account
+//! - Lambda capacity providers (#483): `order-enrichment` runs on
+//!   `orders-steady` (two live versions, one deactivated); `gpu-trial`
+//!   failed to create and has no functions
 //! - List-time tags (#29): the `orders-api-errors` and `storefront-alb-5xx`
 //!   alarms and the `orders-api` log group are `team=storefront`,
 //!   `nightly-report`'s log group `team=data` (so `ls @cw -f tag:team=storefront`
@@ -47,6 +50,11 @@
 //!   review, one auto-rejecting in six hours and one whose changes are
 //!   restricted; its Redshift connection failed because the Glue connection
 //!   is gone, and its curation policy's working copy has unpublished edits
+//! - Continuum (#386): `storefront`'s scan found a critical SQL injection
+//!   (patch delivered, not merged) and an SSRF still being fixed; one HIGH
+//!   finding was a false positive. A malicious npm package was denied, and an
+//!   audit-mode rule let `minimist@1.2.0` through; its policy's exception
+//!   expires in three days
 //! - Beanstalk app `acme-portal` runs one Standard and one Cluster Mode
 //!   environment: `portal-legacy` is Red (it sits behind the target-less
 //!   `legacy-admin-alb`), `portal-next` is Green on a shared EKS cluster
@@ -72,7 +80,8 @@
 //!   misses them. `catalog` is AppSync's `CatalogTable`. Query and Scan
 //!   evaluate their expressions, so the item browser's queries really filter.
 //!   `orders`' Exports: last week's full export to the data lake completed;
-//!   yesterday's incremental one failed on a staging bucket that's gone
+//!   yesterday's incremental one failed on a staging bucket that's gone.
+//!   `catalog` auto scales; `orders` has fixed capacity, hence the throttling
 //! - Cost's `5` / `6` pickers list the `team` tag (plus `env`, `CostCenter`)
 //!   and a `Team` cost category over the same three teams
 //!
@@ -319,11 +328,38 @@ pub static FIXTURES: &[Fixture] = &[
     fx!("context", "GetTask", "GetTask.json"),
     fx!("context", "GetResourcePolicy", "GetResourcePolicy.json"),
     fx!("context", "ListTagsForResource", "ListTagsForResource.json"),
+    // ── Continuum (restJson; decisions answer on `data-continuum.…`) ─────────
+    fx!("continuum", "GET /environments", "ListEnvironments.json"),
+    fx!("continuum", "GET /environments/env-7f3a91c2", "GetEnvironment.json"),
+    fx!("continuum", "GET /environments/env-7f3a91c2/code-scans", "ListCodeScans.json"),
+    fx!("continuum", "GET /environments/env-7f3a91c2/code-issues", "ListCodeIssues.json"),
+    fx!("continuum", "GET /environments/env-7f3a91c2/code-findings", "ListCodeFindings.json"),
+    fx!("continuum", "GET /environments/*/code-issues/iss-41d0/artifacts", "ListCodeIssueArtifacts-iss-41d0.json"),
+    fx!("continuum", "GET /environments/*/code-issues/iss-41d0", "GetCodeIssue-iss-41d0.json"),
+    fx!("continuum", "GET /environments/*/code-issues/iss-41d7", "GetCodeIssue-iss-41d7.json"),
+    fx!("continuum", "GET /environments/*/code-findings/fnd-9001", "GetCodeFinding-fnd-9001.json"),
+    fx!("continuum", "GET /environments/*/code-findings/fnd-9002", "GetCodeFinding-fnd-9002.json"),
+    fx!("continuum", "GET /environments/*/code-findings/fnd-9003", "GetCodeFinding-fnd-9003.json"),
+    fx!("continuum", "GET /supplychain/policies", "ListSupplyChainPolicies.json"),
+    fx!("continuum", "GET /supplychain/policies/scp-2b7e", "GetSupplyChainPolicy.json"),
+    fx!("continuum", "GET /supplychain/managed-policies/*", "GetSupplyChainManagedPolicy.json"),
+    fx!("continuum", "GET /supplychain/policy-exceptions", "ListSupplyChainPolicyExceptions.json"),
+    fx!("continuum", "GET /integrations", "ListIntegrations.json"),
+    fx!("continuum", "GET /collectors", "ListCollectors.json"),
+    fx!("continuum", "GET /collectors/col-1/environments", "ListAssociatedEnvironments.json"),
+    fx!("continuum", "GET /pentests", "ListPentests.json"),
+    fx!("continuum", "POST /pentests:batch-get", "BatchGetPentests.json"),
+    fx!("continuum", "GET /pentest-jobs", "ListPentestJobs.json"),
+    fx!("continuum", "GET /pentest-findings", "ListPentestFindings.json"),
+    fx!("data-continuum", "GET /supplychain/package-decisions", "ListPackageDecisions.json"),
+    fx!("data-continuum", "GET /supplychain/package-decisions/dec-287/evidence", "ListDecisionEvidence-dec-287.json"),
+    fx!("data-continuum", "GET /supplychain/package-decisions/dec-300/evidence", "ListDecisionEvidence-dec-300.json"),
     // ── Lambda (restJson: the operation is `METHOD /path`) ───────────────────
     fx!("lambda", "GET /2015-03-31/functions", "ListFunctions.json"),
     fx!("lambda", "GET /2015-03-31/functions/orders-api", "GetFunction-orders-api.json"),
     fx!("lambda", "GET /2015-03-31/functions/thumbnail-resizer", "GetFunction-thumbnail-resizer.json"),
     fx!("lambda", "GET /2015-03-31/functions/nightly-report", "GetFunction-nightly-report.json"),
+    fx!("lambda", "GET /2015-03-31/functions/order-enrichment", "GetFunction-order-enrichment.json"),
     fx!("lambda", "GET /2019-09-30/functions/orders-api/concurrency", "GetFunctionConcurrency-orders-api.json"),
     fx!("lambda", "GET /2019-09-25/functions/*/event-invoke-config", "NotFound.json"),
     fx!("lambda", "GET /2016-08-19/account-settings", "GetAccountSettings.json"),
@@ -338,6 +374,9 @@ pub static FIXTURES: &[Fixture] = &[
     fx!("lambda", "GET /2018-10-31/layers/shared-utils/versions", "ListLayerVersions-shared-utils.json"),
     fx!("lambda", "GET /2018-10-31/layers/pandas-py39/versions", "ListLayerVersions-pandas-py39.json"),
     fx!("lambda", "GET /2018-10-31/layers/pdf-render/versions", "ListLayerVersions-pdf-render.json"),
+    fx!("lambda", "GET /2025-11-30/capacity-providers", "ListCapacityProviders.json"),
+    fx!("lambda", "GET /2025-11-30/capacity-providers/orders-steady/function-versions", "ListFunctionVersionsByCapacityProvider-orders-steady.json"),
+    fx!("lambda", "GET /2025-11-30/capacity-providers/gpu-trial/function-versions", "ListFunctionVersionsByCapacityProvider-gpu-trial.json"),
     // ── CloudFormation ───────────────────────────────────────────────────────
     // Per-stack calls pass the stack ARN, which carries the name.
     fx!("cloudformation", "DescribeStacks", "DescribeStacks.xml"),
@@ -485,6 +524,9 @@ pub static FIXTURES: &[Fixture] = &[
     fx!("dynamodb", "DescribeExport", when ["01734900000000"], "DescribeExport-incremental.json"),
     fx!("dynamodb", "ListTagsOfResource", when ["table/orders"], "ListTagsOfResource-orders.json"),
     fx!("dynamodb", "ListTagsOfResource", "ListTagsOfResource.json"),
+    // `orders` has no auto scaling: it falls through to an empty success.
+    fx!("application-autoscaling", "DescribeScalableTargets", when ["\"table/catalog\""], "DescribeScalableTargets-catalog.json"),
+    fx!("application-autoscaling", "DescribeScalingPolicies", when ["\"table/catalog\""], "DescribeScalingPolicies-catalog.json"),
 
     // ── CloudWatch Logs ──────────────────────────────────────────────────────
     // FilterLogEvents for the scripted groups is generated (see generate.rs).

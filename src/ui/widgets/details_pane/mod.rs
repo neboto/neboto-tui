@@ -243,6 +243,7 @@ mod iam;
 mod identity_center;
 mod inspector;
 mod context;
+mod continuum;
 mod kinesis;
 mod kms;
 mod lambda;
@@ -318,6 +319,7 @@ pub use iam::*;
 pub use identity_center::*;
 pub use inspector::*;
 pub use context::*;
+pub use continuum::*;
 pub use kinesis::*;
 pub use kms::*;
 pub use lambda::*;
@@ -658,6 +660,21 @@ fn render_details_pane_inner(app: &App, area: Rect, frame: &mut Frame) {
         );
         return;
     }
+    if let Some(p) = resource
+        .and_then(|r| r.as_any().downcast_ref::<crate::aws::services::lambda::LambdaCapacityProvider>())
+    {
+        use crate::aws::resource::Resource;
+        render_simple_split(
+            app,
+            area,
+            frame,
+            "Lambda Capacity Provider",
+            &p.name,
+            &p.list_summary().unwrap_or_default(),
+            &descriptor_tabs(app, &crate::aws::services::lambda::LAMBDA_CAPACITY_PROVIDER_SECTIONS),
+        );
+        return;
+    }
     if let Some(zone) = resource.and_then(|r| r.as_any().downcast_ref::<R53HostedZone>()) {
         render_r53_zone_split(app, zone, area, frame);
         return;
@@ -795,6 +812,12 @@ fn render_details_pane_inner(app: &App, area: Rect, frame: &mut Frame) {
             .downcast_ref::<crate::aws::services::workspaces::Workspace>()
     }) {
         render_workspace_split(app, ws, area, frame);
+        return;
+    }
+    if let Some(r) = resource.filter(|r| {
+        crate::app::ContinuumView::for_type(r.resource_type()).is_some() && r.detail_sections().is_some()
+    }) {
+        render_continuum_split(app, r, area, frame);
         return;
     }
     if let Some(r) = resource.filter(|r| {
@@ -3829,6 +3852,10 @@ fn arn_jump_target(arn: &str) -> Option<crate::app::JumpTarget> {
         // layers only); read as a function they'd jump to a function named
         // "layer".
         "lambda" if resource.starts_with("layer:") => None,
+        // The provider's name would be lost the same way.
+        "lambda" if resource.starts_with("capacity-provider:") => {
+            mk(ServiceType::Lambda, JumpView::Lambda(crate::app::LambdaView::CapacityProviders), arn)
+        }
         "lambda" => {
             // resource = "function:NAME" (may carry ":VERSION"/":ALIAS")
             let name = resource.strip_prefix("function:").unwrap_or(resource);
@@ -3940,6 +3967,23 @@ fn arn_jump_target(arn: &str) -> Option<crate::app::JumpTarget> {
             }
             _ => None,
         },
+        // Continuum: `environments/<id>[/code-issues/<id>]`,
+        // `supply-chain-policy/<id>`, …; every row is keyed by the bare id.
+        "continuum" => {
+            use crate::app::ContinuumView as V;
+            let segs: Vec<&str> = resource.split('/').collect();
+            let (view, id) = match segs[..] {
+                ["environments", id] => (V::Environments, id),
+                ["environments", _, "code-issues", id] => (V::Issues, id),
+                ["environments", _, "code-findings", id] => (V::Findings, id),
+                ["supply-chain-policy" | "supply-chain-managed-policy" | "supply-chain-policy-exception", id] => {
+                    (V::SupplyChain, id)
+                }
+                ["integrations", id] => (V::Integrations, id),
+                _ => return None,
+            };
+            mk(ServiceType::Continuum, JumpView::Continuum(view), id)
+        }
         // WorkSpaces: `<kind>/<id>`; every row is keyed by the bare id.
         "workspaces" => {
             use crate::app::WorkspacesView as V;
@@ -4201,9 +4245,11 @@ fn arn_jump_target(arn: &str) -> Option<crate::app::JumpTarget> {
             // resource = "repository/NAME". NAME may contain slashes (namespaced
             // repos like team/app), so strip the prefix rather than taking the
             // last path segment. ECR is single-view; jump by name (== the repo's
-            // id()).
+            // id()). An image's ARN in a finding adds "/sha256:DIGEST", which
+            // isn't part of the name.
             resource
                 .strip_prefix("repository/")
+                .map(|name| name.split_once("/sha256:").map_or(name, |(repo, _)| repo))
                 .and_then(|name| mk(ServiceType::Ecr, JumpView::None, name))
         }
         "events" => {
@@ -4360,6 +4406,9 @@ pub fn cfn_type_jump_target(
         "AWS::IAM::InstanceProfile" => (IAM, JumpView::Iam(IamView::InstanceProfiles), physical_id),
         "AWS::S3::Bucket" => (S3, JumpView::None, physical_id),
         "AWS::Lambda::Function" => (Lambda, JumpView::None, physical_id),
+        "AWS::Lambda::CapacityProvider" => {
+            (Lambda, JumpView::Lambda(crate::app::LambdaView::CapacityProviders), physical_id)
+        }
         "AWS::AutoScaling::AutoScalingGroup" => (Asg, JumpView::None, physical_id),
         "AWS::RDS::DBInstance" => (RDS, JumpView::Rds(RdsView::Instances), physical_id),
         "AWS::RDS::DBCluster" => (RDS, JumpView::Rds(RdsView::Clusters), physical_id),
@@ -4990,6 +5039,7 @@ fn jump_indicator(app: &App, key: &str, value: &str) -> Option<bool> {
         .or_else(|| app.appsync_row_jump_target(key, value))
         .or_else(|| app.mq_row_jump_target(key, value))
         .or_else(|| app.ws_row_jump_target(key, value))
+        .or_else(|| app.continuum_row_jump_target(key, value))
         .or_else(|| app.apiportal_row_jump_target(key, value))
         .or_else(|| app.cognito_row_jump_target(key, value))
         .or_else(|| resource_jump_target(key, value, current).filter(|t| app.generic_jump_allowed(t, value)))?;

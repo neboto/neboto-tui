@@ -190,6 +190,7 @@
     "@cognito",
     "@config",
     "@context",
+    "@continuum",
     "@controltower",
     "@cost",
     "@cw",
@@ -712,6 +713,38 @@
       "Overview",
       "Tags"
     ],
+    "Continuum Environment": [
+      "Overview",
+      "Issues",
+      "Sources",
+      "Scans",
+      "Tags"
+    ],
+    "Continuum Finding": [
+      "Overview",
+      "Validation",
+      "Fix"
+    ],
+    "Continuum Issue": [
+      "Overview",
+      "Findings",
+      "Patches"
+    ],
+    "Continuum Package Decision": [
+      "Overview",
+      "Evidence"
+    ],
+    "Continuum Pentest": [
+      "Overview",
+      "Findings",
+      "Runs",
+      "Scope"
+    ],
+    "Continuum Policy": [
+      "Overview",
+      "Exceptions",
+      "Tags"
+    ],
     "Control Tower Operation": [
       "Details"
     ],
@@ -1221,6 +1254,10 @@
       "Overview",
       "Consumers",
       "Tags"
+    ],
+    "Lambda Capacity Provider": [
+      "Overview",
+      "Functions"
     ],
     "Lambda Function": [
       "Overview",

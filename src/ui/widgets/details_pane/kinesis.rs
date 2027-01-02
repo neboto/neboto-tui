@@ -323,7 +323,13 @@ pub fn firehose_section_lines(
                     rows.push(("  CloudWatch Group".to_string(), g.to_string()));
                     rows.push(("  Tail".to_string(), "t  live-tail error logs".to_string()));
                 }
-                None => rows.push(("  CloudWatch".to_string(), "✗ Not enabled".to_string())),
+                None => rows.push((
+                    "  CloudWatch".to_string(),
+                    match st.dest.unread_reason() {
+                        Some(why) => format!("— {why}"),
+                        None => "✗ Not enabled".to_string(),
+                    },
+                )),
             }
 
             rows.push((String::new(), String::new()));
@@ -360,7 +366,11 @@ pub fn firehose_section_lines(
             rows.push(("Delivery".to_string(), String::new())); // group header
             rows.push((
                 "  Buffering".to_string(),
-                st.buffering_label().unwrap_or_else(|| "—".to_string()),
+                match (st.buffering_label(), d.unread_reason()) {
+                    (Some(b), _) => b,
+                    (None, Some(why)) => format!("— {why}"),
+                    (None, None) => "—".to_string(),
+                },
             ));
             if let Some(c) = &d.compression {
                 rows.push(("  Compression".to_string(), c.clone()));
@@ -370,6 +380,24 @@ pub fn firehose_section_lines(
             }
             if let Some(e) = &d.error_prefix {
                 rows.push(("  Error Output Prefix".to_string(), e.clone()));
+            }
+
+            if let Some(b) = &d.backup {
+                rows.push((String::new(), String::new()));
+                rows.push(("S3 Backup".to_string(), String::new())); // group header
+                let buffering = b.buffering.map(crate::aws::services::kinesis::firehose_buffering_label);
+                for (label, value) in [
+                    ("  Mode", &b.mode),
+                    ("  Bucket", &b.bucket_arn), // jumpable
+                    ("  Buffering", &buffering),
+                    ("  Compression", &b.compression),
+                    ("  Prefix", &b.prefix),
+                    ("  Error Output Prefix", &b.error_prefix),
+                ] {
+                    if let Some(v) = value {
+                        rows.push((label.to_string(), v.clone()));
+                    }
+                }
             }
 
             // Extended-S3 features (only shown when present).
@@ -389,6 +417,9 @@ pub fn firehose_section_lines(
             rows
         }
         FirehoseDetailSection::Processing => {
+            if let Some(why) = st.dest.unread_reason() {
+                return vec![("".to_string(), format!("Record processing {why}"))];
+            }
             let procs = &st.dest.processors;
             if procs.is_empty() {
                 return vec![(
@@ -448,6 +479,29 @@ mod firehose_support_tests {
                 .build()
                 .unwrap(),
         )
+    }
+
+    #[test]
+    fn unread_settings_never_render_as_off() {
+        let today = "2027-01-01".parse().unwrap();
+        let mut st = snowflake();
+        st.dest = crate::aws::services::kinesis::FirehoseDestination {
+            kind: "Unknown".into(),
+            ..Default::default()
+        };
+        for section in [
+            FirehoseDetailSection::Overview,
+            FirehoseDetailSection::Destination,
+            FirehoseDetailSection::Processing,
+        ] {
+            let rows = firehose_section_lines(&st, section, today, None);
+            assert!(rows.iter().any(|(_, v)| v.contains("not read")), "{rows:?}");
+            let off = |v: &str| v == "✗ Not enabled" || v.starts_with("No record processing");
+            assert!(!rows.iter().any(|(k, v)| k != "  At Rest" && off(v)), "{rows:?}");
+        }
+        // A type that was read, with logging really off, still says so.
+        let rows = firehose_section_lines(&snowflake(), FirehoseDetailSection::Overview, today, None);
+        assert!(rows.contains(&("  CloudWatch".into(), "✗ Not enabled".into())), "{rows:?}");
     }
 
     #[test]
