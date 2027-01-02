@@ -195,7 +195,7 @@ async fn capacity_shows_replica_auto_scaling_for_a_provisioned_global_table() {
     assert!(matches!(app.lazy.ddb_autoscaling.get(T), Some(Lazy::Loading)), "entering Capacity fetches");
     assert!(body.iter().any(|(_, v)| v == "Loading…"), "{body:#?}");
 
-    let s = |min, max, target| DdbScaling { min: Some(min), max: Some(max), disabled: false, target: Some(target) };
+    let s = |min, max, target| DdbScaling { min: Some(min), max: Some(max), target: Some(target), ..Default::default() };
     app.lazy.ddb_autoscaling.apply(
         T.into(),
         Ok(vec![DdbReplicaScaling {
@@ -214,18 +214,61 @@ async fn capacity_shows_replica_auto_scaling_for_a_provisioned_global_table() {
 }
 
 #[tokio::test]
-async fn capacity_makes_no_auto_scaling_call_unless_provisioned_and_global() {
+async fn capacity_makes_no_auto_scaling_call_for_an_on_demand_table() {
     // On-demand global table: nothing to scale.
     let mut t = table();
     global(&mut t);
     let (app, body) = open(t, DdbTableDetailSection::Capacity).await;
     assert!(app.lazy.ddb_autoscaling.get(T).is_none());
+    assert!(app.lazy.ddb_app_autoscaling.get(T).is_none());
     assert!(!body.iter().any(|(k, _)| k.contains("auto scaling")), "{body:#?}");
 
-    // Provisioned single-Region table: a note, no call.
+    let (app, _) = open(table(), DdbTableDetailSection::Capacity).await;
+    assert!(app.lazy.ddb_app_autoscaling.get(T).is_none(), "nor for a single-Region one");
+}
+
+#[tokio::test]
+async fn capacity_shows_a_single_region_tables_auto_scaling() {
     let mut t = table();
     t.billing_mode = "PROVISIONED".into();
-    let (app, body) = open(t, DdbTableDetailSection::Capacity).await;
-    assert!(app.lazy.ddb_autoscaling.get(T).is_none());
-    assert!(body.iter().any(|(_, v)| v.contains("Application Auto Scaling")), "{body:#?}");
+    let (mut app, body) = open(t, DdbTableDetailSection::Capacity).await;
+    assert!(app.lazy.ddb_autoscaling.get(T).is_none(), "the replica API is for global tables");
+    assert!(matches!(app.lazy.ddb_app_autoscaling.get(T), Some(Lazy::Loading)), "entering Capacity fetches");
+    assert!(body.iter().any(|(_, v)| v == "Loading…"), "{body:#?}");
+
+    let s = |min, max, target, notes: &[&str]| DdbScaling {
+        min: Some(min),
+        max: Some(max),
+        disabled: false,
+        target,
+        notes: notes.iter().map(|n| n.to_string()).collect(),
+    };
+    app.lazy.ddb_app_autoscaling.apply(
+        T.into(),
+        Ok(DdbTableScaling {
+            read: Some(s(5, 100, Some(70.0), &[])),
+            write: None,
+            indexes: vec![("by-customer".into(), Some(s(1, 10, Some(50.0), &["scale-in suspended"])), Some(s(2, 20, None, &["policy unknown"])))],
+            policy_error: Some("AccessDenied: no".into()),
+        }),
+    );
+    let body = app.get_detail_lines();
+    assert!(has(&body, "Read", "5–100 units  ·  target 70% utilisation"), "{body:#?}");
+    assert!(has(&body, "Write", "not set — fixed capacity"), "{body:#?}");
+    assert!(has(&body, "by-customer read", "1–10 units  ·  target 50% utilisation  ·  scale-in suspended"), "{body:#?}");
+    assert!(has(&body, "by-customer write", "2–20 units  ·  policy unknown"), "{body:#?}");
+    assert!(body.iter().any(|(k, _)| k.contains("⚠ Scaling policies unavailable: AccessDenied")), "{body:#?}");
+
+    // JSON: index rows sit beside the table's, so Write is always a string.
+    let json = crate::export::detail_value_for_test(&body);
+    let scaling = &json["Auto scaling"];
+    assert_eq!(scaling["Write"], "not set — fixed capacity", "{json:#}");
+    assert_eq!(scaling["by-customer write"], "2–20 units  ·  policy unknown", "{json:#}");
+    assert!(scaling["content"][0].as_str().is_some_and(|l| l.contains("policies unavailable")), "{json:#}");
+
+    // A denied first call is an error, never "fixed capacity".
+    app.lazy.ddb_app_autoscaling.apply(T.into(), Err("AccessDenied: targets".into()));
+    let body = app.get_detail_lines();
+    assert!(body.iter().any(|(k, _)| k.contains("⚠ AccessDenied: targets")), "{body:#?}");
+    assert!(!body.iter().any(|(_, v)| v.contains("fixed capacity")), "{body:#?}");
 }

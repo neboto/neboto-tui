@@ -370,6 +370,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "aws-sdk-applicationautoscaling"
+version = "1.131.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c4cd21f75f624cb312f9bdbd6a843210e94f215f4c08bd39899050c69ad06cd2"
+dependencies = [
+ "arc-swap",
+ "aws-credential-types",
+ "aws-runtime",
+ "aws-smithy-async",
+ "aws-smithy-http",
+ "aws-smithy-json",
+ "aws-smithy-observability",
+ "aws-smithy-runtime",
+ "aws-smithy-runtime-api",
+ "aws-smithy-schema",
+ "aws-smithy-types",
+ "aws-types",
+ "fastrand",
+ "regex-lite",
+ "tracing",
+]
+
+[[package]]
 name = "aws-sdk-appsync"
 version = "1.137.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4655,6 +4678,7 @@ dependencies = [
  "aws-sdk-apigateway",
  "aws-sdk-apigatewayv2",
  "aws-sdk-apiportal",
+ "aws-sdk-applicationautoscaling",
  "aws-sdk-appsync",
  "aws-sdk-athena",
  "aws-sdk-autoscaling",

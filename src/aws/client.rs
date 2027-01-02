@@ -700,6 +700,10 @@ impl AwsClients {
         aws_sdk_elasticloadbalancingv2::Client::new(&self.config)
     }
 
+    pub fn app_autoscaling_client(&self) -> aws_sdk_applicationautoscaling::Client {
+        aws_sdk_applicationautoscaling::Client::new(&self.config)
+    }
+
     pub fn asg_client(&self) -> aws_sdk_autoscaling::Client {
         aws_sdk_autoscaling::Client::new(&self.config)
     }

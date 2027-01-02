@@ -18318,13 +18318,22 @@ impl App {
         }
     }
 
-    /// Capacity: replica auto scaling, for a provisioned global table only.
+    /// Capacity: a provisioned table's auto scaling. A global table's comes
+    /// from DynamoDB, a single-Region table's from Application Auto Scaling.
     pub(crate) fn trigger_ddb_autoscaling_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
         if let Some(t) = self.selected_ddb_table().filter(|t| t.has_replica_autoscaling()) {
             let table = t.name.clone();
             let client = self.aws_clients.dynamodb_client();
             self.trigger_lazy(|app| &mut app.lazy.ddb_autoscaling, table.clone(), event_tx, async move {
                 crate::aws::services::dynamodb::fetch_ddb_autoscaling(client, table).await
+            });
+        }
+        if let Some(t) = self.selected_ddb_table().filter(|t| t.has_app_autoscaling()) {
+            let table = t.name.clone();
+            let indexes = t.gsis.iter().map(|g| g.name.clone()).collect();
+            let client = self.aws_clients.app_autoscaling_client();
+            self.trigger_lazy(|app| &mut app.lazy.ddb_app_autoscaling, table.clone(), event_tx, async move {
+                crate::aws::services::dynamodb::fetch_ddb_app_autoscaling(client, table, indexes).await
             });
         }
     }
@@ -29472,6 +29481,7 @@ impl App {
                         policy: self.lazy.ddb_policy.get(n),
                         jobs: self.lazy.ddb_jobs.get(n),
                         autoscaling: self.lazy.ddb_autoscaling.get(n),
+                        app_autoscaling: self.lazy.ddb_app_autoscaling.get(n),
                     },
                 );
             }

@@ -14,7 +14,7 @@ DynamoDB is a managed key-value and document database. You choose a key for each
 
 - One list of tables. The pane has Overview, Indexes, Capacity, Backups, Streams, Insights, Policy, Exports and Tags. Each section past Indexes is fetched when you open it. Global table replicas and their consistency mode show on the Overview.
 - Overview shows status, billing mode, approximate item count and size (which DynamoDB refreshes only about every six hours), the keys and whether a stream is on.
-- Indexes lists each index with its keys, projection and status. Capacity shows the table and per-index capacity, and for a provisioned global table each replica's auto scaling range and target.
+- Indexes lists each index with its keys, projection and status. Capacity shows the table and per-index capacity, and a provisioned table's auto scaling range and target (per replica for a global table).
 - Exports lists the table's exports to S3 (full or incremental, with the destination, item count and why one failed) and any S3 import that created the table.
 - **o** opens the item browser. You type one query line, and neboto compiles it to a Query when the keys allow it and to a Scan otherwise. The plan line says which, and why, with an estimate of the read cost. The browser only reads.
 - **m** charts the table's CloudWatch metrics.

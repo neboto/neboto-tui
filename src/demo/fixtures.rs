@@ -76,7 +76,8 @@
 //!   misses them. `catalog` is AppSync's `CatalogTable`. Query and Scan
 //!   evaluate their expressions, so the item browser's queries really filter.
 //!   `orders`' Exports: last week's full export to the data lake completed;
-//!   yesterday's incremental one failed on a staging bucket that's gone
+//!   yesterday's incremental one failed on a staging bucket that's gone.
+//!   `catalog` auto scales; `orders` has fixed capacity, hence the throttling
 //! - Cost's `5` / `6` pickers list the `team` tag (plus `env`, `CostCenter`)
 //!   and a `Team` cost category over the same three teams
 //!
@@ -488,6 +489,9 @@ pub static FIXTURES: &[Fixture] = &[
     fx!("dynamodb", "DescribeExport", when ["01734900000000"], "DescribeExport-incremental.json"),
     fx!("dynamodb", "ListTagsOfResource", when ["table/orders"], "ListTagsOfResource-orders.json"),
     fx!("dynamodb", "ListTagsOfResource", "ListTagsOfResource.json"),
+    // `orders` has no auto scaling: it falls through to an empty success.
+    fx!("application-autoscaling", "DescribeScalableTargets", when ["\"table/catalog\""], "DescribeScalableTargets-catalog.json"),
+    fx!("application-autoscaling", "DescribeScalingPolicies", when ["\"table/catalog\""], "DescribeScalingPolicies-catalog.json"),
 
     // ── CloudWatch Logs ──────────────────────────────────────────────────────
     // FilterLogEvents for the scripted groups is generated (see generate.rs).
