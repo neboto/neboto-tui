@@ -9,6 +9,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
+name = "adler32furious"
+version = "0.1.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "50728490b66730cd4c31f60e94bcc7e28cbbecd088a0896fa4356eae549dbcaf"
+
+[[package]]
 name = "aho-corasick"
 version = "1.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -128,13 +134,13 @@ dependencies = [
 
 [[package]]
 name = "async-trait"
-version = "0.1.92"
+version = "0.1.95"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "82f6aeea286b8eb4dd3431a1be1b59d290ace00f5bfd8e2a159bc2a05e2c1667"
+checksum = "1e479a42d1e9018dfd6bc42c7c719078ec5a9f697a53520cbdf076569af6fcf9"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.6",
+ "syn 3.0.15",
 ]
 
 [[package]]
@@ -253,9 +259,9 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-accessanalyzer"
-version = "1.132.0"
+version = "1.137.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "eb72d0745b1d2c2b0d707340df6040720c393fada818ea09f6343b25d797e11e"
+checksum = "f00c86b1729152290a55b7eceb2c124eabeddbf9261f199c4b340b1f3fdce6a1"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -276,9 +282,9 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-acm"
-version = "1.132.0"
+version = "1.138.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b68b05cca5a2b16a0dde1871fab342f68f074557c7db87a4dd1bdb400f3395d9"
+checksum = "91ef394981d465f4f0f07405b7c29a096839e8b4d1df298288176324ae9a5ec7"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -299,9 +305,9 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-apigateway"
-version = "1.129.0"
+version = "1.134.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6456da5dcb8b9e3de04566417c78344d3ffcbd0b1565d4ba5a3097c302979dbe"
+checksum = "3bd8120e49bc5f03dc305a9314974dacfdbe01430716711a9db2b4644ad7c2b5"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -323,9 +329,9 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-apigatewayv2"
-version = "1.127.0"
+version = "1.132.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7df6b60b261b5ff77c0498b05cf09e74a841ba236d2d292b1c491509abb89878"
+checksum = "3f59dd4e7d49601ed900349c2cd36d971f9e3d4c3090956bdb705fb18b86c378"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -346,9 +352,9 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-apiportal"
-version = "1.1.0"
+version = "1.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "643522c1970548ef7257546f0bfad01064702c1cc2e8e79f3492cb1a2b2245e2"
+checksum = "ec8152d0db574e6708f356d5c765d62e5b57269cf9527fc2dc7b381062fb379a"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -362,18 +368,16 @@ dependencies = [
  "aws-smithy-schema",
  "aws-smithy-types",
  "aws-types",
- "bytes",
  "fastrand",
- "http",
  "regex-lite",
  "tracing",
 ]
 
 [[package]]
 name = "aws-sdk-applicationautoscaling"
-version = "1.131.0"
+version = "1.136.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c4cd21f75f624cb312f9bdbd6a843210e94f215f4c08bd39899050c69ad06cd2"
+checksum = "d93fceba053528c44f12d76f22b56174c72cffe1c0f969e422055d5fcd8e96e6"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -394,9 +398,9 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-appsync"
-version = "1.137.0"
+version = "1.142.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "89a3979b065a2a4dfe91ce7e88d0fd93beeca76089e8dc6c7af52148cf8ca6bd"
+checksum = "6f12d3487c25e77971646b29f73d659d189314146a45a7f0af36e2cd0f3dc7da"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -417,9 +421,9 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-athena"
-version = "1.133.0"
+version = "1.140.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "01086f9d9f86731250ca36c8cb2a3fade37f8f28ecf02962a5968dd07f8a04fd"
+checksum = "e0e8423162c95d3db4086aafd66c2e53b52e3c2ee8a0cfeafc54c6950e4e1a76"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -466,9 +470,9 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-backup"
-version = "1.139.0"
+version = "1.144.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2ee7278e317531d9bb6323e36d0cbf887d24e9a2fc39c07b1c906f1b12dd2224"
+checksum = "9645d8be2cec639632a5aca1ebf03d8cb86df34703dc36746938861c43345bff"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -489,9 +493,9 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-batch"
-version = "1.142.0"
+version = "1.147.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c46aa663a9e21f4124a7f4c7450f34f43c2de6fe175bb03476ea2056223b5370"
+checksum = "94ca99bd22824927787f9142506748bf21a6797cd9b6898092c56922acc13b89"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -512,9 +516,9 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-bedrock"
-version = "1.171.0"
+version = "1.176.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1db813980763836fce5d61fd9852e35eb8a7e83dd57b73ce5f4253152e2864df"
+checksum = "4a19b5c99a9e7e52fa35c5777ecb758aa53890669207229717eb46ff683e22e9"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -535,9 +539,9 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-bedrockagent"
-version = "1.161.0"
+version = "1.167.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "400faca8f48e031a6c696ebd8d3288a33c386603864d6a3ed599909428be8e39"
+checksum = "336eff293523fe71dfdf32310141d0c6d1e40c2b49aec28b024ab27a0f70bf3d"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -558,9 +562,9 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-bedrockagentcore"
-version = "1.91.0"
+version = "1.98.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d2996ac2a24e763c9bb9740c2d6c8fe0986b3a5862dcb64c15f150649dcbf052"
+checksum = "0b3b24c2bd0b5872797962083c60c46afbd26bc5fea453d58c2f63dc0d4e0930"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -575,7 +579,6 @@ dependencies = [
  "aws-smithy-schema",
  "aws-smithy-types",
  "aws-types",
- "bytes",
  "fastrand",
  "http",
  "regex-lite",
@@ -584,9 +587,9 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-bedrockagentcorecontrol"
-version = "1.107.0"
+version = "1.116.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e951697a7e4b42cfd8e32dddc609d13afe08ea9886e3a93ecbdb26e202795780"
+checksum = "f7aef97c57fa42f9c5fc20c9c363b905ed4d095c4d904fbdb5d8d3975c2a07f2"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -600,18 +603,16 @@ dependencies = [
  "aws-smithy-schema",
  "aws-smithy-types",
  "aws-types",
- "bytes",
  "fastrand",
- "http",
  "regex-lite",
  "tracing",
 ]
 
 [[package]]
 name = "aws-sdk-budgets"
-version = "1.134.0"
+version = "1.140.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f3403494374878ac2ef391653a5d052149263574c88943d51f4b1f7e728fa09d"
+checksum = "384c1094e96037b17f130efd4d591fb4d424f0304d29ecb913df1004ba7a3a5a"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -682,9 +683,9 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-cloudtrail"
-version = "1.134.0"
+version = "1.139.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ede563c8bc828e03a9d92a6d0130ee6cb2b940a5edf1406d0873c339eaaceb51"
+checksum = "f2fc1ce988087014b2498b965984a5c80e7666db5f74368dbd8d1bcc14b6e5ac"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -705,9 +706,9 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-cloudwatch"
-version = "1.146.0"
+version = "1.151.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6677e17926d2eb19e6d595021c63b906675943d466699747d13f3513fd4f3ebe"
+checksum = "ab6346efc22d934ee160246bd5f6ab50efe84cb7f16e9120f9b96ccc92bd85c6"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -734,9 +735,9 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-cloudwatchlogs"
-version = "1.167.0"
+version = "1.174.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e1d4910928f73ac46e212737170d32dd05a04f5e52bcf6989d4fc2af3fb68a93"
+checksum = "83553d5e52b6a3008e53a11bec0b74aa870df16cf01968a93a336d9a072a6bab"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -758,9 +759,9 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-codeartifact"
-version = "1.126.0"
+version = "1.131.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ba8336b5e7e9521c27198d927344f352d1d4237f78d3ca7133c4b5766abd7def"
+checksum = "8cba2f162b39dd48a6c23d18d1825678e104977f7eb4572151506ffee6d807b9"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -774,7 +775,6 @@ dependencies = [
  "aws-smithy-schema",
  "aws-smithy-types",
  "aws-types",
- "bytes",
  "fastrand",
  "http",
  "regex-lite",
@@ -783,9 +783,9 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-codebuild"
-version = "1.150.0"
+version = "1.156.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1ae907a69983e63e0c8d05e5da0bb252f84e6d0dae968f7fb1d91b6b3c6d70cd"
+checksum = "8a72b740bf1a979eccfbfd17dcf03cfe76d06432cca6f2eba92cab105251f545"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -808,9 +808,9 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-codecommit"
-version = "1.127.0"
+version = "1.132.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "407148d95551471cd231376a19608e9533086638620a24fc5fc28a271de37d9a"
+checksum = "1d4bb2f05f34c7045f996d11f2cece9cccad8f22aaa00046dab7a6afa5ba4fd9"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -831,9 +831,9 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-codedeploy"
-version = "1.129.0"
+version = "1.135.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3a5c1aef67c2ebba761b1e9518a156c6d3990688f670f36fd91d7bff7d21c238"
+checksum = "23a65af290cddad57b8c998f5be32e53d97a801d6e8cd7680373fe6df8b00bb7"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -856,9 +856,9 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-codepipeline"
-version = "1.136.0"
+version = "1.141.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f039d0d56894f3f78b025ec39d3defa7af0ccde38757a8ee4f0337aa3f0a7fd4"
+checksum = "af11b45aacfaf8103137975d1fd9f167eb8ce5faec1a803aa7d2303fb5d2951d"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -881,9 +881,9 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-cognitoidentity"
-version = "1.125.0"
+version = "1.130.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "47ecd58465456c7d9d5c4f2e253bd8ab57ed36bde723d40085104db09c1fc0a5"
+checksum = "90275354d1b81caab6a9275eb70ca43d77cecae8bc62695e1e288391c4df029d"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -904,9 +904,9 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-cognitoidentityprovider"
-version = "1.153.0"
+version = "1.158.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e70b486143a5116e41595a522cdfd4082a18cb487da751685573297614621fe2"
+checksum = "bd85ddb5cd8a467a6eba54368a55bc3ed4b520ef96df4a2fc60ae24dcdb99c3b"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -927,9 +927,9 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-computeoptimizer"
-version = "1.132.0"
+version = "1.138.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c1ac7225b888a0f15c640ad2ca8205dd46d31917837ada4f4ba76f8835a240ce"
+checksum = "8fbd49250f43367ae4c44df011398c3a075cafb0e45a83a4c534141b864a3469"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -952,9 +952,9 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-config"
-version = "1.136.0"
+version = "1.141.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c488a3d012b8858b4fb95dd672295329f484e552f192b6edfab03b36f6c9b2b3"
+checksum = "44e75f1c1b7610404da84bd184504fc76e328d4aaa160a762343d159de19fde6"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -1025,9 +1025,9 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-controlcatalog"
-version = "1.109.0"
+version = "1.115.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b80ed6aa16552f0314dec487724a655ea7c56192411d1f11f6ecb1e7e2026d43"
+checksum = "9852eee95ddd9c012c550a2d0a4eccfe564db1a26b5a6714afb972a7177272d9"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -1041,18 +1041,16 @@ dependencies = [
  "aws-smithy-schema",
  "aws-smithy-types",
  "aws-types",
- "bytes",
  "fastrand",
- "http",
  "regex-lite",
  "tracing",
 ]
 
 [[package]]
 name = "aws-sdk-controltower"
-version = "1.132.0"
+version = "1.137.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a3aead44aeb0fff31b402db487f5cad3c63ba5b82246d3581c447af68c08aa01"
+checksum = "595e904b32a7cfbe57be67311de88e5d5f7019b3176213c0f0bd13029842a319"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -1066,18 +1064,16 @@ dependencies = [
  "aws-smithy-schema",
  "aws-smithy-types",
  "aws-types",
- "bytes",
  "fastrand",
- "http",
  "regex-lite",
  "tracing",
 ]
 
 [[package]]
 name = "aws-sdk-costexplorer"
-version = "1.143.0"
+version = "1.149.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "00e98895179f95a7ce20b9af777575f2eaca8e3d3c6889cbbab9823453010760"
+checksum = "e1f8ad04cedfbb8f9b29251046dec47c6f6d6eac27eb80d5e4c37910831236b0"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -1098,9 +1094,9 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-databasemigration"
-version = "1.137.0"
+version = "1.142.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2335839f2e74c0b918caf1f896384cbc4bcea6d1e2c0464aa50b76dc5b8fdb81"
+checksum = "cca7682471a0ef884c6793da77f4c7792095751e2e43ccc36f6e5d43e3d7896b"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -1121,9 +1117,9 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-datasync"
-version = "1.138.0"
+version = "1.143.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ab978a20d752bf2b84ee8f7180e95efd58534203dca5811f62f66c093a3206a9"
+checksum = "ee4643004d0da97d6bf5cb23848791ac1a1a7597cbf88e79f3e659ed4cd50db1"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -1146,9 +1142,9 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-directconnect"
-version = "1.132.0"
+version = "1.137.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5818b025795c1953cff2e6c86df996a5411cf5bf712e4f21de7be665932c1588"
+checksum = "37d71c8e305ed3dc423634879f0e332870e2e167f4b9c205888506e6c1d84f49"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -1171,9 +1167,9 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-dynamodb"
-version = "1.141.0"
+version = "1.146.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "813b99cf27e4f4f07395e4abdc7e53a9a745f70c01aeeadfdad902cba6fd4e52"
+checksum = "e59f3f55d3d611668a4554e9b02edb1e37801977955be8e5568f4089ae0771d6"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -1196,9 +1192,9 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-ec2"
-version = "1.285.0"
+version = "1.286.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8b72eb6f58421be23a3f5c43cc8c33017cd018e84cf84b3f82e24ccc0ceb1948"
+checksum = "044a94c5abdb80490f7b7646c19a83908ad8c5d1266a57bd990a5e0d1737e8b8"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -1222,9 +1218,9 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-ecr"
-version = "1.144.0"
+version = "1.149.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6c319a86877f5abf22fa06155e4b50b6399e84f1df3230551df2afb8cf0f3391"
+checksum = "8154f0b30ace1ce224b65de3aea6ce47419049f9c5a8602ac9db993d4064853f"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -1245,9 +1241,9 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-ecs"
-version = "1.162.0"
+version = "1.168.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8fd7d234197b5c5f6aa7db994a9a43f410d30eaf3f96c6a24b5538830a377022"
+checksum = "65717d102deda01d556447e8b009a3542a75f9f7d66f2968afc6f85f1fca3154"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -1268,9 +1264,9 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-efs"
-version = "1.128.0"
+version = "1.134.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "48c7e6d050e5cb9da424f4c091ac45680581960ba349116c9d31e9d060ce767f"
+checksum = "7f208b4946dcbcaaa31d8ca3a60e67ac278df44ab538df431f6d4211edf67aba"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -1284,18 +1280,16 @@ dependencies = [
  "aws-smithy-schema",
  "aws-smithy-types",
  "aws-types",
- "bytes",
  "fastrand",
- "http",
  "regex-lite",
  "tracing",
 ]
 
 [[package]]
 name = "aws-sdk-eks"
-version = "1.164.0"
+version = "1.170.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1ef2fda8f6be9f0e58673d727360d0d1440d7c2b2fb1a2e0dc4f4270cbd76e9f"
+checksum = "6917eceef5cc1c576d0157b44a037900e24dde6801047d0ad706893cc4ba449c"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -1394,9 +1388,9 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-eventbridge"
-version = "1.131.0"
+version = "1.136.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d42ee3736284fd1f737d730a401831e4f32cc4018db933e3a928a292e911253b"
+checksum = "594fd766cbaebc311e54afe4713356dbe0e3a87985d5e29a5cbc6ee60363ab10"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -1417,9 +1411,9 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-firehose"
-version = "1.132.0"
+version = "1.137.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "99d7b8f964d9eddd41e54084b21760630da946d233d882ff981a1470043f9e20"
+checksum = "7d9e45309d5fe52875a08fbc0fa8732f03cc6f6f0db060750bb5d7c6b125bd6b"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -1440,9 +1434,9 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-fms"
-version = "1.128.0"
+version = "1.133.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7783c14248a92d9148197f6f5cee99e9997ebaf3ed68c9f9db8b97e9c8307d0a"
+checksum = "7253caa3e9923be037f3d44764d221ae14f44b6b5e919c6db8edbd4430d7371f"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -1465,9 +1459,9 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-fsx"
-version = "1.139.0"
+version = "1.144.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4fe6d33a14c987584fbb09befdf4acb0ff173c2927741b1d3be964d71844d02c"
+checksum = "d059ffbd1d67a522ce3fdc61911a647073481b5a3d0cabd19a004aafcda668e6"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -1488,9 +1482,9 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-globalaccelerator"
-version = "1.126.0"
+version = "1.131.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fe6c325153ef08b8f5baf2650bde0970ebb64ef8f5bc5ba70aa189dfd61ee5d2"
+checksum = "0494c82b901077bc43f86afdc87f94d8b1d9654d42cfa5c9ae4155a47234da12"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -1511,9 +1505,9 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-glue"
-version = "1.191.0"
+version = "1.197.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7446279dc8e37bc91a86113e8755b39a3995bdaec5b60638e11e81ed8326c715"
+checksum = "7169734a891188ccd0d4b3a33f11df7e44353ad13b206cda53d67a2590160f05"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -1534,9 +1528,9 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-guardduty"
-version = "1.159.0"
+version = "1.164.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "abed110168690794820f7960fda717b2c28fe93651a13e7b5abcc7b9b7752c2a"
+checksum = "03b4587e7d7ba0c459190f0d123f21a006849b1d8761bfe39b0ee9be8efcc4e5"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -1557,9 +1551,9 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-health"
-version = "1.131.0"
+version = "1.136.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a452a8d5e4a507aeeec9fc71403465005b115692541bf1bd3bb234e9623526a7"
+checksum = "981a92693425ca0c1f2117a5c34472ad722352370681223a286651efa071f2a3"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -1582,9 +1576,9 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-iam"
-version = "1.140.0"
+version = "1.142.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bd5ce846d376ffe92326098214965a7e5e50b726b028f8d9894cf06089036d7a"
+checksum = "cd7a3fdc889c73123db1e377302bb68367ba39d73309c8e0a5d464d90c0b894d"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -1608,9 +1602,9 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-identitystore"
-version = "1.127.0"
+version = "1.132.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8806541b85702d1fa2b63ccb0fdad4f65103c6e7ceb5711ea74c9247a6532e20"
+checksum = "c9a763e938bf3434ef55bec8ac9c207ac1a1f609065d17d1bc67bc01f9fd5b3d"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -1631,9 +1625,9 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-inspector2"
-version = "1.144.0"
+version = "1.150.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "75618f32d59f0849156368f2207bbc8d031c1781469e73c6ae430506c604ab0f"
+checksum = "90ed8ffe6e298a853aca74468d80ae503ab7b62a1595a54b61e71885214ec1ab"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -1654,9 +1648,9 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-invoicing"
-version = "1.80.0"
+version = "1.87.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1742c7744b417919678658680a6a3b81f84b7ee2e32e6a05cc17eaee81b88e57"
+checksum = "891841e84057227c53d38873eb3f56532269a654a0569258da7cee6d011f543f"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -1670,18 +1664,16 @@ dependencies = [
  "aws-smithy-schema",
  "aws-smithy-types",
  "aws-types",
- "bytes",
  "fastrand",
- "http",
  "regex-lite",
  "tracing",
 ]
 
 [[package]]
 name = "aws-sdk-kafka"
-version = "1.139.0"
+version = "1.144.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c02bd8894ade5281e8c664106f326b4c5d9eec1b4acd2581026ce993d8865572"
+checksum = "47ad0db7f9680ab6b81a6aeaf5e2a620471baba1e2f812e287fe41273c7e0517"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -1702,9 +1694,9 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-kinesis"
-version = "1.134.0"
+version = "1.139.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ac5ec30c143b2f5f9a19db3f3a8ee9afa8600da6d1c1ee0e6f24fa98cf58c6db"
+checksum = "835a09408c1e5dbc6dbc8b0808bf4a4faed17be5c693da4a2981b905189ca03c"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -1726,9 +1718,9 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-kms"
-version = "1.134.0"
+version = "1.140.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5715759a5e5c323213f1889dc7f7e4347d6aca039146260d7376a05e1f1811fb"
+checksum = "8c296bfa12cf09c8ceaa955368b9ff6448e519beede2aa0fad9c7be13705e00b"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -1749,9 +1741,9 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-lambda"
-version = "1.163.0"
+version = "1.169.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a07777d7d7268ebed4b98f249ba0b1b2bda94393419c809e443a92ae4141971e"
+checksum = "add415c3a91668762b5eeace2f20fdf7df1a30fa80d250fa7938376e28b7ff0b"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -1774,9 +1766,9 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-mq"
-version = "1.129.0"
+version = "1.134.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7865753ea2d15868246db60c87b55682f43f2d7c103a1181920bdcef96f6e281"
+checksum = "e4a838f917bbda1bae612ec5edbac6951e7842f8c0a279fd66dbbd7e4c5cf7a4"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -1797,9 +1789,9 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-networkfirewall"
-version = "1.144.0"
+version = "1.149.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "61c09b62deb09f10eb00b8fb4cc3bfcafdf5e29b38bd55d45a206e23264f0887"
+checksum = "5ae4a0cfe62e34235b07f7961ce6a148193a9957be724bf3dbf0431bddedc14b"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -1822,9 +1814,9 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-oam"
-version = "1.126.0"
+version = "1.131.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6e29a23e569c6a83345e6279e7384e2932dc09a243b4ecee120359fbf51bafb1"
+checksum = "0958e5c9eb94c5d488e7b9a49208c434ac025c023aca25bf134dafe04ebe6a72"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -1838,18 +1830,16 @@ dependencies = [
  "aws-smithy-schema",
  "aws-smithy-types",
  "aws-types",
- "bytes",
  "fastrand",
- "http",
  "regex-lite",
  "tracing",
 ]
 
 [[package]]
 name = "aws-sdk-opensearch"
-version = "1.162.0"
+version = "1.168.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c68c9c4d12096470b1295eeea8973531bf73c7fdfd0991a3de13098d3a23f717"
+checksum = "39e0c6249d44a741d7931b65caf2d606982da08ce8ae116bd0ffca34250094ab"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -1863,18 +1853,16 @@ dependencies = [
  "aws-smithy-schema",
  "aws-smithy-types",
  "aws-types",
- "bytes",
  "fastrand",
- "http",
  "regex-lite",
  "tracing",
 ]
 
 [[package]]
 name = "aws-sdk-organizations"
-version = "1.142.0"
+version = "1.148.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4e095604cfc5312b45b82323d4301c703efc7d198f69068d252104108e540c41"
+checksum = "ee9ac3b3e7c8f83f720713b04a4905b96a0968dcd4076ba9d8a641c114a4009c"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -1895,9 +1883,9 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-pi"
-version = "1.126.0"
+version = "1.131.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "43e5769609110a2047f3a8cb5197e7fb46a0389730ee680c844b686a4a45b7c0"
+checksum = "d3438692eaab98382a8b7582c4f9a9f2ff6c099e05983668ccfd02949e5e910b"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -1919,9 +1907,9 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-pipes"
-version = "1.126.0"
+version = "1.131.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f9c33ffd53085ec71d8b73a09967573e97b2a997df10e131889cc3d415809ca8"
+checksum = "90e9d1750ceea644334aae3521ade03aa61e228d38202d4d1faacf92f8e6306d"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -1942,9 +1930,9 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-ram"
-version = "1.126.0"
+version = "1.131.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "99968b1052e92c17cfcd51ad91b04964a47bca69f2a81f3a81c87650b854dacc"
+checksum = "79c1507cd5d55a32d5b7a128e62ca1e4546cb5116d1b6fce8ce98841a605f4b9"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -1965,9 +1953,9 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-rds"
-version = "1.166.0"
+version = "1.167.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c91cbe245c62d1d114a9b39723596d26405ae00deb68aa85db2e83346753b7ad"
+checksum = "5e6f0e6953896375a0a1cf0404616c54235cfad9192fa3124327d57fa2818470"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -2019,9 +2007,9 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-redshiftserverless"
-version = "1.134.0"
+version = "1.140.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "514a05caf4d465051c00a80e037214b18658ee4dab90ec803c08ce9b411282cf"
+checksum = "292bfe3cde54785de3da9f69b2b32b0e19fda0646f33a2cc8eb7bb5bdf8459f1"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -2042,9 +2030,9 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-resourceexplorer2"
-version = "1.128.0"
+version = "1.133.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d8ae43a14349b22bfd477f8e315aae196698aa4f0019df938779b8619d5bad96"
+checksum = "f4e4bf0a5ba66832c7f58669f979c47b494a3adb00725e5c156d75ba39a3cb86"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -2065,9 +2053,9 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-resourcegroups"
-version = "1.127.0"
+version = "1.132.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "25703cd552fd25cb1662883226033bc6b3557f4bc9f78156bf31f89355412406"
+checksum = "ffa44d4085dc36a39fe64e84f7274a25678a04f4a5060972ebe6c0ba6bca0484"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -2088,9 +2076,9 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-resourcegroupstagging"
-version = "1.124.0"
+version = "1.129.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fdc4db131dee27003a850d883a1fdcaa48a132d3ad1c0bb34e61a5de858e5cc3"
+checksum = "e1bc2c1ec2d49977f87cb4b9f67159879c07a64649f7dadbb12a2ed9cc9a9a35"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -2138,9 +2126,9 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-route53profiles"
-version = "1.103.0"
+version = "1.108.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5d57cf92d2eaebd93e4df1afd3f04af37cc0d119c2a716e0b393442883e03c79"
+checksum = "d4de7ce0b970a785d19a4044eb447a3331b794ab624ec2f776d07c2e48e8a173"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -2154,18 +2142,16 @@ dependencies = [
  "aws-smithy-schema",
  "aws-smithy-types",
  "aws-types",
- "bytes",
  "fastrand",
- "http",
  "regex-lite",
  "tracing",
 ]
 
 [[package]]
 name = "aws-sdk-route53resolver"
-version = "1.135.0"
+version = "1.140.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b00c8698a49ec8faffe9c8e421078b8d169f88f76a2ddcb9efcd034e1cb2e077"
+checksum = "7244dda9e3efc357040769ac11d1f89491092c89e487ae05f7c25d2f2ea0697e"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -2249,9 +2235,9 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-s3files"
-version = "1.28.0"
+version = "1.33.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b34e77e8df487c83794def794112aa7ec0aebc161fbdc9be68dbcd1724a0d277"
+checksum = "c64ebe3cab186e84def0ca7a13ea2255a164b5488c8b3e802273f5444e01d408"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -2265,9 +2251,7 @@ dependencies = [
  "aws-smithy-schema",
  "aws-smithy-types",
  "aws-types",
- "bytes",
  "fastrand",
- "http",
  "regex-lite",
  "tracing",
 ]
@@ -2303,9 +2287,9 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-scheduler"
-version = "1.124.0"
+version = "1.129.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "756607c3d87185699dbf656f8583e959825902db97a3062c3569427269eaac75"
+checksum = "b2c0d12b9449d933795652f68e5d9f43d12dca87f756d2ed2e23545c42a9433a"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -2319,18 +2303,16 @@ dependencies = [
  "aws-smithy-schema",
  "aws-smithy-types",
  "aws-types",
- "bytes",
  "fastrand",
- "http",
  "regex-lite",
  "tracing",
 ]
 
 [[package]]
 name = "aws-sdk-secretsmanager"
-version = "1.130.0"
+version = "1.135.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8c853bdc5488c19fbb6ee9de8c22d203b9deb9fdd6f36b6759c3e79aae151a43"
+checksum = "260f59700311268694895ff39efbcecfcd0b81e5c7125ba21d1cbc553fbe46c9"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -2351,9 +2333,9 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-securityhub"
-version = "1.143.0"
+version = "1.150.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ee310d0c2213e61657cc1c3908376925b3621c95c45e141e32b97da76ac37236"
+checksum = "e3ace774e1c1272d572003b0ac934eb00542c640ffb50a00349fbd97308e1d46"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -2374,9 +2356,9 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-servicecatalog"
-version = "1.126.0"
+version = "1.131.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "09ebdf275acc9f88e81de237902ac56e9ca1f40cbc207974cca9f4e9332a0057"
+checksum = "8da60b83ad0578098d3001c7f3c8401b0b07546f00e38e1c3080e0cff0a1c28f"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -2399,9 +2381,9 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-servicequotas"
-version = "1.125.0"
+version = "1.130.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d3366e7b576c16860b828fdca8e4fb0d5f3f8878f19f5bf47de75badb98cee9e"
+checksum = "c90e4a08c26d790ef698742c7393a18df24eb64a32253c44a72ebcc0c6a4ea09"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -2422,9 +2404,9 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-sesv2"
-version = "1.150.0"
+version = "1.156.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "32ef4f26ec1504a15b1b494e525f5098a176d161f651dac4f351994418bcd51a"
+checksum = "f54dae6ee08c73ab872df0f7b11f74c9e3a5ee5303c299e461cbbc1004c3da13"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -2438,18 +2420,16 @@ dependencies = [
  "aws-smithy-schema",
  "aws-smithy-types",
  "aws-types",
- "bytes",
  "fastrand",
- "http",
  "regex-lite",
  "tracing",
 ]
 
 [[package]]
 name = "aws-sdk-sfn"
-version = "1.129.0"
+version = "1.134.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "357708b9b6d55adc079aa45be1381822da1d2c5bf8929b710cc5c215a251437e"
+checksum = "420bb1cb4fbbbd96a236e0c2a4c910e72e647a3c9476f1456e5ff30637483a3c"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -2496,9 +2476,9 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-sqs"
-version = "1.123.0"
+version = "1.128.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "96cd4bf1c8592987accb4e66e6078c382fead13e59ab199a54a0b3e59d96d45e"
+checksum = "d8f6536a571706c7d35fcbd0cc1b3374c26a78f62ea42fbab4b91021f9ec6999"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -2519,9 +2499,9 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-ssm"
-version = "1.140.0"
+version = "1.145.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b21055c95b64ad48792307e579637329ba1217bc392255118c9444b2b8846e47"
+checksum = "40e88b7d481c5c1fa1bfa357ff18fa40763d4ca3ba80ba6c56d8f744313ba269"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -2567,9 +2547,9 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-ssoadmin"
-version = "1.130.0"
+version = "1.136.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b2bc6efaaf0b31eac95dd1031b93458bb4f0c3054ffc467f29d272dbc9bf9974"
+checksum = "727e81ab86aeefc9707fafb0a8190fd56632e0649d4803581bd8ec06ef0cacd9"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -2613,9 +2593,9 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-sts"
-version = "1.130.0"
+version = "1.131.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a08c6cd0304172f42fcfd618a606f26fd00bd6cab248bc22a492f6c821b31dd1"
+checksum = "cbc07de6bee6aa23723ae179c9bfa70a098d35b00f6b0bb2fbbf6091bb018dd5"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -2639,9 +2619,9 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-support"
-version = "1.126.0"
+version = "1.131.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "327ab60c0f0b7c56ee8f4935fa60155d68e13fb75c5c3634aad0229e6c25b822"
+checksum = "ad83a7dc1ffebfbd47b8c1ddb8e3542c7ad09b4f94fa42a0b15ed53be9ba00b2"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -2662,9 +2642,9 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-synthetics"
-version = "1.134.0"
+version = "1.139.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ba0adcc6f68635672b5bbe6f1ef8a94796ebfe2d64b8e97c830917185750f196"
+checksum = "8510d240f9cb63d4c41bead736d052055d14741c009d9033d13f97088fe50285"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -2678,18 +2658,16 @@ dependencies = [
  "aws-smithy-schema",
  "aws-smithy-types",
  "aws-types",
- "bytes",
  "fastrand",
- "http",
  "regex-lite",
  "tracing",
 ]
 
 [[package]]
 name = "aws-sdk-transfer"
-version = "1.144.0"
+version = "1.149.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a45cde24361f97333b1adc14faa9160ff6bedc5ec531ad75d4e800fa848c6fb9"
+checksum = "357202fae23f11c54b1a34ef2a98344ec95f2160de0d333914f9316c3e9021e2"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -2710,9 +2688,9 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-trustedadvisor"
-version = "1.126.0"
+version = "1.131.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0bff444d78648d82dbf346cafe719d9ad851123462817b0a56c8d1e93f06017d"
+checksum = "31ced25157b9ba553483b10f8b4691d8170d3013867b0838782d145a52fed70d"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -2726,18 +2704,16 @@ dependencies = [
  "aws-smithy-schema",
  "aws-smithy-types",
  "aws-types",
- "bytes",
  "fastrand",
- "http",
  "regex-lite",
  "tracing",
 ]
 
 [[package]]
 name = "aws-sdk-wafv2"
-version = "1.146.0"
+version = "1.152.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7915b033c0269a0e2edbe818f671767ed597fa2da2e0c70717b2f30e1090fec"
+checksum = "119435a140610a1b05d9235598e716dc9cf3be4c5311eda01e93f19e2cb4aa77"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -2758,9 +2734,9 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-workspaces"
-version = "1.152.0"
+version = "1.160.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "24cb921a1929d584d22674cf08939aab3c4a52ccc382d5ca4afeb6b1ee531fbe"
+checksum = "8a6692d5433561490f535077946e9e3b921eb6a9c5509862debd351b1a0a415c"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -2783,9 +2759,9 @@ dependencies = [
 
 [[package]]
 name = "aws-sdk-xray"
-version = "1.125.0"
+version = "1.130.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2be65aeecb9b76e19402131e94e9046482070be9f88e277da882445c5920ec54"
+checksum = "a39c7e53b3fa1f14918f07b5ddeed6658b9095fd6f3b945d00fb1f8b2070ec0a"
 dependencies = [
  "arc-swap",
  "aws-credential-types",
@@ -2799,9 +2775,7 @@ dependencies = [
  "aws-smithy-schema",
  "aws-smithy-types",
  "aws-types",
- "bytes",
  "fastrand",
- "http",
  "regex-lite",
  "tracing",
 ]
@@ -3277,20 +3251,20 @@ checksum = "f079e83a288787bcd14a6aea84cee5c87a67c5a3e660c30f557a3d24761b3527"
 
 [[package]]
 name = "chrono"
-version = "0.4.45"
+version = "0.4.46"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1aa79e62e7697b8e29b513a68abacf485adcd1fe8284a4316c5ae868e6633327"
+checksum = "5431821880927e54cba8ee9780c01a498b96e7ae3e8fc9916bdd85c073c1e8cb"
 dependencies = [
  "iana-time-zone",
  "num-traits",
- "windows-link",
+ "windows-link 0.2.1",
 ]
 
 [[package]]
 name = "clap"
-version = "4.6.7"
+version = "4.6.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aa8876b300ab35ba921adea3dfd70157a46249b33f95c9084ae5709785478946"
+checksum = "50066ca966813ca8957ee15361752f19424a8ff620dbe9c8993d9f99d99b04b3"
 dependencies = [
  "clap_builder",
  "clap_derive",
@@ -3298,9 +3272,9 @@ dependencies = [
 
 [[package]]
 name = "clap_builder"
-version = "4.6.7"
+version = "4.6.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ec0797fb7aeb1406c84efac526901f7ec3ead2124f946b494e72879d4b54704d"
+checksum = "a0ed97c96ef4efb3cc84e09fa388df4463e7cc3224ec38d7b1d9e45749333590"
 dependencies = [
  "anstream",
  "anstyle",
@@ -3310,14 +3284,14 @@ dependencies = [
 
 [[package]]
 name = "clap_derive"
-version = "4.6.7"
+version = "4.6.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f9c751b79415d4e559e3d1fcf128e09e720eb673a06d26cf6f392d37d75b66e0"
+checksum = "b4c174f11f949b9ca8c60580925e282b9cbd5454750e506f08648b2038080cd7"
 dependencies = [
  "heck",
  "proc-macro2",
  "quote",
- "syn 3.0.6",
+ "syn 3.0.15",
 ]
 
 [[package]]
@@ -3447,9 +3421,9 @@ dependencies = [
 
 [[package]]
 name = "crc32fast"
-version = "1.5.0"
+version = "1.5.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9481c1c90cbf2ac953f07c8d4a58aa3945c425b7185c9154d67a65e4230da511"
+checksum = "fd9ae8fcb3ea71b0b26338b4ffb13006bb175de8fd07921089a906ce7e5e6945"
 dependencies = [
  "cfg-if",
 ]
@@ -3570,7 +3544,7 @@ dependencies = [
  "proc-macro2",
  "quote",
  "strsim",
- "syn 3.0.6",
+ "syn 3.0.15",
 ]
 
 [[package]]
@@ -3581,7 +3555,7 @@ checksum = "2ac7135c3ef02b2f7833bbeb1be5ba7f966dcde8a87c6b87f65a778d71a02785"
 dependencies = [
  "darling_core",
  "quote",
- "syn 3.0.6",
+ "syn 3.0.15",
 ]
 
 [[package]]
@@ -3846,12 +3820,13 @@ checksum = "0ce7134b9999ecaf8bcd65542e436736ef32ddca1b3e06094cb6ec5755203b80"
 
 [[package]]
 name = "flate2"
-version = "1.1.11"
+version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "626d4928326b646e70f65ed36fc7cf9f206bdb68a0019ee7c6b4709da4e084c4"
+checksum = "975a0ab832310b6b56696e262b2e54af2f39ef6bdf51a5b82a2f559d5e3986c7"
 dependencies = [
  "crc32fast",
  "miniz_oxide 0.9.1",
+ "sirocco",
  "zlib-rs",
 ]
 
@@ -3938,7 +3913,7 @@ checksum = "9fb9654ba8355388abeb8dcb4fc62f511300867002afc858860463bdd9fe0c44"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.6",
+ "syn 3.0.15",
 ]
 
 [[package]]
@@ -3996,7 +3971,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1bd49230192a3797a9a4d6abe9b3eed6f7fa4c8a8a4947977c6f80025f92cbd8"
 dependencies = [
  "rustix",
- "windows-link",
+ "windows-link 0.2.1",
 ]
 
 [[package]]
@@ -4122,9 +4097,9 @@ dependencies = [
 
 [[package]]
 name = "http"
-version = "1.4.0"
+version = "1.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e3ba2a386d7f85a81f119ad7498ebe444d2e22c2af0b86b069416ace48b3311a"
+checksum = "a07dc2d082802d1782faa5b3c8ac252f3a4fc89f51e76c3f37dc2d1a5b857c05"
 dependencies = [
  "bytes",
  "itoa",
@@ -4408,7 +4383,7 @@ dependencies = [
  "indoc",
  "proc-macro2",
  "quote",
- "syn 3.0.6",
+ "syn 3.0.15",
 ]
 
 [[package]]
@@ -4450,9 +4425,9 @@ dependencies = [
  "jni-sys",
  "log",
  "simd_cesu8",
- "thiserror 2.0.21",
+ "thiserror 2.0.27",
  "walkdir",
- "windows-link",
+ "windows-link 0.2.1",
 ]
 
 [[package]]
@@ -4515,7 +4490,7 @@ checksum = "bde5057d6143cc94e861d90f591b9303d6716c6b9602309150bd068853c10899"
 dependencies = [
  "hashbrown 0.16.1",
  "portable-atomic",
- "thiserror 2.0.21",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -4532,9 +4507,9 @@ checksum = "bbd2bcb4c963f2ddae06a2efc7e9f3591312473c50c6685e1f298068316e66fe"
 
 [[package]]
 name = "libc"
-version = "0.2.189"
+version = "0.2.192"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3eaf3ede3fee6db1a4c2ee091bf8a8b4dccdc6d17f656fb07896ee72867612f2"
+checksum = "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308"
 
 [[package]]
 name = "libm"
@@ -4671,9 +4646,9 @@ dependencies = [
 
 [[package]]
 name = "mio"
-version = "1.2.3"
+version = "1.2.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4b18443e9c262bfe8fa82f51666e2642c53393f7e5c27b3e1aeab922cff5b9d8"
+checksum = "2cdc282e00476816b4c0672d24e3cbf09caf9fef4916d8910fd9ffcefaebdc0b"
 dependencies = [
  "libc",
  "log",
@@ -4819,7 +4794,7 @@ dependencies = [
  "serde_json",
  "similar",
  "tempfile",
- "thiserror 2.0.21",
+ "thiserror 2.0.27",
  "thousands",
  "tokio",
  "toml",
@@ -5089,7 +5064,7 @@ dependencies = [
  "libc",
  "redox_syscall",
  "smallvec",
- "windows-link",
+ "windows-link 0.2.1",
 ]
 
 [[package]]
@@ -5292,9 +5267,9 @@ dependencies = [
 
 [[package]]
 name = "proc-macro2"
-version = "1.0.106"
+version = "1.0.113"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8fd00f0bb2e90d81d1044c2b32617f68fcb9fa3bb7640c23e9c748e53fb30934"
+checksum = "00f528c9ee4b908f08eb962dc889d0131b4f10de6eecd9e83c18fbaee1bef229"
 dependencies = [
  "unicode-ident",
 ]
@@ -5316,9 +5291,9 @@ checksum = "a993555f31e5a609f617c12db6250dedcac1b0a85076912c436e6fc9b2c8e6a3"
 
 [[package]]
 name = "quote"
-version = "1.0.45"
+version = "1.0.47"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "41f2619966050689382d2b44f664f4bc593e129785a36d6ee376ddf37259b924"
+checksum = "1fbf4db142a473a8d80c26bbf18454ed458bf8d26c8219c331daecfdbd079001"
 dependencies = [
  "proc-macro2",
 ]
@@ -5388,7 +5363,7 @@ dependencies = [
  "palette",
  "serde",
  "strum",
- "thiserror 2.0.21",
+ "thiserror 2.0.27",
  "unicode-segmentation",
  "unicode-truncate",
  "unicode-width",
@@ -5549,14 +5524,13 @@ dependencies = [
 
 [[package]]
 name = "rustls"
-version = "0.23.46"
+version = "0.23.49"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "48e13bd8c0e9365c43cfa5c9e8f9ad49d3c8444926c9aac819e0e4dc503c8fdf"
+checksum = "4f50569e424c72a5b49c9f321ca3ecde65f8eb362d4e4c97d651575eb6bec11f"
 dependencies = [
  "aws-lc-rs",
  "log",
  "once_cell",
- "ring",
  "rustls-pki-types",
  "rustls-webpki",
  "subtle",
@@ -5729,7 +5703,7 @@ checksum = "b0ae7ca74a3d1f19b1f0505dd53c9be96d8f4b54175516764124da7422cfb85e"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.6",
+ "syn 3.0.15",
 ]
 
 [[package]]
@@ -5880,9 +5854,9 @@ checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
 
 [[package]]
 name = "similar"
-version = "3.2.1"
+version = "3.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d2f8bec09ae8fae0f4f265a4559a9334be3929d8504e9b536df0a41302bd1733"
+checksum = "2bfe70f49889649adf3570fc2c89c7c8a858f05539d5b5befe3707c66483f24e"
 dependencies = [
  "bstr",
 ]
@@ -5892,6 +5866,16 @@ name = "siphasher"
 version = "1.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "33f4fe9184a62d842c9ef383018f3306d8ba224fd9d836f56d7288308847c256"
+
+[[package]]
+name = "sirocco"
+version = "0.4.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fe0bb60b4d32f2b470fe03345e9595395ea33f6ae1e41d2b2d83a8d7efe03fab"
+dependencies = [
+ "adler32furious",
+ "crc32fast",
+]
 
 [[package]]
 name = "slab"
@@ -6000,9 +5984,9 @@ dependencies = [
 
 [[package]]
 name = "syn"
-version = "3.0.6"
+version = "3.0.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8593e8e72159ed2257d083c7a454a85cbf854f37a0966d8d483aff8c8a3ebcee"
+checksum = "6748d478e5cb88a3b8c8c10c8fc0923473780cb4dd5daab8a4218d868aa75347"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -6120,11 +6104,11 @@ dependencies = [
 
 [[package]]
 name = "thiserror"
-version = "2.0.21"
+version = "2.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "09e52cb86a36cede5cb101bf8908837b3e4c6e5e59fe7fd85c23fb56200d189e"
+checksum = "ea02127266918ef4da7ab8c4599b7fbd21e7bc6627fc2454b9834b3a17cfb7c6"
 dependencies = [
- "thiserror-impl 2.0.21",
+ "thiserror-impl 2.0.27",
 ]
 
 [[package]]
@@ -6140,13 +6124,14 @@ dependencies = [
 
 [[package]]
 name = "thiserror-impl"
-version = "2.0.21"
+version = "2.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fe5197923287db20a58125f0bc85c062f7f2c892de97b18c356f9efb14b28524"
+checksum = "8affb847cf9e2042115052c2c7103652ebffd3a83225849e2434b0266e7a0e1f"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.6",
+ "syn 3.0.15",
+ "unicode-ident",
 ]
 
 [[package]]
@@ -6222,19 +6207,18 @@ dependencies = [
 
 [[package]]
 name = "tokio"
-version = "1.54.1"
+version = "1.55.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b52fd3255258d26fac7264ab5a76b53c13367136dc011d3d6ad4f8ed070396a3"
+checksum = "a24fcb985fb3225094813ef0a31bf46ac93c9cae3c875f0930cf111b55c347ec"
 dependencies = [
  "bytes",
  "libc",
  "mio",
- "parking_lot",
  "pin-project-lite",
  "signal-hook-registry",
  "socket2",
  "tokio-macros",
- "windows-sys 0.61.2",
+ "windows-link 0.101.0",
 ]
 
 [[package]]
@@ -6245,7 +6229,7 @@ checksum = "78773a2a397f451582ce068015985c33193cf6dea8b74d2a639fe457b2f07b0e"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.6",
+ "syn 3.0.15",
 ]
 
 [[package]]
@@ -6424,9 +6408,9 @@ checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
 
 [[package]]
 name = "ureq"
-version = "3.5.2"
+version = "3.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3ac5cecf619ca81f66a96482db09687c9f7465af65f4300a8c30cca05bd5a59d"
+checksum = "b019e091c7f0b7d69ff216293c10bfaffc2073516b55ee4bb38e897fbed17559"
 dependencies = [
  "base64 0.23.1",
  "flate2",
@@ -6442,9 +6426,9 @@ dependencies = [
 
 [[package]]
 name = "ureq-proto"
-version = "0.7.1"
+version = "0.7.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "622dce33c252115466d83f63e9744a18f12b4406aae51a01c15ad8fcf1185eb3"
+checksum = "c52bf72dd94070b2931265ffa590a5a6db92a6878e1795ce0c5591196edb0704"
 dependencies = [
  "base64 0.23.1",
  "http",
@@ -6735,7 +6719,7 @@ checksum = "b8e83a14d34d0623b51dce9581199302a221863196a1dde71a7663a4c2be9deb"
 dependencies = [
  "windows-implement",
  "windows-interface",
- "windows-link",
+ "windows-link 0.2.1",
  "windows-result",
  "windows-strings",
 ]
@@ -6769,12 +6753,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f0805222e57f7521d6a62e36fa9163bc891acd422f971defe97d64e70d0a4fe5"
 
 [[package]]
+name = "windows-link"
+version = "0.101.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f4e57b2aae53a240c62b65069a63eaf8d5fa747f5d0d8e670c5210a98847bce4"
+
+[[package]]
 name = "windows-result"
 version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7781fa89eaf60850ac3d2da7af8e5242a5ea78d1a11c49bf2910bb5a73853eb5"
 dependencies = [
- "windows-link",
+ "windows-link 0.2.1",
 ]
 
 [[package]]
@@ -6783,7 +6773,7 @@ version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7837d08f69c77cf6b07689544538e017c1bfcf57e34b4c0ff58e6c2cd3b37091"
 dependencies = [
- "windows-link",
+ "windows-link 0.2.1",
 ]
 
 [[package]]
@@ -6801,7 +6791,7 @@ version = "0.61.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ae137229bcbd6cdf0f7b80a31df61766145077ddf49416a728b02cb3921ff3fc"
 dependencies = [
- "windows-link",
+ "windows-link 0.2.1",
 ]
 
 [[package]]
