@@ -452,8 +452,11 @@ fn scaling_line(s: Option<&crate::aws::services::dynamodb::DdbScaling>) -> Strin
     parts.join("  ·  ")
 }
 
-/// Read and Write for the table or replica, then a pair per index.
+/// Read and Write for the table or replica, then a pair per index, each index
+/// key starting with `indent`. JSON output nests indented rows inside the row
+/// above them (the table's Write), so new callers pass `""`.
 fn scaling_rows(
+    indent: &str,
     read: Option<&crate::aws::services::dynamodb::DdbScaling>,
     write: Option<&crate::aws::services::dynamodb::DdbScaling>,
     indexes: &[(
@@ -464,8 +467,8 @@ fn scaling_rows(
 ) -> Vec<(String, String)> {
     let mut rows = vec![("Read".to_string(), scaling_line(read)), ("Write".to_string(), scaling_line(write))];
     for (name, read, write) in indexes {
-        rows.push((format!("  {name} read"), scaling_line(read.as_ref())));
-        rows.push((format!("  {name} write"), scaling_line(write.as_ref())));
+        rows.push((format!("{indent}{name} read"), scaling_line(read.as_ref())));
+        rows.push((format!("{indent}{name} write"), scaling_line(write.as_ref())));
     }
     rows
 }
@@ -479,7 +482,7 @@ fn ddb_table_scaling_rows(
         None | Some(crate::lazy::Lazy::Loading) => rows.push((String::new(), "Loading…".to_string())),
         Some(crate::lazy::Lazy::Error(e)) => rows.extend(error_rows(e)),
         Some(crate::lazy::Lazy::Loaded(s)) => {
-            rows.extend(scaling_rows(s.read.as_ref(), s.write.as_ref(), &s.indexes));
+            rows.extend(scaling_rows("", s.read.as_ref(), s.write.as_ref(), &s.indexes));
             if let Some(e) = &s.policy_error {
                 rows.extend(error_rows(&format!("Scaling policies unavailable: {e}")));
             }
@@ -511,7 +514,8 @@ fn ddb_replica_scaling_rows(
         rows.push((String::new(), String::new()));
         let head = if r.status.is_empty() { r.region.clone() } else { format!("{}  ·  {}", r.region, r.status) };
         rows.push((head, String::new()));
-        rows.extend(scaling_rows(r.read.as_ref(), r.write.as_ref(), &r.indexes));
+        // Indented since v0.18.0: the JSON shape is a contract (docs/HEADLESS.md).
+        rows.extend(scaling_rows("  ", r.read.as_ref(), r.write.as_ref(), &r.indexes));
     }
     rows
 }

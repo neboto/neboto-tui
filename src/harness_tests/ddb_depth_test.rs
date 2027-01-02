@@ -255,9 +255,16 @@ async fn capacity_shows_a_single_region_tables_auto_scaling() {
     let body = app.get_detail_lines();
     assert!(has(&body, "Read", "5–100 units  ·  target 70% utilisation"), "{body:#?}");
     assert!(has(&body, "Write", "not set — fixed capacity"), "{body:#?}");
-    assert!(has(&body, "  by-customer read", "1–10 units  ·  target 50% utilisation  ·  scale-in suspended"), "{body:#?}");
-    assert!(has(&body, "  by-customer write", "2–20 units  ·  policy unknown"), "{body:#?}");
+    assert!(has(&body, "by-customer read", "1–10 units  ·  target 50% utilisation  ·  scale-in suspended"), "{body:#?}");
+    assert!(has(&body, "by-customer write", "2–20 units  ·  policy unknown"), "{body:#?}");
     assert!(body.iter().any(|(k, _)| k.contains("⚠ Scaling policies unavailable: AccessDenied")), "{body:#?}");
+
+    // JSON: index rows sit beside the table's, so Write is always a string.
+    let json = crate::export::detail_value_for_test(&body);
+    let scaling = &json["Auto scaling"];
+    assert_eq!(scaling["Write"], "not set — fixed capacity", "{json:#}");
+    assert_eq!(scaling["by-customer write"], "2–20 units  ·  policy unknown", "{json:#}");
+    assert!(scaling["content"][0].as_str().is_some_and(|l| l.contains("policies unavailable")), "{json:#}");
 
     // A denied first call is an error, never "fixed capacity".
     app.lazy.ddb_app_autoscaling.apply(T.into(), Err("AccessDenied: targets".into()));
