@@ -52,11 +52,16 @@ where
     aws_smithy_runtime_api::client::result::SdkError<E, R>: aws_smithy_types::error::metadata::ProvideErrorMetadata,
 {
     use aws_smithy_runtime_api::client::result::SdkError;
+    use aws_smithy_types::error::metadata::ProvideErrorMetadata;
     match e {
         SdkError::DispatchFailure(_) => NO_ENDPOINT.to_string(),
-        // The default text dumps the raw body, which can be graph content.
-        SdkError::ResponseError(_) => {
-            let why = std::error::Error::source(e).map(|s| s.to_string()).unwrap_or_default();
+        // The default text dumps the raw body, which can be graph content. A
+        // body that doesn't parse is a `ServiceError` with no code.
+        SdkError::ResponseError(_) | SdkError::ServiceError(_) if e.code().is_none() => {
+            let mut why: &dyn std::error::Error = e;
+            while let Some(s) = why.source() {
+                why = s;
+            }
             format!("AWS's answer couldn't be read: {why}")
         }
         _ => crate::error::sdk_error_message(e),
@@ -429,7 +434,14 @@ async fn load_context(client: Client, mut c: AgentContext) -> LoadedContext {
     let proposals = keep(pending, "Curation proposals", &mut c.proposals, &mut failures);
     c.pending = proposals.len();
     c.next_auto_reject = proposals.iter().filter_map(|p| p.expires_secs).min();
-    let change_sets = keep(list_change_sets(&client, &id, &name).await, "Change sets", &mut c.change_sets, &mut failures);
+    let (change_sets, more, error) = list_change_sets(&client, &id, &name).await;
+    c.change_sets = match error {
+        None => Listed::Read { more },
+        Some(e) => {
+            failures.push(("Change sets", e.clone()));
+            Listed::Failed(e)
+        }
+    };
     let tasks = keep(list_tasks(&client, &id, &name).await, "Tasks", &mut c.tasks, &mut failures);
     c.policies = context_policies(&client, &id).await;
     if let Err(e) = &c.policies {
@@ -438,18 +450,30 @@ async fn load_context(client: Client, mut c: AgentContext) -> LoadedContext {
     LoadedContext { context: c, proposals, change_sets, tasks, failures }
 }
 
-async fn list_change_sets(client: &Client, id: &str, name: &str) -> Fetch<(Vec<ContextChangeSet>, bool)> {
+/// `(rows, more, the first error)`: one status failing keeps the others.
+async fn list_change_sets(client: &Client, id: &str, name: &str) -> (Vec<ContextChangeSet>, bool, Option<String>) {
     use t::ChangeSetStatus as S;
-    let (mut rows, mut more) = (Vec::new(), false);
+    let (mut rows, mut more, mut error) = (Vec::new(), false, None);
     for s in [S::Pending, S::Failed, S::Draft, S::Authorized, S::Published, S::Suppressed] {
-        let (page, cut) =
-            read_pages!(client.list_change_sets().agent_context_id(id).status(s.clone()), MAX_CHANGE_SETS, |c| {
-                ContextChangeSet::from_sdk(c, name)
-            });
-        rows.extend(page);
-        more |= cut;
+        match change_sets_with(client, (id, name), s).await {
+            Ok((page, cut)) => {
+                rows.extend(page);
+                more |= cut;
+            }
+            Err(e) => error = error.or(Some(e)),
+        }
     }
-    Ok((rows, more))
+    (rows, more, error)
+}
+
+async fn change_sets_with(
+    client: &Client,
+    context: (&str, &str),
+    status: t::ChangeSetStatus,
+) -> Fetch<(Vec<ContextChangeSet>, bool)> {
+    Ok(read_pages!(client.list_change_sets().agent_context_id(context.0).status(status), MAX_CHANGE_SETS, |c| {
+        ContextChangeSet::from_sdk(c, context.1)
+    }))
 }
 
 async fn list_tasks(client: &Client, id: &str, name: &str) -> Fetch<(Vec<ContextTask>, bool)> {
@@ -606,7 +630,12 @@ impl AgentContext {
             Listed::Read { .. } if self.pending == 0 => "none waiting".to_string(),
             Listed::Read { more } => {
                 let plus = if *more { "+" } else { "" };
-                let next = self.next_auto_reject.map(|s| format!(" · next {}", auto_reject_text(s))).unwrap_or_default();
+                // The cap cuts off the oldest, which AWS closes first.
+                let sooner = if *more { " or sooner" } else { "" };
+                let next = self
+                    .next_auto_reject
+                    .map(|s| format!(" · next {}{sooner}", auto_reject_text(s)))
+                    .unwrap_or_default();
                 format!("⚠ {}{plus} waiting for review{next}", self.pending)
             }
         }
@@ -1113,6 +1142,8 @@ pub struct ContextPolicy {
     pub name: String,
     pub status: String,
     pub published_version: Option<String>,
+    /// The list's value, which can be the working copy's: for a published
+    /// policy show [`EnforcedPolicy::auto_reject`].
     pub auto_reject_secs: Option<i64>,
     pub created: String,
     pub updated: String,
@@ -1194,14 +1225,22 @@ pub struct ContextPolicyDetail {
     /// The editable copy. `GetCurationPolicy` returns it by default; nothing
     /// enforces it.
     pub working: String,
+    pub working_auto_reject: Option<i64>,
     /// The published version agent contexts enforce; `None` before the first.
-    pub enforced: Option<Fetch<String>>,
+    pub enforced: Option<Fetch<EnforcedPolicy>>,
+}
+
+#[derive(Debug, Clone)]
+pub struct EnforcedPolicy {
+    pub rules: String,
+    pub auto_reject: Option<i64>,
 }
 
 impl ContextPolicyDetail {
     /// The working copy has edits that aren't published.
     pub fn unpublished_changes(&self) -> bool {
-        matches!(&self.enforced, Some(Ok(e)) if e.trim() != self.working.trim())
+        matches!(&self.enforced, Some(Ok(e))
+            if e.rules.trim() != self.working.trim() || e.auto_reject != self.working_auto_reject)
     }
 }
 
@@ -1220,13 +1259,17 @@ pub async fn fetch_context_policy(
                 .version(v)
                 .send()
                 .await
-                .map(|p| p.policy_document().to_string())
+                .map(|p| EnforcedPolicy {
+                    rules: p.policy_document().to_string(),
+                    auto_reject: p.auto_reject_after_seconds(),
+                })
                 .map_err(|e| fail(&e)),
         ),
     };
     Ok(ContextPolicyDetail {
         description: text(working.description()),
         working: working.policy_document().to_string(),
+        working_auto_reject: working.auto_reject_after_seconds(),
         enforced,
     })
 }
@@ -1558,7 +1601,6 @@ crate::sections! {
     pub enum ContextTaskSection,
     pub static CONTEXT_TASK_SECTIONS = [
         Overview "Overview" => crate::app::App::trigger_context_task_load,
-        Tags "Tags" => crate::app::App::trigger_context_tags_load,
     ]
 }
 
@@ -1657,6 +1699,63 @@ pub async fn fetch_context_task(client: Client, context: String, id: String) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use aws_smithy_runtime_api::client::http::{http_client_fn, HttpConnector, HttpConnectorFuture, SharedHttpConnector};
+    use aws_smithy_runtime_api::client::orchestrator::{HttpRequest, HttpResponse};
+    use aws_smithy_types::body::SdkBody;
+
+    /// Answers every request with `f(request body)`: status and CBOR body.
+    #[derive(Debug)]
+    struct Canned(fn(&[u8]) -> (u16, Vec<u8>));
+
+    impl HttpConnector for Canned {
+        fn call(&self, request: HttpRequest) -> HttpConnectorFuture {
+            let (status, body) = (self.0)(request.body().bytes().unwrap_or_default());
+            let mut resp = HttpResponse::new(status.try_into().unwrap(), SdkBody::from(body));
+            resp.headers_mut().insert("content-type", "application/cbor");
+            resp.headers_mut().insert("smithy-protocol", "rpc-v2-cbor");
+            HttpConnectorFuture::ready(Ok(resp))
+        }
+    }
+
+    fn canned(f: fn(&[u8]) -> (u16, Vec<u8>)) -> Client {
+        Client::from_conf(
+            aws_sdk_context::Config::builder()
+                .behavior_version(aws_sdk_context::config::BehaviorVersion::latest())
+                .region(aws_sdk_context::config::Region::new("us-east-1"))
+                .credentials_provider(aws_sdk_context::config::Credentials::new("a", "b", None, None, "test"))
+                .retry_config(aws_sdk_context::config::retry::RetryConfig::disabled())
+                .http_client(http_client_fn(move |_, _| SharedHttpConnector::new(Canned(f))))
+                .build(),
+        )
+    }
+
+    fn cbor(json: &str) -> Vec<u8> {
+        crate::demo::cbor::from_json(json).unwrap()
+    }
+
+    #[tokio::test]
+    async fn one_change_set_status_failing_keeps_the_others() {
+        let client = canned(|body| {
+            if body.windows(6).any(|w| w == b"FAILED") {
+                return (403, cbor(r#"{"__type":"AccessDeniedException","message":"no"}"#));
+            }
+            let item = r#"{"items":[{"id":"cs-1","agentContextId":"ac-1","status":"PUBLISHED","createdAt":{"$timestamp":1},"updatedAt":{"$timestamp":1}}]}"#;
+            (200, cbor(if body.windows(9).any(|w| w == b"PUBLISHED") { item } else { r#"{"items":[]}"# }))
+        });
+        let (rows, _, error) = list_change_sets(&client, "ac-1", "ctx").await;
+        assert_eq!(rows.len(), 1, "{error:?}");
+        assert!(error.unwrap().contains("AccessDenied"));
+    }
+
+    /// An answer cut off mid-way is an error that must not quote the answer.
+    #[tokio::test]
+    async fn an_unreadable_answer_is_never_quoted() {
+        let client = canned(|_| (200, b"\xa1eitems\x81\xa1dnamelcustomer".to_vec()));
+        let e = list_contexts(&client).await.unwrap_err();
+        assert!(e.starts_with("AWS's answer couldn't be read: "), "{e}");
+        assert!(!e.contains("customer") && !e.contains("SdkBody"), "{e}");
+    }
 
     fn failed(e: &str) -> Phase {
         Phase::failed("Agent contexts", e.to_string())

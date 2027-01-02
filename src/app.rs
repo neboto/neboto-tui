@@ -32692,7 +32692,7 @@ impl App {
                 if cx::ContextPolicySection::from_index(idx) == cx::ContextPolicySection::Rules {
                     if let Some(Lazy::Loaded(d)) = self.lazy.context_policy.get(&p.id) {
                         match &d.enforced {
-                            Some(Ok(doc)) => return Some((doc.clone(), ".txt")),
+                            Some(Ok(doc)) => return Some((doc.rules.clone(), ".txt")),
                             None => return Some((d.working.clone(), ".txt")),
                             // Unreadable: the pane says so, and the working
                             // copy alone would pass for what's enforced.
@@ -34656,8 +34656,7 @@ impl App {
             .or_else(|| any.downcast_ref::<cx::ContextConnection>().map(|r| &r.arn))
             .or_else(|| any.downcast_ref::<cx::ContextOntology>().map(|r| &r.arn))
             .or_else(|| any.downcast_ref::<cx::ContextInduction>().map(|r| &r.arn))
-            .or_else(|| any.downcast_ref::<cx::ContextPolicy>().map(|r| &r.arn))
-            .or_else(|| any.downcast_ref::<cx::ContextTask>().map(|r| &r.arn));
+            .or_else(|| any.downcast_ref::<cx::ContextPolicy>().map(|r| &r.arn));
         let Some(arn) = arn.cloned() else { return };
         let client = self.aws_clients.context_client();
         self.trigger_lazy(

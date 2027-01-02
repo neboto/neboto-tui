@@ -116,6 +116,9 @@ async fn a_pending_proposal_says_when_aws_will_reject_it() {
     c.pending = 1;
     c.next_auto_reject = p.expires_secs;
     assert_eq!(c.pending_text(), "⚠ 1 waiting for review · next auto-rejects in 6h");
+    // The cap drops the oldest, which close first.
+    c.proposals = Listed::Read { more: true };
+    assert_eq!(c.pending_text(), "⚠ 1+ waiting for review · next auto-rejects in 6h or sooner");
     select(&mut app, vec![Box::new(p)]);
     let rows = app.get_detail_lines();
     assert!(value(&rows, "Review Window").starts_with("auto-rejects in 6h ("), "{rows:#?}");
@@ -128,14 +131,19 @@ async fn a_pending_proposal_says_when_aws_will_reject_it() {
 #[tokio::test]
 async fn a_policys_rules_are_the_published_ones() {
     let (mut app, _tx, _rx) = test_app().await;
-    let detail = |enforced, working: &str| ContextPolicyDetail {
+    let detail = |enforced: Option<std::result::Result<&str, String>>, working: &str| ContextPolicyDetail {
         description: None,
         working: working.to_string(),
-        enforced,
+        working_auto_reject: Some(14 * 86_400),
+        enforced: enforced.map(|e| {
+            e.map(|rules| EnforcedPolicy { rules: rules.to_string(), auto_reject: Some(30 * 86_400) })
+        }),
     };
     select(&mut app, vec![Box::new(policy())]);
-    app.lazy.context_policy.apply("cp-1".into(), Ok(detail(Some(Ok("permit(a);".into())), "permit(b);")));
+    app.lazy.context_policy.apply("cp-1".into(), Ok(detail(Some(Ok("permit(a);")), "permit(b);")));
     assert!(value(&app.get_detail_lines(), "Working Copy").contains("aren't enforced"));
+    // The window too: the list's own value can be the working copy's.
+    assert_eq!(value(&app.get_detail_lines(), "Auto-reject After"), "30d without a decision");
     app.detail_section_idx = ContextPolicySection::Rules as usize;
     let rows = app.get_detail_lines();
     let at = |s: &str| rows.iter().position(|(k, _)| k.contains(s)).unwrap_or_else(|| panic!("no {s}: {rows:#?}"));

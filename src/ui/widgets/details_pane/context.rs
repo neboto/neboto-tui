@@ -138,7 +138,6 @@ pub fn context_section_lines(
         use csvc::ContextTaskSection as S;
         return Some(match S::from_index(idx) {
             S::Overview => task_overview(k, lazy.context_task.get(&k.id)),
-            S::Tags => tags(&k.arn),
         });
     }
     None
@@ -508,14 +507,19 @@ fn policy_overview(p: &ContextPolicy, state: Option<&Lazy<ContextPolicyDetail>>)
         kv("ARN", p.arn.as_str()),
         kv("Status", p.status.as_str()),
         kv("Published Version", p.published_version.as_deref().unwrap_or("none: nothing enforces it")),
-        kv(
-            "Auto-reject After",
-            p.auto_reject_secs.map_or("never".to_string(), |s| format!("{} without a decision", csvc::span_text(s))),
-        ),
         kv("Created", p.created.as_str()),
         kv("Updated", p.updated.as_str()),
     ];
+    let window = |s: Option<i64>| s.map_or("never".to_string(), |s| format!("{} without a decision", csvc::span_text(s)));
+    if p.published_version.is_none() {
+        rows.push(kv("Auto-reject After", window(p.auto_reject_secs)));
+    }
     lazy_rows(&mut rows, state, |rows, d| {
+        match &d.enforced {
+            Some(Ok(e)) => rows.push(kv("Auto-reject After", window(e.auto_reject))),
+            Some(Err(e)) => rows.push(kv("Auto-reject After", format!("⚠ {e}"))),
+            None => {}
+        }
         opt_row(rows, "Description", d.description.as_deref());
         if d.unpublished_changes() {
             rows.push(kv("Working Copy", "⚠ has changes that aren't published, so they aren't enforced"));
@@ -528,9 +532,9 @@ fn policy_rules(p: &ContextPolicy, state: Option<&Lazy<ContextPolicyDetail>>) ->
     let mut rows = Vec::new();
     lazy_rows(&mut rows, state, |rows, d| {
         match &d.enforced {
-            Some(Ok(doc)) => {
+            Some(Ok(e)) => {
                 rows.push(header(format!("Enforced (version {})", p.published_version.as_deref().unwrap_or("?"))));
-                text_block(rows, doc);
+                text_block(rows, &e.rules);
             }
             Some(Err(e)) => {
                 rows.push(header("Enforced"));
@@ -541,6 +545,10 @@ fn policy_rules(p: &ContextPolicy, state: Option<&Lazy<ContextPolicyDetail>>) ->
         if !matches!(&d.enforced, Some(Ok(_))) || d.unpublished_changes() {
             rows.push(blank());
             rows.push(header("Working copy (not enforced)"));
+            if matches!(&d.enforced, Some(Ok(e)) if e.auto_reject != d.working_auto_reject) {
+                let w = d.working_auto_reject.map_or("never".to_string(), csvc::span_text);
+                rows.push(note(format!("· auto-reject after: {w}")));
+            }
             text_block(rows, &d.working);
         }
     });

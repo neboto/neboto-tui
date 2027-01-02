@@ -784,14 +784,21 @@ the service you're touching.
     inside them it is a load error. A denied call always shows. If AWS adds a
     region it works without a change here; the list only words the empty state.
   - **Change sets take one status per request** (`status` is required), so
-    the load makes six calls per context, capped per status.
+    the load makes six calls per context, capped per status. One failing keeps
+    the others' rows and still marks the list unread.
   - **So do proposals**: the list loads
     `PENDING_REVIEW` and the context's Curation section fetches the other six
     on opening. Those rows have no `⏎`: they aren't in the Curation tab.
   - **`GetCurationPolicy` returns the working copy by default**, which nothing
     enforces. The pane asks for the published version by number, and `C`
     copies the command with it (`--curation-policy-version`; the CLI's own
-    `--version` is taken).
+    `--version` is taken). `autoRejectAfterSeconds` is versioned too, and the
+    list's value isn't tied to a version, so Auto-reject After comes from the
+    published one.
+  - **Proposals come newest first**, so the cap drops the oldest: the ones AWS
+    auto-rejects first. Past it, "next auto-rejects in …" ends "or sooner".
+  - **An answer that doesn't parse** is a `ServiceError` with no code whose
+    text quotes the whole body; `fail()` never passes that on.
   - **A connection never points at RDS, Redshift or DynamoDB directly.** Its
     source is a Glue catalog, a knowledge base, Snowflake or Databricks. A
     Redshift namespace or RDS instance appears as a scope / Glue-mapping path
@@ -810,6 +817,8 @@ the service you're touching.
     allowed end user, so an IAM caller's denial there is normal and explained.
   - `GetResourcePolicy` uses one error for "no policy" and "no such context";
     `resourceType: resource-policy` is the first.
+  - **A task has no tags**, and no Tags section: `ListTagsForResource` refuses
+    its ARN (contexts, connections, ontologies, inductions and policies only).
   - AWS's built-in ontologies have no account in their ARN and are never
     listed, so they show as "AWS managed" and don't jump.
   - No `console_url()`: no deep link is documented (the agentcore rule).
