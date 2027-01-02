@@ -133,7 +133,9 @@ impl DemoRequest {
         let (operation, protocol) = if let Some(target) = headers.get("x-amz-target") {
             (target.rsplit('.').next().unwrap_or(target).to_string(), Protocol::Json)
         } else if headers.get("smithy-protocol").is_some() {
-            let op = req.uri().rsplit('/').next().unwrap_or_default().to_string();
+            // Some services (AWS Context) repeat list filters in the query.
+            let path = req.uri().split('?').next().unwrap_or_default();
+            let op = path.rsplit('/').next().unwrap_or_default().to_string();
             (op, Protocol::Cbor)
         } else if let Some(action) = form_field(&body, "Action") {
             let protocol = if service == "ec2" { Protocol::Ec2Query } else { Protocol::Query };

@@ -1,0 +1,7 @@
+!status 404
+{
+  "__type": "ResourceNotFoundException",
+  "message": "No resource policy",
+  "resourceId": "ac-7f3k2m",
+  "resourceType": "resource-policy"
+}

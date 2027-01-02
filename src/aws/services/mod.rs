@@ -6,6 +6,7 @@ pub mod athena;
 pub mod awsconfig;
 pub mod backup;
 pub mod agentcore;
+pub mod context;
 pub mod bedrock;
 pub mod batch;
 pub mod beanstalk;

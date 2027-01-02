@@ -1,0 +1,19 @@
+{
+  "id": "conn-c7710f",
+  "arn": "arn:aws:context:{{region}}:{{account}}:connection/conn-c7710f",
+  "name": "returns-policy-docs",
+  "status": "ACTIVE",
+  "dataSource": {
+    "type": "BEDROCK_KNOWLEDGE_BASE",
+    "location": {
+      "arn": "arn:aws:bedrock:{{region}}:{{account}}:knowledge-base/KB7RETURNS"
+    }
+  },
+  "createdAt": {"$timestamp": {{epoch:now-12d}}},
+  "updatedAt": {"$timestamp": {{epoch:now-2d}}},
+  "accessConfig": {
+    "iamRole": {
+      "roleArn": "arn:aws:iam::{{account}}:role/context-data-access"
+    }
+  }
+}

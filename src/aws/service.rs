@@ -66,6 +66,7 @@ pub enum ServiceType {
     Kinesis,
     Bedrock,
     AgentCore,
+    Context,
     Ssm,
     Athena,
     Glue,
@@ -157,6 +158,7 @@ impl ServiceType {
             ServiceType::Kinesis,
             ServiceType::Bedrock,
             ServiceType::AgentCore,
+            ServiceType::Context,
             ServiceType::Ssm,
             ServiceType::Athena,
             ServiceType::Glue,
@@ -209,6 +211,7 @@ impl ServiceType {
             ServiceType::Invoices => partition.home(Home::Invoicing).is_some(),
             ServiceType::Bedrock => partition.offers(Regional::Bedrock),
             ServiceType::AgentCore => partition.offers(Regional::AgentCore),
+            ServiceType::Context => partition.offers(Regional::Context),
             ServiceType::ControlTower => partition.offers(Regional::ControlTower),
             _ => true,
         }
@@ -304,7 +307,7 @@ impl ServiceType {
             | ServiceType::Msk
             | ServiceType::Redshift
             | ServiceType::OpenSearch => "Analytics",
-            ServiceType::Bedrock | ServiceType::AgentCore => "ML & AI",
+            ServiceType::Bedrock | ServiceType::AgentCore | ServiceType::Context => "ML & AI",
             ServiceType::Messaging
             | ServiceType::EventBridge
             | ServiceType::StepFunctions
@@ -396,6 +399,7 @@ impl ServiceType {
             ServiceType::Kinesis => "Kinesis",
             ServiceType::Bedrock => "Bedrock",
             ServiceType::AgentCore => "Bedrock AgentCore",
+            ServiceType::Context => "AWS Context",
             ServiceType::Athena => "Athena",
             ServiceType::Glue => "Glue",
             ServiceType::Ses => "SES",
@@ -485,6 +489,7 @@ impl ServiceType {
             ServiceType::Kinesis => "KDS",
             ServiceType::Bedrock => "BR",
             ServiceType::AgentCore => "ACR",
+            ServiceType::Context => "CTX",
             ServiceType::Athena => "ATH",
             ServiceType::Glue => "GLU",
             ServiceType::Ses => "SES",
@@ -575,6 +580,7 @@ impl ServiceType {
                 "Foundation Models, Inference Profiles, Guardrails, Knowledge Bases"
             }
             ServiceType::AgentCore => "Agent Runtimes, Gateways, Memory, Identity, Built-in Tools",
+            ServiceType::Context => "Agent Contexts, Connections, Ontologies & Curation",
             ServiceType::Athena => "Workgroups, Catalogs, Databases, Queries",
             ServiceType::Glue => "Databases, Tables, Crawlers, Jobs, Job Runs",
             ServiceType::Ses => "Identities, Configuration Sets, Suppression List",
@@ -697,6 +703,7 @@ impl ServiceType {
             // Bedrock Agents: AgentCore is where hosted agents live now.
             "agentcore" | "ac" | "bac" | "bedrock-agentcore" | "bedrockagentcore" | "runtimes"
             | "agents" => Some(ServiceType::AgentCore),
+            "context" | "contexts" | "awscontext" | "agentcontext" | "ontology" => Some(ServiceType::Context),
             "athena" | "ath" | "presto" | "trino" | "workgroups" | "queries" => {
                 Some(ServiceType::Athena)
             }
@@ -789,6 +796,7 @@ impl ServiceType {
             ServiceType::Workspaces => "@workspaces",
             ServiceType::Bedrock => "@bedrock",
             ServiceType::AgentCore => "@agentcore",
+            ServiceType::Context => "@context",
             ServiceType::Athena => "@athena",
             ServiceType::Glue => "@glue",
             ServiceType::Ses => "@ses",

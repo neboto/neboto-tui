@@ -1,0 +1,25 @@
+{
+  "items": [
+    {
+      "id": "ont-73d9b4",
+      "arn": "arn:aws:context:{{region}}:{{account}}:ontology/ont-73d9b4",
+      "name": "shipping-exceptions",
+      "status": "DRAFT",
+      "updatedAt": {"$timestamp": {{epoch:now-1d}}},
+      "ontologyInductionId": "oi-88ab31",
+      "defaultVersion": "1.0.0"
+    },
+    {
+      "id": "ont-2e6c10",
+      "arn": "arn:aws:context:{{region}}:{{account}}:ontology/ont-2e6c10",
+      "name": "retail-returns",
+      "description": "Return reasons, windows and refund rules",
+      "status": "PUBLISHED",
+      "updatedAt": {"$timestamp": {{epoch:now-9d}}},
+      "defaultVersion": "1.1.0",
+      "publishedAt": {"$timestamp": {{epoch:now-9d}}},
+      "nodeTypeCount": 14,
+      "edgeTypeCount": 21
+    }
+  ]
+}

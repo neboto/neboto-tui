@@ -242,6 +242,7 @@ mod health;
 mod iam;
 mod identity_center;
 mod inspector;
+mod context;
 mod continuum;
 mod kinesis;
 mod kms;
@@ -317,6 +318,7 @@ pub use health::*;
 pub use iam::*;
 pub use identity_center::*;
 pub use inspector::*;
+pub use context::*;
 pub use continuum::*;
 pub use kinesis::*;
 pub use kms::*;
@@ -1613,6 +1615,10 @@ fn render_details_pane_inner(app: &App, area: Rect, frame: &mut Frame) {
             .downcast_ref::<crate::aws::services::route53profiles::Route53Profile>()
     }) {
         render_route53_profile_split(app, p, area, frame);
+        return;
+    }
+    if let Some(r) = resource.filter(|r| crate::app::ContextView::for_type(r.resource_type()).is_some()) {
+        render_context_split(app, r, area, frame);
         return;
     }
     if let Some(r) = resource.and_then(|r| {
@@ -3879,6 +3885,46 @@ fn arn_jump_target(arn: &str) -> Option<crate::app::JumpTarget> {
                 )
             })
         }
+        // AWS Context: `<kind>/<id>`, tasks nested under their agent context.
+        // Every row is keyed by the bare id. An ontology ARN without an
+        // account is AWS's own, which is never listed.
+        "context" => {
+            use crate::app::ContextView as V;
+            let view = match resource.split('/').collect::<Vec<_>>()[..] {
+                ["agent-context", _] => V::AgentContexts,
+                ["agent-context", _, "task", _] => V::Tasks,
+                ["connection", _] => V::Connections,
+                ["ontology", _] if !parts[4].is_empty() => V::Ontologies,
+                ["ontology-induction", _] => V::Ontologies,
+                ["curation-policy", _] => V::Curation,
+                _ => return None,
+            };
+            mk(ServiceType::Context, JumpView::Context(view), last_seg())
+        }
+        // `knowledge-base/<id>`: rows are keyed by the id.
+        "bedrock" => resource.strip_prefix("knowledge-base/").and_then(|id| {
+            mk(ServiceType::Bedrock, JumpView::Bedrock(crate::app::BedrockView::KnowledgeBases), id)
+        }),
+        // `connection/<name>` / `database/<name>`. The catalog itself
+        // (`catalog`) is no row.
+        "glue" => {
+            use crate::app::GlueView;
+            let (kind, name) = resource.split_once('/')?;
+            let view = match kind {
+                "connection" => GlueView::Connections,
+                "database" => GlueView::Databases,
+                _ => return None,
+            };
+            mk(ServiceType::Glue, JumpView::Glue(view), name)
+        }
+        // A namespace ARN holds an id no row is keyed by; both rows carry
+        // the whole ARN in their search text, which the jump resolves by.
+        "redshift" if resource.starts_with("namespace:") => {
+            mk(ServiceType::Redshift, JumpView::Redshift(crate::app::RedshiftView::Clusters), arn)
+        }
+        "redshift-serverless" if resource.starts_with("namespace/") => {
+            mk(ServiceType::Redshift, JumpView::Redshift(crate::app::RedshiftView::Workgroups), arn)
+        }
         // AgentCore ARNs: `runtime/<id>`, `gateway/<id>`, `memory/<id>`,
         // `browser/<id>`, `code-interpreter/<id>`, and the nested
         // `workload-identity-directory/default/workload-identity/<name>`.
@@ -4989,6 +5035,7 @@ fn jump_indicator(app: &App, key: &str, value: &str) -> Option<bool> {
         .or_else(|| app.org_row_jump_target(key, value))
         .or_else(|| app.sh_row_jump_target(key, value))
         .or_else(|| app.eb_row_jump_target(key, value))
+        .or_else(|| app.context_row_jump_target(key, value))
         .or_else(|| app.appsync_row_jump_target(key, value))
         .or_else(|| app.mq_row_jump_target(key, value))
         .or_else(|| app.ws_row_jump_target(key, value))

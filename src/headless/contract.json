@@ -189,6 +189,7 @@
     "@code",
     "@cognito",
     "@config",
+    "@context",
     "@continuum",
     "@controltower",
     "@cost",
@@ -300,6 +301,14 @@
       "Overview",
       "Unused access",
       "Archive rules"
+    ],
+    "Agent Context": [
+      "Overview",
+      "Connections",
+      "Ontologies",
+      "Curation",
+      "Policy",
+      "Tags"
     ],
     "AgentCore API Key Provider": [
       "Overview",
@@ -670,6 +679,38 @@
       "Overview",
       "Non-Compliant",
       "Parameters"
+    ],
+    "Context Change Set": [
+      "Overview",
+      "Changes"
+    ],
+    "Context Connection": [
+      "Overview",
+      "Used By",
+      "Tags"
+    ],
+    "Context Curation Policy": [
+      "Overview",
+      "Rules",
+      "Used By",
+      "Tags"
+    ],
+    "Context Curation Proposal": [
+      "Overview",
+      "Changes"
+    ],
+    "Context Ontology": [
+      "Overview",
+      "Used By",
+      "Template",
+      "Tags"
+    ],
+    "Context Ontology Induction": [
+      "Overview",
+      "Tags"
+    ],
+    "Context Task": [
+      "Overview"
     ],
     "Continuum Environment": [
       "Overview",

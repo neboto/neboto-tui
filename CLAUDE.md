@@ -107,6 +107,10 @@ services (the registration test, the demo smoke test and watch mode do).
   AgentCore. **A third thing also says "agent"**: an AgentCore **Harness** is
   a declarative loop AWS runs (model + prompt + tools + memory), i.e. the
   managed option AgentCore Runtime is not.
+- `ServiceType::Context` (`@context`, file `context.rs`) is **AWS Context** —
+  knowledge graphs agents search (client `context`, IAM `context:`). Not
+  `Config` (`@config`), and an **Agent Context** is data, not an agent.
+  `context` in a variable name usually means something else entirely.
 
 - `ServiceType::Beanstalk` (`@eb`, file `beanstalk.rs`) is **Elastic
   Beanstalk** — `@eb` used to alias EventBridge, which is now `@events` /

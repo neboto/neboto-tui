@@ -46,6 +46,7 @@ DENY_OPS = {
     "detect_stack_set_drift": "starts a StackSet drift-detection operation",
     "preview_portal": "API Gateway: creates a portal preview",
     "evaluate": "AgentCore: runs a (billable) evaluation",
+    "search_agent_context": "AWS Context: a billed query over the customer's graph, not a description of a resource",
 }
 
 def is_read_op(op):
@@ -73,6 +74,7 @@ DENY_ACTIONS = {
     "cloudformation:DetectStackDrift", "cloudformation:DetectStackResourceDrift",
     "cloudformation:DetectStackSetDrift", "apigateway:PreviewPortal",
     "bedrock-agentcore:Evaluate",
+    "context:SearchAgentContext",
 }
 ALLOW_ACTIONS = {
     "sts:AssumeRole": "member-account switch, ReadOnlyAccess session policy",

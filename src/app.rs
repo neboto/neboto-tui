@@ -104,6 +104,7 @@ pub fn has_sub_tabs(service: ServiceType) -> bool {
             | ServiceType::Fsx
             | ServiceType::Bedrock
             | ServiceType::AgentCore
+            | ServiceType::Context
             | ServiceType::Kinesis
             | ServiceType::Lambda
             | ServiceType::Ecr
@@ -373,6 +374,7 @@ macro_rules! sub_tab_table {
             S3Tables => s3tables_view: S3TablesView [Buckets, Tables],
             Bedrock => bedrock_view: BedrockView [FoundationModels, InferenceProfiles, Guardrails, KnowledgeBases, Agents, Prompts, Flows, CustomModels, ImportedModels],
             AgentCore => agentcore_view: AgentCoreView [Runtimes, Gateways, Memory, Identity, Tools, Policy, Evaluation, Registry, Harness, Payments],
+            Context => context_view: ContextView [AgentContexts, Connections, Ontologies, Curation, ChangeSets, Tasks],
             Backup => backup_view: BackupView [Vaults, Plans, ProtectedResources, Jobs, RestoresCopies],
             ServiceCatalog => sc_view: ScView [Portfolios, Products, ProvisionedProducts, TagOptions],
             NetworkFirewall => nfw_view: NfwView [Firewalls, Policies, RuleGroups],
@@ -1481,6 +1483,7 @@ pub enum JumpView {
     Sfn(SfnView),
     Sh(SecurityHubView),
     AgentCore(AgentCoreView),
+    Context(ContextView),
     Batch(BatchView),
     Dms(DmsView),
     DataSync(DataSyncView),
@@ -2197,6 +2200,42 @@ impl BedrockView {
             BedrockView::Flows => "Bedrock Flow",
             BedrockView::CustomModels => "Bedrock Custom Model",
             BedrockView::ImportedModels => "Bedrock Imported Model"}
+    }
+}
+
+/// Sub-tab view for AWS Context.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum ContextView {
+    AgentContexts,
+    Connections,
+    Ontologies,
+    Curation,
+    ChangeSets,
+    Tasks}
+
+impl ContextView {
+    pub const ALL: [ContextView; 6] = [
+        ContextView::AgentContexts,
+        ContextView::Connections,
+        ContextView::Ontologies,
+        ContextView::Curation,
+        ContextView::ChangeSets,
+        ContextView::Tasks,
+    ];
+
+    pub fn resource_type_filter(&self) -> &'static str {
+        match self {
+            ContextView::AgentContexts => "Agent Context",
+            ContextView::Connections => "Context Connection",
+            ContextView::Ontologies => "Context Ontology|Context Ontology Induction",
+            ContextView::Curation => "Context Curation Proposal|Context Curation Policy",
+            ContextView::ChangeSets => "Context Change Set",
+            ContextView::Tasks => "Context Task"}
+    }
+
+    /// The tab an `@context` resource type lists on.
+    pub fn for_type(rtype: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|v| type_filter_matches(v.resource_type_filter(), rtype))
     }
 }
 
@@ -3124,6 +3163,7 @@ pub struct App {
     pub s3tables_view: S3TablesView,
     pub bedrock_view: BedrockView,
     pub agentcore_view: AgentCoreView,
+    pub context_view: ContextView,
     pub cloudtrail_view: CloudTrailView,
     /// Account id → name map for assignment rows (Organizations, best-effort;
     /// fetched once per profile on first view of an assignments/access section).
@@ -3931,6 +3971,7 @@ impl App {
             s3tables_view: S3TablesView::Buckets,
             bedrock_view: BedrockView::FoundationModels,
             agentcore_view: AgentCoreView::Runtimes,
+            context_view: ContextView::AgentContexts,
             cloudtrail_view: CloudTrailView::Events,
             ic_account_names: HashMap::new(),
             ic_account_names_requested: false,
@@ -7805,6 +7846,31 @@ impl App {
             }
         }
 
+        // AWS Context (Agent Contexts / Connections / Ontologies / Curation /
+        // Change Sets / Tasks) sub-tab switching.
+        if !self.search_active && self.current_service == Some(ServiceType::Context) {
+            let views = ContextView::ALL;
+            match key.code {
+                KeyCode::Char(c @ '1'..='6') => {
+                    self.context_view = views[c as usize - '1' as usize];
+                    self.update_search();
+                    return Ok(());
+                }
+                KeyCode::Tab | KeyCode::BackTab => {
+                    let cur = views.iter().position(|v| *v == self.context_view).unwrap_or(0);
+                    let next = if key.code == KeyCode::Tab {
+                        (cur + 1) % views.len()
+                    } else {
+                        (cur + views.len() - 1) % views.len()
+                    };
+                    self.context_view = views[next];
+                    self.update_search();
+                    return Ok(());
+                }
+                _ => {}
+            }
+        }
+
         // Bedrock AgentCore (Runtimes / Gateways / Memory / Identity / Tools)
         // sub-tab switching.
         if !self.search_active && self.current_service == Some(ServiceType::AgentCore) {
@@ -9482,6 +9548,7 @@ impl App {
             Some(ServiceType::S3Tables) => Some(self.s3tables_view.resource_type_filter()),
             Some(ServiceType::Bedrock) => Some(self.bedrock_view.resource_type_filter()),
             Some(ServiceType::AgentCore) => Some(self.agentcore_view.resource_type_filter()),
+            Some(ServiceType::Context) => Some(self.context_view.resource_type_filter()),
             Some(ServiceType::Backup) => Some(self.backup_view.resource_type_filter()),
             Some(ServiceType::ServiceCatalog) => Some(self.sc_view.resource_type_filter()),
             Some(ServiceType::NetworkFirewall) => Some(self.nfw_view.resource_type_filter()),
@@ -11393,6 +11460,10 @@ impl App {
         services.insert(
             ServiceType::AgentCore,
             Arc::new(agentcore::AgentCoreService::new(aws_clients)),
+        );
+        services.insert(
+            ServiceType::Context,
+            Arc::new(crate::aws::services::context::ContextService::new(aws_clients)),
         );
         services.insert(
             ServiceType::Health,
@@ -22590,6 +22661,7 @@ impl App {
             JumpView::Sfn(v) => self.sfn_view = *v,
             JumpView::Sh(v) => self.securityhub_view = *v,
             JumpView::AgentCore(v) => self.agentcore_view = *v,
+            JumpView::Context(v) => self.context_view = *v,
             JumpView::Batch(v) => self.batch_view = *v,
             JumpView::Dms(v) => self.dms_view = *v,
             JumpView::DataSync(v) => self.datasync_view = *v,
@@ -23408,6 +23480,7 @@ impl App {
             Some(ServiceType::StepFunctions) => JumpView::Sfn(self.sfn_view),
             Some(ServiceType::SecurityHub) => JumpView::Sh(self.securityhub_view),
             Some(ServiceType::AgentCore) => JumpView::AgentCore(self.agentcore_view),
+            Some(ServiceType::Context) => JumpView::Context(self.context_view),
             Some(ServiceType::Config) => JumpView::Config(self.config_view),
             Some(ServiceType::GuardDuty) => JumpView::Gd(self.guardduty_view),
             Some(ServiceType::Cognito) => JumpView::Cognito(self.cognito_view),
@@ -25432,6 +25505,7 @@ impl App {
                     .or_else(|| self.org_row_jump_target(k, v))
                     .or_else(|| self.sh_row_jump_target(k, v))
                     .or_else(|| self.eb_row_jump_target(k, v))
+                    .or_else(|| self.context_row_jump_target(k, v))
                     .or_else(|| self.appsync_row_jump_target(k, v))
                     .or_else(|| self.mq_row_jump_target(k, v))
                     .or_else(|| self.ws_row_jump_target(k, v))
@@ -30927,6 +31001,16 @@ impl App {
                     self.lazy.resolver_rule_details.get(&rule.id),
                 );
             }
+            if ContextView::for_type(resource.resource_type()).is_some() {
+                if let Some(rows) = crate::ui::widgets::details_pane::context_section_lines(
+                    resource,
+                    self.detail_section_idx,
+                    &self.resources,
+                    &self.lazy,
+                ) {
+                    return rows;
+                }
+            }
             // Every AgentCore pane has a Tags section fed by the one
             // `agentcore_tags` map, keyed by ARN. Resolved once here rather
             // than fifteen times below; the `unwrap_or_default` makes a
@@ -32593,6 +32677,43 @@ impl App {
                 {
                     if !p.raw.trim().is_empty() {
                         return Some((p.raw.clone(), ".json"));
+                    }
+                }
+            }
+        }
+
+        // AWS Context: a curation policy's enforced rules (Cedar, not JSON),
+        // an ontology's whole template, an agent context's resource policy.
+        {
+            use crate::aws::services::context as cx;
+            use crate::lazy::Lazy;
+            let idx = self.detail_section_idx;
+            if let Some(p) = any.downcast_ref::<cx::ContextPolicy>() {
+                if cx::ContextPolicySection::from_index(idx) == cx::ContextPolicySection::Rules {
+                    if let Some(Lazy::Loaded(d)) = self.lazy.context_policy.get(&p.id) {
+                        match &d.enforced {
+                            Some(Ok(doc)) => return Some((doc.rules.clone(), ".txt")),
+                            None => return Some((d.working.clone(), ".txt")),
+                            // Unreadable: the pane says so, and the working
+                            // copy alone would pass for what's enforced.
+                            Some(Err(_)) => {}
+                        }
+                    }
+                }
+            }
+            if let Some(o) = any.downcast_ref::<cx::ContextOntology>() {
+                if cx::ContextOntologySection::from_index(idx) == cx::ContextOntologySection::Template {
+                    if let Some(Lazy::Loaded(d)) = self.lazy.context_ontology.get(&o.id) {
+                        if let Some(t) = &d.template {
+                            return Some((t.clone(), ".json"));
+                        }
+                    }
+                }
+            }
+            if let Some(c) = any.downcast_ref::<cx::AgentContext>() {
+                if cx::AgentContextSection::from_index(idx) == cx::AgentContextSection::Policy {
+                    if let Some(Lazy::Loaded(Some(doc))) = self.lazy.context_resource_policy.get(&c.arn) {
+                        return Some((doc.clone(), ".json"));
                     }
                 }
             }
@@ -34410,6 +34531,140 @@ impl App {
                 },
             );
         }
+    }
+
+    // ── AWS Context ─────────────────────────────────────────────────────
+    /// An agent context's proposals that are already decided.
+    pub(crate) fn trigger_context_decided_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        use crate::aws::services::context as cx;
+        let Some(r) = self.get_selected_resource().and_then(|r| r.as_any().downcast_ref::<cx::AgentContext>()) else {
+            return;
+        };
+        let key = r.id.clone();
+        let name = r.name.clone();
+        let client = self.aws_clients.context_client();
+        self.trigger_lazy(|app| &mut app.lazy.context_decided, key.clone(), event_tx, cx::fetch_context_decided(client, key, name));
+    }
+
+    /// Which other accounts may use an agent context.
+    pub(crate) fn trigger_context_resource_policy_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        use crate::aws::services::context as cx;
+        let Some(r) = self.get_selected_resource().and_then(|r| r.as_any().downcast_ref::<cx::AgentContext>()) else {
+            return;
+        };
+        let key = r.arn.clone();
+        let client = self.aws_clients.context_client();
+        self.trigger_lazy(|app| &mut app.lazy.context_resource_policy, key.clone(), event_tx, cx::fetch_context_resource_policy(client, key));
+    }
+
+    /// A connection's failure, roles and Glue connections.
+    pub(crate) fn trigger_context_connection_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        use crate::aws::services::context as cx;
+        let Some(r) = self.get_selected_resource().and_then(|r| r.as_any().downcast_ref::<cx::ContextConnection>()) else {
+            return;
+        };
+        let key = r.id.clone();
+        let client = self.aws_clients.context_client();
+        self.trigger_lazy(|app| &mut app.lazy.context_connection, key.clone(), event_tx, cx::fetch_context_connection(client, key));
+    }
+
+    /// An ontology's validation issues and template.
+    pub(crate) fn trigger_context_ontology_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        use crate::aws::services::context as cx;
+        let Some(r) = self.get_selected_resource().and_then(|r| r.as_any().downcast_ref::<cx::ContextOntology>()) else {
+            return;
+        };
+        let key = r.id.clone();
+        let client = self.aws_clients.context_client();
+        self.trigger_lazy(|app| &mut app.lazy.context_ontology, key.clone(), event_tx, cx::fetch_context_ontology(client, key));
+    }
+
+    /// An ontology induction's inputs and failure.
+    pub(crate) fn trigger_context_induction_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        use crate::aws::services::context as cx;
+        let Some(r) = self.get_selected_resource().and_then(|r| r.as_any().downcast_ref::<cx::ContextInduction>()) else {
+            return;
+        };
+        let key = r.id.clone();
+        let client = self.aws_clients.context_client();
+        self.trigger_lazy(|app| &mut app.lazy.context_induction, key.clone(), event_tx, cx::fetch_context_induction(client, key));
+    }
+
+    /// A curation policy's enforced rules and working copy.
+    pub(crate) fn trigger_context_policy_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        use crate::aws::services::context as cx;
+        let Some(r) = self.get_selected_resource().and_then(|r| r.as_any().downcast_ref::<cx::ContextPolicy>()) else {
+            return;
+        };
+        let key = r.id.clone();
+        let published = r.published_version.clone();
+        let client = self.aws_clients.context_client();
+        self.trigger_lazy(|app| &mut app.lazy.context_policy, key.clone(), event_tx, cx::fetch_context_policy(client, key, published));
+    }
+
+    /// The policies that held a proposal for review.
+    pub(crate) fn trigger_context_proposal_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        use crate::aws::services::context as cx;
+        let Some(r) = self.get_selected_resource().and_then(|r| r.as_any().downcast_ref::<cx::ContextProposal>()) else {
+            return;
+        };
+        let key = r.id.clone();
+        let context = r.context_id.clone();
+        let client = self.aws_clients.context_client();
+        self.trigger_lazy(|app| &mut app.lazy.context_proposal, key.clone(), event_tx, cx::fetch_context_proposal(client, context, key));
+    }
+
+    /// A task's inputs and the change sets it made.
+    pub(crate) fn trigger_context_task_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        use crate::aws::services::context as cx;
+        let Some(r) = self.get_selected_resource().and_then(|r| r.as_any().downcast_ref::<cx::ContextTask>()) else {
+            return;
+        };
+        let key = r.id.clone();
+        let context = r.context_id.clone();
+        let client = self.aws_clients.context_client();
+        self.trigger_lazy(|app| &mut app.lazy.context_task, key.clone(), event_tx, cx::fetch_context_task(client, context, key));
+    }
+
+    /// What a change set, or a proposal's change set, edits.
+    pub(crate) fn trigger_context_operations_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        use crate::aws::services::context as cx;
+        let Some(any) = self.get_selected_resource().map(|r| r.as_any()) else { return };
+        let (context, key) = if let Some(c) = any.downcast_ref::<cx::ContextChangeSet>() {
+            (c.context_id.clone(), c.id.clone())
+        } else if let Some(p) = any.downcast_ref::<cx::ContextProposal>() {
+            (p.context_id.clone(), p.change_set_id.clone())
+        } else {
+            return;
+        };
+        let client = self.aws_clients.context_client();
+        self.trigger_lazy(
+            |app| &mut app.lazy.context_operations,
+            key.clone(),
+            event_tx,
+            cx::fetch_context_operations(client, context, key),
+        );
+    }
+
+    /// Any taggable `@context` resource's tags, keyed by ARN.
+    pub(crate) fn trigger_context_tags_load(&mut self, event_tx: &mpsc::UnboundedSender<Event>) {
+        use crate::aws::services::context as cx;
+        let Some(any) = self.get_selected_resource().map(|r| r.as_any()) else { return };
+        let arn = any
+            .downcast_ref::<cx::AgentContext>()
+            .map(|r| &r.arn)
+            .or_else(|| any.downcast_ref::<cx::ContextConnection>().map(|r| &r.arn))
+            .or_else(|| any.downcast_ref::<cx::ContextOntology>().map(|r| &r.arn))
+            .or_else(|| any.downcast_ref::<cx::ContextInduction>().map(|r| &r.arn))
+            .or_else(|| any.downcast_ref::<cx::ContextPolicy>().map(|r| &r.arn));
+        let Some(arn) = arn.cloned() else { return };
+        let client = self.aws_clients.context_client();
+        self.trigger_lazy(
+            |app| &mut app.lazy.context_tags,
+            arn.clone(),
+            event_tx,
+            cx::fetch_context_tags(client, arn),
+        );
     }
 
     // ── Bedrock AgentCore ────────────────────────────────────────────────
@@ -38459,6 +38714,32 @@ impl App {
         }
         let view = WorkspacesView::for_type(self.resources.iter().find(|r| r.id() == v)?.resource_type())?;
         Some(JumpTarget { service: ServiceType::Workspaces, view: JumpView::Workspaces(view), id: v.to_string() })
+    }
+
+    /// An `@context` row whose value is another listed `@context` resource's
+    /// id (alone, or in brackets after its name) jumps to its tab; a scope
+    /// row naming a Glue database jumps there.
+    pub fn context_row_jump_target(&self, key: &str, value: &str) -> Option<JumpTarget> {
+        if self.current_service != Some(ServiceType::Context) {
+            return None;
+        }
+        let v = value.trim();
+        if v.is_empty() {
+            return None;
+        }
+        if key.trim() == "Glue Database" {
+            return Some(JumpTarget {
+                service: ServiceType::Glue,
+                view: JumpView::Glue(GlueView::Databases),
+                id: v.to_string(),
+            });
+        }
+        let v = v.strip_suffix(')').and_then(|s| s.rsplit_once('(')).map_or(v, |(_, id)| id);
+        if self.get_selected_resource().is_some_and(|r| r.id() == v) {
+            return None;
+        }
+        let view = ContextView::for_type(self.resources.iter().find(|r| r.id() == v)?.resource_type())?;
+        Some(JumpTarget { service: ServiceType::Context, view: JumpView::Context(view), id: v.to_string() })
     }
 
     pub fn mq_row_jump_target(&self, _key: &str, value: &str) -> Option<JumpTarget> {

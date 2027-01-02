@@ -561,6 +561,9 @@ fn render_app(app: &App, frame: &mut ratatui::Frame) {
             Some(ServiceType::Bedrock) => {
                 bedrock_tabs::render_bedrock_tabs(app, sub_tabs_area, frame);
             }
+            Some(ServiceType::Context) => {
+                ui::widgets::context_tabs::render_context_tabs(app, sub_tabs_area, frame);
+            }
             Some(ServiceType::AgentCore) => {
                 agentcore_tabs::render_agentcore_tabs(app, sub_tabs_area, frame);
             }

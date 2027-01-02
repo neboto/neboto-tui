@@ -974,6 +974,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "aws-sdk-context"
+version = "1.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eb56dca7cffe458cb8f6c3ff106f95aecb9709a7b5b0779d365c67bf05d914b2"
+dependencies = [
+ "arc-swap",
+ "aws-credential-types",
+ "aws-runtime",
+ "aws-smithy-async",
+ "aws-smithy-cbor",
+ "aws-smithy-eventstream",
+ "aws-smithy-http",
+ "aws-smithy-json",
+ "aws-smithy-observability",
+ "aws-smithy-runtime",
+ "aws-smithy-runtime-api",
+ "aws-smithy-schema",
+ "aws-smithy-types",
+ "aws-types",
+ "bytes",
+ "fastrand",
+ "http",
+ "regex-lite",
+ "tracing",
+]
+
+[[package]]
 name = "aws-sdk-continuum"
 version = "1.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2819,9 +2846,9 @@ dependencies = [
 
 [[package]]
 name = "aws-smithy-cbor"
-version = "0.64.2"
+version = "0.64.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4266fb224b57a8fdab0aae88ec9948e530c2a007409fd7c6eee38da40591b307"
+checksum = "0705ee49bcb826ab3d410206e7adcae3839f2ca8e542a802263589a4b4d15895"
 dependencies = [
  "aws-smithy-runtime-api",
  "aws-smithy-schema",
@@ -4703,6 +4730,7 @@ dependencies = [
  "aws-sdk-cognitoidentityprovider",
  "aws-sdk-computeoptimizer",
  "aws-sdk-config",
+ "aws-sdk-context",
  "aws-sdk-continuum",
  "aws-sdk-controlcatalog",
  "aws-sdk-controltower",

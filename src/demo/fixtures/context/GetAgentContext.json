@@ -1,0 +1,63 @@
+{
+  "id": "ac-7f3k2m",
+  "arn": "arn:aws:context:{{region}}:{{account}}:agent-context/ac-7f3k2m",
+  "name": "storefront-assistant",
+  "description": "What orders, customers and returns mean, for the support agent",
+  "status": "ACTIVE",
+  "createdAt": {"$timestamp": {{epoch:now-12d}}},
+  "updatedAt": {"$timestamp": {{epoch:now-3h}}},
+  "workforceSignInConfig": {
+    "status": "ENABLED",
+    "signInUrl": "https://acme.okta.example.com/app/storefront-assistant"
+  },
+  "connectionMappings": [
+    {
+      "connectionId": "arn:aws:context:{{region}}:{{account}}:connection/conn-4d81aa",
+      "connectionType": "GLUE_DATA_CATALOG",
+      "ontologyMappings": [
+        {
+          "ontologyId": "arn:aws:context:{{region}}::ontology/data"
+        }
+      ],
+      "pathSegments": [
+        {
+          "level": "glueDatabase",
+          "id": "orders_lake"
+        }
+      ]
+    },
+    {
+      "connectionId": "arn:aws:context:{{region}}:{{account}}:connection/conn-9b02ce",
+      "connectionType": "GLUE_DATA_CATALOG",
+      "ontologyMappings": [
+        {
+          "ontologyId": "arn:aws:context:{{region}}::ontology/data"
+        }
+      ]
+    },
+    {
+      "connectionId": "arn:aws:context:{{region}}:{{account}}:connection/conn-c7710f",
+      "connectionType": "BEDROCK_KNOWLEDGE_BASE",
+      "ontologyMappings": [
+        {
+          "ontologyId": "arn:aws:context:{{region}}:{{account}}:ontology/ont-2e6c10"
+        }
+      ],
+      "dataFilter": {
+        "filters": []
+      }
+    }
+  ],
+  "encryptionConfig": {
+    "encryptionMode": "AWS_OWNED_KEY"
+  },
+  "traceAnalysisConfig": {
+    "status": "ENABLED",
+    "traceAnalysisRole": "arn:aws:iam::{{account}}:role/context-trace-analysis",
+    "includeContextAgentTraces": "ENABLED"
+  },
+  "entityResolutionConfig": {
+    "status": "ENABLED"
+  },
+  "mcpServerUrl": "https://context.{{region}}.api.aws/mcp?login_hint=https%3A%2F%2Facme.okta.example.com"
+}

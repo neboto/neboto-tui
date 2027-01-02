@@ -991,6 +991,10 @@ impl AwsClients {
         aws_sdk_bedrockagent::Client::new(&self.config)
     }
 
+    pub fn context_client(&self) -> aws_sdk_context::Client {
+        aws_sdk_context::Client::new(&self.config)
+    }
+
     /// Bedrock AgentCore **control** plane (`bedrock-agentcore-control`) — the
     /// runtime/gateway/memory/identity/tool resource definitions. Distinct from
     /// `bedrockagent_client` (Bedrock Agents, a different service).
@@ -1648,6 +1652,7 @@ mod tests {
             ServiceType::Invoices,
             ServiceType::Bedrock,
             ServiceType::AgentCore,
+            ServiceType::Context,
             ServiceType::ControlTower,
         ];
         let mut missing = missing;

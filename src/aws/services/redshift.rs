@@ -446,8 +446,10 @@ impl Resource for RedshiftCluster {
 
     fn search_text(&self) -> String {
         format!(
-            "{} {} {} {} {} redshift cluster",
+            "{} {} {} {} {} {} redshift cluster",
             self.id,
+            // What a jump to the cluster's namespace ARN resolves by.
+            self.arn,
             self.status,
             self.node_type,
             self.vpc_id.as_deref().unwrap_or(""),

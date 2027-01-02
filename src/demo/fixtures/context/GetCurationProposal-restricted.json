@@ -1,0 +1,18 @@
+{
+  "id": "prop-b07",
+  "agentContextId": "ac-7f3k2m",
+  "changeSetId": "cs-2d4f",
+  "title": "Update 3 entities",
+  "generatedBy": "DATA_SOURCE_EXTRACTION",
+  "revisionId": "r1",
+  "status": "PENDING_REVIEW",
+  "accessControl": "ACL_RESTRICTED",
+  "expiresAt": {"$timestamp": {{epoch:now+5d}}},
+  "createdAt": {"$timestamp": {{epoch:now-2d}}},
+  "updatedAt": {"$timestamp": {{epoch:now-2d}}},
+  "triggeringPolicies": [
+    {
+      "policyId": "cp-51f0d7"
+    }
+  ]
+}

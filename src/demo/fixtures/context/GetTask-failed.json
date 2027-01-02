@@ -1,0 +1,23 @@
+{
+  "id": "task-7c8",
+  "arn": "arn:aws:context:{{region}}:{{account}}:agent-context/ac-7f3k2m/task/task-7c8",
+  "agentContextId": "ac-7f3k2m",
+  "type": "IMPORT_ONTOLOGY",
+  "status": "FAILED",
+  "description": "Import retail-returns again",
+  "createdAt": {"$timestamp": {{epoch:now-1d}}},
+  "updatedAt": {"$timestamp": {{epoch:now-1d+1m}}},
+  "statusReasonCode": "ONTOLOGY_ALREADY_IMPORTED",
+  "statusMessage": "Version 1.1.0 is already imported",
+  "inputConfiguration": {
+    "importOntology": {
+      "ontologies": [
+        {
+          "ontologyArn": "arn:aws:context:{{region}}:{{account}}:ontology/ont-2e6c10",
+          "ontologyVersion": "1.1.0"
+        }
+      ]
+    }
+  },
+  "outputs": []
+}

@@ -1,0 +1,13 @@
+{
+  "id": "cp-51f0d7",
+  "arn": "arn:aws:context:{{region}}:{{account}}:curation-policy/cp-51f0d7",
+  "name": "review-inferred-changes",
+  "lastPublishedVersion": "2",
+  "revisionId": "r7",
+  "createdAt": {"$timestamp": {{epoch:now-12d}}},
+  "updatedAt": {"$timestamp": {{epoch:now-1d}}},
+  "autoRejectAfterSeconds": 604800,
+  "status": "ACTIVE",
+  "description": "Anything an agent inferred waits for a person",
+  "policyDocument": "forbid (\n  principal,\n  action == Context::Action::\"Publish\",\n  resource\n) when { context.generatedBy == \"TRACE_ANALYSIS\" ||\n       context.generatedBy == \"ENTITY_RESOLUTION\" };"
+}

@@ -1,0 +1,77 @@
+{
+  "items": [
+    {
+      "id": "conn-4d81aa",
+      "arn": "arn:aws:context:{{region}}:{{account}}:connection/conn-4d81aa",
+      "name": "orders-lake",
+      "type": "GLUE_DATA_CATALOG",
+      "status": "ACTIVE",
+      "dataSource": {
+        "type": "GLUE_DATA_CATALOG",
+        "location": {
+          "arn": "arn:aws:glue:{{region}}:{{account}}:catalog"
+        }
+      },
+      "createdAt": {"$timestamp": {{epoch:now-12d}}},
+      "updatedAt": {"$timestamp": {{epoch:now-2d}}},
+      "scope": {
+        "selectors": [
+          {
+            "path": [
+              {
+                "level": "glueDatabase",
+                "id": "orders_lake"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "conn-9b02ce",
+      "arn": "arn:aws:context:{{region}}:{{account}}:connection/conn-9b02ce",
+      "name": "analytics-warehouse",
+      "type": "GLUE_DATA_CATALOG",
+      "status": "FAILED",
+      "dataSource": {
+        "type": "GLUE_DATA_CATALOG",
+        "location": {
+          "arn": "arn:aws:glue:{{region}}:{{account}}:catalog"
+        }
+      },
+      "createdAt": {"$timestamp": {{epoch:now-5d}}},
+      "updatedAt": {"$timestamp": {{epoch:now-20h}}},
+      "scope": {
+        "selectors": [
+          {
+            "path": [
+              {
+                "level": "redshiftNamespace",
+                "id": "arn:aws:redshift:{{region}}:{{account}}:namespace:0c5b2f7e-demo-4b1d-9a51-000000000001"
+              },
+              {
+                "level": "redshiftDatabase",
+                "id": "analytics"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "conn-c7710f",
+      "arn": "arn:aws:context:{{region}}:{{account}}:connection/conn-c7710f",
+      "name": "returns-policy-docs",
+      "type": "BEDROCK_KNOWLEDGE_BASE",
+      "status": "ACTIVE",
+      "dataSource": {
+        "type": "BEDROCK_KNOWLEDGE_BASE",
+        "location": {
+          "arn": "arn:aws:bedrock:{{region}}:{{account}}:knowledge-base/KB7RETURNS"
+        }
+      },
+      "createdAt": {"$timestamp": {{epoch:now-12d}}},
+      "updatedAt": {"$timestamp": {{epoch:now-2d}}}
+    }
+  ]
+}

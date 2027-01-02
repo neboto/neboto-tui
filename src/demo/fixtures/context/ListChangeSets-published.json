@@ -1,0 +1,17 @@
+{
+  "items": [
+    {
+      "id": "cs-5e21",
+      "agentContextId": "ac-7f3k2m",
+      "status": "PUBLISHED",
+      "generatedBy": "IMPORT_DATA_DICTIONARY_TASK",
+      "accessControl": "NO_ACL",
+      "createdAt": {
+        "$timestamp": {{epoch:now-11d}}
+      },
+      "updatedAt": {
+        "$timestamp": {{epoch:now-11d}}
+      }
+    }
+  ]
+}
